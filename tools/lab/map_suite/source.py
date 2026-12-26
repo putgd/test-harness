@@ -30,7 +30,9 @@ MOST = 50       # names of changed files in one receipt
 
 def git(root, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env['GIT_CEILING_DIRECTORIES'] = str(root.resolve().parent)     # a copy inside another checkout is not that checkout
+    # Only use the original local objects of this checkout, including during offline replay.
+    env.update(GIT_CEILING_DIRECTORIES=str(root.resolve().parent), GIT_NO_REPLACE_OBJECTS='1',
+               GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     return subprocess.run(['git', '-C', str(root), *args], env=env, check=True, capture_output=True, text=True).stdout
 
 
@@ -46,6 +48,11 @@ def note(root, commit):
     """What this commit has: {"commit", "files": path -> its mode and git blob}."""
     lines = [line.split('\t') for line in git(root, 'ls-tree', '-r', '-z', commit, '--', *FOLDERS).split('\0') if line]
     return dict(commit=commit, files={path: '%s %s' % (meta.split()[0], meta.split()[2]) for meta, path in lines})
+
+
+def files_digest(files):
+    """The same path, mode and blob order for a Git manifest and a desktop copy."""
+    return hashlib.sha256(''.join('%s %s\n' % pair for pair in sorted(files.items())).encode()).hexdigest()
 
 
 def entry(path):
@@ -80,7 +87,7 @@ def read(root):
         made_from = json.loads((root / NOTE).read_text(encoding='utf-8')) if (root / NOTE).exists() else None
         names = walk(root)
     here = {name: made for name in sorted(set(names) - {'', NOTE}) if (made := entry(root / name))}
-    found = dict(files=hashlib.sha256(''.join('%s %s\n' % pair for pair in here.items()).encode()).hexdigest())
+    found = dict(files=files_digest(here))
     if made_from:
         there = made_from['files']
         found.update(commit=made_from['commit'], changed=[n for n in sorted({*here, *there}) if here.get(n) != there.get(n)][:MOST])

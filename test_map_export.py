@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from map_export import export
-from tools.lab.map_suite import results
+from tools.lab.map_suite import api, results, source
 from tools.lab.map_suite.api import recipe_version, utc
 from tools.lab.surface_driver import collect, redact
 from tools.lab.surface_map import automated, evidence_results, proven
@@ -26,6 +26,26 @@ class MapExportTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.now = int(time.time())
 
+        # The lab's queue tests also use this fixture, sometimes in an archive without Git metadata.
+        self.repo = self.base / 'harness'
+        self.recipe = self.repo / 'tools/lab/surface_driver/recipes/review.py'
+        self.recipe.parent.mkdir(parents=True)
+        self.recipe.write_text('# synthetic recipe\n')
+        (self.repo / 'config').mkdir()
+        (self.repo / 'config/fixture').write_text('fixture\n')
+        source.git(self.repo, 'init', '-q', '--template=', '--object-format=sha1')
+        root = patch.object(source, 'ROOT', self.repo)
+        root.start()
+        self.addCleanup(root.stop)
+        self.identity, self.code = self.commit_fixture()
+
+    def commit_fixture(self):
+        source.git(self.repo, 'add', '-A')
+        source.git(self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                   '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--no-gpg-sign', '--allow-empty', '-m', 'fixture')
+        with patch.object(api, 'ROOT', self.repo):
+            return source.now(self.repo), recipe_version('review.trim')
+
     def run_folder(self, name='one', *, result='passed', age=0, exit_code=None,
                    desktop='kubuntu-kde-wayland', issue=None, frame='frames/after.png', **changes):
         run = self.base / name
@@ -39,8 +59,7 @@ class MapExportTests(unittest.TestCase):
                     tag='v26.1222.9030-nightly', commit='a' * 40, red=False)
         done = dict(recipe=recipe, interactions=['review.trim-in', 'review.trim-out'], checks=[],
                     result=result, reason='private runtime words from /home/example', at=utc(self.now - age),
-                    code=recipe_version(recipe), evidence=recipe,
-                    source=dict(commit='b' * 40, files='c' * 64, changed=[]))
+                    code=self.code, evidence=recipe, source=self.identity)
         if issue:
             done['issue'] = issue
         done.update(changes)
@@ -61,8 +80,8 @@ class MapExportTests(unittest.TestCase):
         collect.mark_terminal(out, int(result == 'failed') if exit_code is None else exit_code)
         return run
 
-    def record(self, runs):
-        record = export(runs, self.output)
+    def record(self, runs, **options):
+        record = export(runs, self.output, **options)
         path, = record.glob('*.json')
         self.assertRegex('records/' + record.name + '/' + path.name, evidence_results.RECORDED)
         self.assertEqual(set(evidence_results.check_record(record, record.name)), {path.name})
@@ -72,7 +91,8 @@ class MapExportTests(unittest.TestCase):
         run = self.run_folder()
         doc = self.record([run])
         row, = doc['checks']
-        self.assertEqual(row['source'], dict(commit='b' * 40, files='c' * 64, changed=False))
+        self.assertEqual(row['source'], dict(self.identity, changed=False))
+        self.assertEqual(row['code'], self.code)
         self.assertEqual((row['placement'], row['commit']), ('container', 'a' * 40))
         self.assertFalse(set(row) & set(proven.PRIVATE_FIELDS))
         self.assertNotIn('private runtime', json.dumps(doc))
@@ -85,6 +105,85 @@ class MapExportTests(unittest.TestCase):
         with self.assertRaises(automated.ResultError):
             export([run], self.output)
         self.assertEqual((record / 'README.md').read_text(), 'changed')
+
+    def test_substituted_summary_aborts_the_batch_with_unchanged_terminal_proof(self):
+        other = self.run_folder('other', age=100)
+        for outcome in ('passed', 'failed', 'couldnt-run'):
+            run = self.run_folder(outcome, result=outcome, exit_code=2 if outcome == 'couldnt-run' else None)
+            path = run / 'results.json'
+            original, = json.loads(path.read_bytes())['results']
+            terminal = run / 'recipes/review.trim/terminal.json'
+            before = terminal.read_bytes()
+            for field, change in [
+                ('commit', dict(source=dict(self.identity, commit='b' * 40))),
+                ('files', dict(source=dict(self.identity, files='c' * 64))),
+                ('path', dict(code=self.code.replace('review.py', 'tray.py'))),
+                ('blob', dict(code=self.code.split('@')[0] + '@' + 'd' * 40)),
+                ('no-source', dict(source={})), ('no-code', dict(code='')),
+                ('dirty', dict(source=dict(self.identity, changed=['tools/example.py']))),
+                ('invalid', dict(source=dict(self.identity, changed=None))),
+            ]:
+                with self.subTest(outcome=outcome, field=field):
+                    path.write_text(json.dumps(dict(results=[dict(original, **change)])))
+                    with self.assertRaisesRegex(automated.ResultError, 'pinned harness'):
+                        export([other, run], self.output)
+                    self.assertEqual(terminal.read_bytes(), before)
+                    self.assertFalse(self.output.exists())
+
+    def test_row_conversion_cannot_substitute_a_source_link(self):
+        run = self.run_folder()
+        row, = results.rows(run, None)
+        row['source']['commit'] = 'b' * 40
+        with patch.object(results, 'rows', return_value=[row]):
+            with self.assertRaisesRegex(automated.ResultError, 'source changed'):
+                export([run], self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_replay_keeps_the_desktop_file_digest_format(self):
+        # Check the saved wire format independently of the shared digest helper.
+        script = self.repo / 'tools/run'
+        script.write_bytes(b'another fixture')
+        script.chmod(0o755)
+        identity, code = self.commit_fixture()
+        lines = [f'{name} {mode} {api.blob((self.repo / name).read_bytes())}\n' for name, mode in (
+            ('config/fixture', '100644'), ('tools/lab/surface_driver/recipes/review.py', '100644'),
+            ('tools/run', '100755'))]
+        self.assertEqual(identity['files'], hashlib.sha256(''.join(lines).encode()).hexdigest())
+        row, = self.record([self.run_folder(source=identity, code=code)])['checks']
+        self.assertEqual(row['source'], dict(identity, changed=False))
+
+    def test_replay_uses_each_retained_pin_even_when_the_recipe_has_changed(self):
+        first = self.run_folder('first')
+        self.recipe.write_text('# later recipe\n')
+        newer, code = self.commit_fixture()
+        last = self.run_folder('last', desktop='debian-kde-wayland', source=newer, code=code)
+        pins = {first.resolve(): self.identity['commit'], last.resolve(): newer['commit']}
+        for wrong in (None, {first.resolve(): self.identity['commit']},
+                      {first.resolve(): newer['commit'], last.resolve(): self.identity['commit']}):
+            with self.assertRaises(automated.ResultError):
+                export([first, last], self.output, harness_commits=wrong)
+            self.assertFalse(self.output.exists())
+        doc = self.record([first, last], harness_commits=pins)
+        self.assertCountEqual([(r['source']['commit'], r['source']['files'], r['code']) for r in doc['checks']],
+                              [(self.identity['commit'], self.identity['files'], self.code),
+                               (newer['commit'], newer['files'], code)])
+
+    def test_same_tree_different_commit_is_not_the_controller_pin(self):
+        run = self.run_folder()
+        newer, code = self.commit_fixture()
+        self.assertEqual((newer['files'], code), (self.identity['files'], self.code))
+        with self.assertRaisesRegex(automated.ResultError, 'pinned harness'):
+            export([run], self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_absent_or_invalid_controller_metadata_never_uses_the_summary(self):
+        run = self.run_folder()
+        for pin in ('HEAD', '0' * 40, source.git(self.repo, 'rev-parse', 'HEAD^{tree}').strip()):
+            with self.assertRaises(automated.ResultError):
+                export([run], self.output, harness_commits={run.resolve(): pin})
+        with patch.object(source, 'ROOT', run), self.assertRaises(automated.ResultError):
+            export([run], self.output)
+        self.assertFalse(self.output.exists())
 
     def test_private_markers_refuse_even_a_complete_public_looking_run(self):
         other = self.run_folder('ordinary')
@@ -229,18 +328,14 @@ class MapExportTests(unittest.TestCase):
         with self.assertRaises(automated.ResultError):
             export([run], self.output)
 
-    def test_source_names_and_dates_gate_passes(self):
+    def test_names_and_dates_gate_passes(self):
         self.assertIsNone(export([], self.output))
         for name, changes in [
             ('unknown', dict(desktop='unknown-desktop')), ('private', dict(desktop='k72')),
             ('old', dict(age=(evidence_results.DAYS + 1) * 86400)), ('red', dict(red=True)),
-            ('undated', dict(source={})), ('no-code', dict(code='')),
-            ('dirty', dict(source=dict(commit='b' * 40, files='c' * 64, changed=['tools/example.py']))),
         ]:
             with self.subTest(name=name):
                 self.assertIsNone(export([self.run_folder(name, **changes)], self.output))
-        with self.assertRaises(automated.ResultError):
-            export([self.run_folder('invalid', source=dict(commit='b' * 40, files='c' * 64, changed=None))], self.output)
         with self.assertRaises(automated.ResultError):
             export([self.run_folder('future', age=-7200)], self.output)
         self.assertFalse(self.output.exists() and list(self.output.iterdir()))

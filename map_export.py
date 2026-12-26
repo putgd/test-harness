@@ -5,13 +5,16 @@ builder supplies public titles and preserves failures. It does not itself
 recheck the driver's terminal audit. No publishing or private ledger updates
 belong here.
 """
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 
-from tools.lab.map_suite import plain, results
-from tools.lab.map_suite.api import COULDNT_RUN, PASSED
+from tools.lab.map_suite import plain, results, source
+from tools.lab.map_suite.api import COULDNT_RUN, PASSED, recipe_path
 from tools.lab.surface_driver import collect, redact
 from tools.lab.surface_driver.api import SCHEMA_VERSION
 from tools.lab.surface_map import automated, evidence_results, proven
@@ -95,7 +98,22 @@ def _run_path(run):
     return run.resolve()
 
 
-def _rows(run):
+def _harness(commit):
+    """Reconstruct the bundle's source note from a controller pin outside the run."""
+    if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit):
+        raise automated.ResultError('missing or invalid harness pin')
+    try:
+        if source.git(source.ROOT, 'cat-file', '-t', commit).strip() != 'commit':
+            raise automated.ResultError('expected a harness commit')
+        files = source.note(source.ROOT, commit)['files']
+    except (OSError, subprocess.SubprocessError):
+        raise automated.ResultError('pinned harness is unavailable') from None
+    if source.NOTE in files:
+        raise automated.ResultError('unexpected tracked harness manifest')
+    return dict(commit=commit, files=source.files_digest(files), changed=[]), files
+
+
+def _rows(run, harness):
     plan = results.read_summary(run / 'run.json')
     if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
         raise automated.ResultError('private builds cannot enter public evidence')
@@ -107,7 +125,7 @@ def _rows(run):
         raise automated.ResultError('invalid suite plan or attempts')
     if results.private_trial(attempts, planned):
         return []
-    admitted, oldest = set(), evidence_results.oldest()
+    admitted, oldest = {}, evidence_results.oldest()
     for done in attempts:
         if done.get('red'):
             continue
@@ -115,14 +133,20 @@ def _rows(run):
             raise automated.ResultError('unexpected deliberate failure')
         if not _audit(run, plan, done, oldest):
             continue
-        # results.rows converts the suite's list of changes to a public boolean.
-        # Never allow a missing or malformed list to turn into a clean source.
-        source = done.get('source', {})
-        if source.get('commit') and not isinstance(source.get('changed'), list):
-            raise automated.ResultError('invalid suite source receipt')
-        admitted.add((done['recipe'], done['at'], done['result']))
+        expected, files = harness(run)
+        path = recipe_path(done['recipe'])
+        mode, _, blob = files.get(path, '').partition(' ')
+        code = path + '@' + blob
+        if (mode not in ('100644', '100755') or done.get('code') != code
+                or done.get('source') != expected):
+            raise automated.ResultError('suite source disagrees with the pinned harness')
+        admitted[done['recipe'], done['at'], done['result']] = (code, dict(expected, changed=False))
     rows = [row for row in results.rows(run, None)
             if not row.get('red') and (row['recipe'], row['at'], row['result']) in admitted]
+    # results.rows rereads the summaries and converts changed to a public boolean.
+    if any((row.get('code'), row.get('source')) != admitted[row['recipe'], row['at'], row['result']]
+           for row in rows):
+        raise automated.ResultError('suite source changed during export')
     if (results.private_path(run) or plan != results.read_summary(run / 'run.json')
             or attempts != results.read_summary(run / 'results.json')['results']):
         raise automated.ResultError('run changed during export')
@@ -176,14 +200,24 @@ def _documents(checks, facts):
     yield from _documents(checks[mid:], facts[split:])
 
 
-def export(runs: list[Path], output: Path) -> Path | None:
+def export(runs: list[Path], output: Path, *, harness_commits: dict[Path, str] | None = None) -> Path | None:
     """Return a checked record under output, or None if nothing can go out.
 
     An inconsistent receipt aborts the batch, so dropping a failure cannot
     uncover a pass. An identical retry reuses the record without overwriting it.
+
+    The scheduled controller runs from its pinned harness checkout. For replay
+    pass independent controller pins keyed by resolved run directory. Never
+    derive them from worker results. Each commit must be available locally.
     """
+    manifest = cache(_harness)
+
+    def harness(run):
+        return manifest(head if harness_commits is None else harness_commits.get(run))
+
     try:
-        rows = [row for run in sorted({_run_path(p) for p in runs}) for row in _rows(run)]
+        head = source.head(source.ROOT) if harness_commits is None else None
+        rows = [row for run in sorted({_run_path(p) for p in runs}) for row in _rows(run, harness)]
         checks, facts = _public(rows)
     except automated.ResultError:
         raise
