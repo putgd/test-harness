@@ -1,10 +1,12 @@
 """Plan disposable desktops without starting a display or a check."""
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import suite_plan
 from tools.lab.surface_driver import profiles
+from tools.lab.surface_driver.api import Context, RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver.recipes import events, monitors, settings_effects, tray_rows
 from tools.lab.surface_map import automated, surface_map
 
 
@@ -56,6 +58,55 @@ class ContainerProfiles(unittest.TestCase):
             profile = profiles.load_profile(desktop)
             self.assertTrue(profile['compositor']['window_rules'])
             self.assertEqual(profile['tray']['shortcut_channel'], 'labwc-bridge')
+
+    def test_budgie_clipboard_and_gtk_portal_follow_the_session(self):
+        for desktop in ('ubuntu-budgie-x11', 'ubuntu-budgie-wayland', 'fedora-budgie-wayland', 'fedora44-budgie-wayland'):
+            with self.subTest(desktop):
+                profile = profiles.load_profile(desktop)
+                x11 = desktop.endswith('-x11')
+                writer = 'xclip -selection clipboard' if x11 else 'wl-copy --type text/plain'
+                with self.subTest('clipboard'):
+                    self.assertEqual(profile['settings']['clipboard_write_command'], writer)
+                portal = profile['dialogs']['backends']['portal']
+                self.assertEqual(portal['chooser'], 'gtk')
+                self.assertIs(portal.get('geometry_accessible', True), not x11)
+
+    def test_ubuntu_budgie_bottom_panel(self):
+        # Both lab images use Budgie's default layout. The tray search sits inside the panel.
+        for desktop in ('ubuntu-budgie-x11', 'ubuntu-budgie-wayland'):
+            with self.subTest(desktop):
+                profile = profiles.load_profile(desktop)
+                self.assertEqual(profile['tray']['pixels'], {'edge': 'bottom', 'thickness': 35})
+                for area in ('shell_areas', 'window_list_panels'):
+                    self.assertEqual(profile['evidence'][area], [{'anchor': 'bottom', 'height': 36}])
+
+    def test_nixos_plasma_uses_kde_colours(self):
+        desktop = 'nixos-kde-wayland'
+        ctx = Context()
+        ctx.desktop, ctx.environment, ctx.profile = desktop, {'desktop': desktop}, profiles.load_profile(desktop)
+        ctx.placement, ctx.shell = 'native', Mock()
+        # Stop before opening any windows or changing a theme.
+        ctx.clear_screen = Mock(side_effect=StopIteration)
+        with self.assertRaises(StopIteration):
+            settings_effects.themes(ctx)
+        self.assertIn('kdeglobals', ctx.shell.call_args.args[0])
+        ctx.placement = 'guest'
+        with patch.object(events, '_plasma_colour_schemes', side_effect=StopIteration), self.assertRaises(StopIteration):
+            events.panel_theme_changed(ctx)
+
+    def test_nixos_plasma_does_not_require_hyprland_lockers_or_tooltips(self):
+        for desktop, hyprland in (('nixos-kde-wayland', False), ('nixos-hyprland-wayland', True)):
+            with self.subTest(desktop):
+                ctx = Context()
+                ctx.desktop, ctx.environment = desktop, {'desktop': desktop}
+                ctx.shell = Mock(return_value={'returncode': 1})
+                with self.subTest('locker'):
+                    reason = 'no screen locker' if hyprland else 'did not lock'
+                    with self.assertRaisesRegex(RecipeBlocked, reason):
+                        monitors._no_lock(ctx, monitors.LOCK['hyprland' if hyprland else 'kde'])
+                    self.assertEqual(ctx.shell.called, hyprland)
+                with patch.object(tray_rows.tray, '_frame'), self.assertRaises(RecipeFailed if hyprland else RecipeBlocked):
+                    tray_rows._Tooltip.nothing(Mock(ctx=ctx))
 
     def test_map_accepts_these_ids_only_for_container_results(self):
         model = surface_map.load_model()

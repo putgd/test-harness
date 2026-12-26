@@ -1048,8 +1048,9 @@ def _unlock(ctx):
 
 
 def _no_lock(ctx, chord):
-    """The key did not lock the screen. The lab's NixOS comes without a program that could."""
-    if 'nixos' in ctx.environment['desktop'] and ctx.shell('command -v hyprlock || command -v swaylock || command -v gtklock')['returncode']:
+    """The lab's NixOS Hyprland session may have no screen locker installed."""
+    if (ctx.environment['desktop'] == 'nixos-hyprland-wayland'
+            and ctx.shell('command -v hyprlock || command -v swaylock || command -v gtklock')['returncode']):
         ctx.blocked('no screen locker is set up on this machine')
     ctx.blocked('this desktop did not lock with ' + chord)
 

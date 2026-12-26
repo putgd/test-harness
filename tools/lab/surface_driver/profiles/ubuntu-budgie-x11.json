@@ -23,6 +23,16 @@
     "backend": "ewmh",
     "raise_before_input": false
   },
+  "settings": {
+    "clipboard_write_command": "xclip -selection clipboard"
+  },
+  "dialogs": {
+    "backends": {
+      "portal": {
+        "geometry_accessible": false
+      }
+    }
+  },
   "tray": {
     "shortcut_channel": "x11"
   },
