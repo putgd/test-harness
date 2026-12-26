@@ -2082,7 +2082,7 @@ def extents(node, kind=None):
     return list(value) if value is not None else None
 
 
-def accessible(query, toplevel=False, detail=True, title=None):
+def accessible(query, toplevel=False, detail=True, title=None, *, parent_ids=False):
     """Bounded walk of the live accessibility tree.
 
     toplevel: stop at window level (application children); geometry and
@@ -2316,7 +2316,12 @@ def accessible(query, toplevel=False, detail=True, title=None):
             if toplevel and depth >= 2:
                 pass
             elif depth < 50:
-                ancestry = ancestors + [{'name':name,'role':server_role,'rect':rect,'pid':pid,'_node':node}]
+                parent = {'name':name,'role':server_role,'rect':rect,'pid':pid,'_node':node}
+                if parent_ids:
+                    # A Qt form has several anonymous containers with identical
+                    # bounds. Keep their actual identities for Settings choices.
+                    parent.update(a11y_bus=getattr(node, 'bus', None), a11y_path=getattr(node, 'path', None))
+                ancestry = ancestors + [parent]
                 stack.extend((child, depth + 1, window, application, popup, ancestry) for child in node if child is not None)
             elif getattr(node,'childCount',0):
                 truncated = True
@@ -2401,14 +2406,122 @@ def selector_matches(row, selector, candidates):
                     for c in candidates) else None
 
 
+class SettingsScroll(RuntimeError):
+    """The target is not in view. Only a section identity can survive a wheel step."""
+
+    def __init__(self, reason, section):
+        super().__init__(reason)
+        self.section = section
+
+    def probe_reply(self):
+        return {'settings_section': self.section}
+
+
+def _settings_id(node):
+    if not node.get('a11y_bus') or not node.get('a11y_path'):
+        raise RuntimeError('Settings container has no live identity')
+    return [node['a11y_bus'], node['a11y_path']]
+
+
+def _settings_section(query, here, checked):
+    """The section widget owns the heading and card. Either can scroll past the viewport."""
+    title = query['settings_alias']['under']
+    headings = [r for r in here if r['role'] == 'label' and r['name'] == title]
+    previous = query.get('settings_section')
+    if len(headings) > 1:
+        raise RuntimeError('Settings section heading is ambiguous')
+    if headings:
+        heading = checked(headings[0])
+        branch = heading['ancestors']
+        section = branch[-1]
+        x, y, w, h = heading['rect']
+        left, top, width, height = section['rect']
+        if not (left <= x and x + w <= left + width and top <= y and y + h <= top + height):
+            raise RuntimeError('Settings heading is outside its section')
+        offset = y + h - top
+    elif previous:
+        # Qt may omit the heading altogether. Find the *same live section*
+        # again. A replacement with matching text or geometry cannot inherit it.
+        matches = [r for r in here if [r.get('a11y_bus'), r.get('a11y_path')] == previous['id']]
+        if len(matches) != 1:
+            raise RuntimeError('Settings section disappeared during scrolling')
+        live = checked(matches[0])
+        section = {key: live[key] for key in ('name', 'role', 'rect', 'pid', 'a11y_bus', 'a11y_path')}
+        branch = live['ancestors'] + [section]
+        if any(r['role'] == 'label' and r.get('ancestors') == branch for r in here):
+            raise RuntimeError('Settings section has a different heading')
+        left, top, width, height = section['rect']
+        offset = previous['offset']
+    else:
+        return [], None
+
+    if section['role'] in WINDOW_ROLES or section['role'] in ('application', 'desktop frame'):
+        raise RuntimeError('Settings heading has no section container')
+    parents = [a for a in branch[:-1] if a['role'] not in ('application', 'desktop frame')]
+    scope = dict(id=_settings_id(section), role=section['role'], pid=query['pid'], window=query['settings_window'],
+                 frame=query['settings_rect'], selector=query['selector'], title=title,
+                 shape=[left, width, height], offset=offset, parents=[_settings_id(a) for a in parents])
+    if previous and previous != scope:
+        raise RuntimeError('Settings section changed during scrolling')
+    # Only the non-interactive title can be above the scroll viewport. Still
+    # require the correct column and a real scroll ancestor above the section.
+    viewport = max((a['rect'][1] for a in parents if a['role'] in ('scroll pane', 'viewport', 'filler')),
+                   default=None)
+    if headings:
+        if viewport is None or y >= viewport:
+            _unclipped_control(heading)
+        elif any(x < ax or x + w > ax + aw or y + h > ay + ah
+                 for ax, ay, aw, ah in (a['rect'] for a in parents)):
+            raise RuntimeError('Settings heading is clipped outside the scroll direction')
+    elif viewport is None or top + offset > viewport:
+        raise RuntimeError('Settings section lost its heading inside the viewport')
+    return branch, scope
+
+
+def _settings_choices(here, verified, controls, alias, branch, scope):
+    """Require the shared PreferenceRows row, even for a globally unique value."""
+    captions = [r for r in here if r['role'] == 'label' and r['name'] == alias['label']]
+    if alias.get('under'):
+        if not scope:
+            return []
+        # The title of another card can be the row caption in this one.
+        captions = [r for r in captions if r.get('ancestors', [])[:len(branch)] == branch]
+    if not captions:
+        return []
+    if len(captions) != 1:
+        raise RuntimeError('Settings row label is ambiguous')
+    caption = verified(captions[0])
+    x, y, w, h = caption['rect']
+    # boxPreferenceRows puts the caption holder and settingLabel on one
+    # side of the row, and a value wrapper on the other. Both belong to
+    # one card. Matching coordinates in another column are insufficient.
+    row = caption['ancestors'][:-2]
+    if len(row) < 3 or any(a['role'] in WINDOW_ROLES for a in row[-3:]):
+        raise RuntimeError('Settings caption has no section, card and row')
+    for parent in row[-3:]:
+        _settings_id(parent)
+    if scope and (row[:-2] != branch or row[-2]['rect'][1] < branch[-1]['rect'][1] + scope['offset']):
+        raise RuntimeError('Settings row is outside the named section')
+    if sum(r.get('ancestors', [])[:len(row)] == row for r in controls) > 1:
+        raise RuntimeError('Settings row has multiple choices')
+    left, _, width, _ = row[-1]['rect']
+    beside = [r for r in controls if r.get('rect') and x + w <= r['rect'][0] < left + width
+              and r['rect'][1] <= y + h / 2 < r['rect'][1] + r['rect'][3]]
+    if any(r.get('ancestors', [])[:-1] != row for r in beside):
+        raise RuntimeError('Settings choice belongs to a different row')
+    return beside
+
+
 def _settings_control(query, rows):
     """Resolve the page and control together, in the X11 client about to receive input."""
     alias, pid = query['settings_alias'], query['pid']
     here = [r for r in rows if r.get('owned') is True and r.get('pid') == pid and
             r.get('visible') is True and r.get('showing') is True and not r.get('popup') and
             re.fullmatch(query['title'], r['window'])]
+    frame_id = None
 
-    def verified(row):
+    def checked(row):
+        nonlocal frame_id
         ancestry = [a for a in row.get('ancestors', []) if a['role'] != 'desktop frame']
         parents = [a for a in ancestry if a['role'] != 'application']
         frames = [a for a in parents if a['role'] in WINDOW_ROLES]
@@ -2416,38 +2529,50 @@ def _settings_control(query, rows):
                 frames[0]['name'] != row['window'] or frames[0].get('rect') != query['settings_rect'] or
                 any(a.get('pid') != pid for a in ancestry)):
             raise RuntimeError('Settings control does not belong to the measured window')
+        if alias.get('label'):
+            # The checked rail entry pins this walk to one accessible window.
+            current = _settings_id(frames[0])
+            if frame_id and current != frame_id:
+                raise RuntimeError('Settings controls belong to different windows')
+            frame_id = current
         if row.get('enabled') is not True:
             raise RuntimeError('Settings control is disabled')
         if any(not node.get('rect') or min(node['rect'][2:]) <= 0 for node in [row, *parents]):
             raise RuntimeError('Settings control or viewport has no usable bounds')
-        return _unclipped_control(row)
+        return row
+
+    def verified(row):
+        return _unclipped_control(checked(row))
 
     page = [r for r in here if r['role'] == 'list item' and r['name'] == alias['page']]
     if len(page) != 1 or verified(page[0]).get('states', {}).get('selected') is not True:
         raise RuntimeError('Settings page is missing, ambiguous or not selected')
     controls = [r for r in here if normalize_role(r['role']) == alias['role']]
     spoken = [r for r in controls if r['name'] in alias['names']]
-    if not spoken:
-        raise RuntimeError('Settings control (0 matches) among %d of the expected role, %d with IDs' %
-                           (len(controls), sum(bool(r.get('objectName')) for r in controls)))
-    if len(spoken) != 1:
-        raise RuntimeError('Settings control is ambiguous')
-    target = verified(spoken[0])
+    branch, scope = _settings_section(query, here, checked) if alias.get('under') else ([], None)
+    try:
+        if alias.get('label'):
+            beside = _settings_choices(here, verified, controls, alias, branch, scope)
+            if alias.get('under'):
+                if any(r['name'] not in alias['names'] for r in beside):
+                    raise RuntimeError('Settings choice disagrees with its row label')
+                spoken = beside
+            elif spoken and beside != spoken:
+                raise RuntimeError('Settings choice is not the unique combo beside its label')
+        if not spoken:
+            raise RuntimeError('Settings control (0 matches) among %d of the expected role, %d with IDs' %
+                               (len(controls), sum(bool(r.get('objectName')) for r in controls)))
+        if len(spoken) != 1:
+            raise RuntimeError('Settings control is ambiguous')
+        target = verified(spoken[0])
+    except RuntimeError as error:
+        if scope and ('0 matches' in str(error) or 'clipped by ancestor' in str(error)):
+            raise SettingsScroll(str(error), scope) from error
+        raise
     # A different or missing ID on a bridge that exports IDs is not an alias.
     named = [r for r in here if r.get('objectName') == query['selector']]
     if any(r.get('objectName') for r in here) and named != spoken:
         raise RuntimeError('Settings control disagrees with exported object names')
-    if alias.get('label'):
-        # Qt can announce the current choice. Check the full row label and
-        # require exactly one combo beside it, regardless of the other values.
-        captions = [r for r in here if r['role'] == 'label' and r['name'] == alias['label']]
-        if len(captions) != 1:
-            raise RuntimeError('Settings row label is missing or ambiguous')
-        x, y, w, h = verified(captions[0])['rect']
-        beside = [r for r in controls if r.get('rect') and r['rect'][0] >= x + w and
-                  r['rect'][1] <= y + h / 2 < r['rect'][1] + r['rect'][3]]
-        if beside != spoken:
-            raise RuntimeError('Settings choice is not the unique combo beside its label')
     return target
 
 
@@ -2458,7 +2583,10 @@ def control_geometry(query):
                **({'pid':query['pid']} if query.get('pid') else {}),
                **({'role':query['role']} if query.get('role') else {}),
                **({'compositor':query['compositor']} if query.get('compositor') else {})}
-    rows = accessible(filters, detail=False)
+    if (query.get('settings_alias') or {}).get('label'):
+        rows = accessible(filters, detail=False, parent_ids=True)
+    else:
+        rows = accessible(filters, detail=False)
     if query.get('settings_alias'):
         return _settings_control(query, rows)
     if any(row.get('objectName') for row in rows):  # this Qt passes on put.gd's own names: no other control may stand in for one that is not there
