@@ -422,13 +422,13 @@ class DimmedPanel(unittest.TestCase):
                 self.assertEqual(probe.kwin_pick((900,1050))['window']['wm_class'],on_top,over)
 
 
-class SettingsPointer(unittest.TestCase):
+class _KWinPointer(unittest.TestCase):
     def setUp(self):
         self.ctx, directory = context('neon-unstable-kde-wayland')
         self.addCleanup(directory.cleanup)
         self.ctx.host = 'container'
         self.ctx.environment['placement_details'] = {'input_backend': 'vnc'}
-        config = dict(name='container', transport='local', host='127.0.0.1', run=directory.name,
+        config = dict(name='container', transport='local', host='127.0.0.1', run=directory.name, vnc_port=5900,
                       profile={'name': self.ctx.desktop})
         host = Path(directory.name) / 'host.json'
         host.write_text(json.dumps(config))
@@ -466,6 +466,8 @@ class SettingsPointer(unittest.TestCase):
         self.target._rfb.pointer_button.assert_not_called()
         return [args[1] for args, _ in self.mouse.button.call_args_list]
 
+
+class SettingsPointer(_KWinPointer):
     def test_late_motion_rechecks_the_row_and_clicks_once(self):
         self.positions = iter([[960, 540], [349, 404], [349, 404], [348, 403], [348, 403]])
         self.ctx.click('settingsSection3', 'settings')
@@ -569,6 +571,115 @@ class SettingsPointer(unittest.TestCase):
         with patch.object(settings, 'persisted'), patch.object(ctx, 'wait', lambda check, what: DriverContext.wait(ctx, check, what, timeout=0)):
             with self.assertRaisesRegex(RecipeFailed, 'timeout: Settings section Advanced'):
                 settings.opened(ctx, 3)
+        self.assertEqual(self.buttons(), [True, False])
+
+
+class EditorPointer(_KWinPointer):
+    def setUp(self):
+        super().setUp()
+        self.ctx.placement = 'native'
+        self.pen = dict(row('Pen', 'check box', rect=(774, 271, 36, 36), window='Edit image'),
+                        owned=True, window_id=11, coordinate_space='desktop', a11y_bus=':1.7', a11y_path='/button')
+        self.rows.return_value = self.pen
+        self.active = dict(pid=7, id=11, focus=True)
+        self.windows = Mock(return_value=[self.active])
+        self.positions = iter([[960, 540], [792, 289], [792, 289]])
+
+    def probe(self, name, query):
+        if name == 'control':
+            self.assertEqual(query['pid'], 7)
+            self.assertRegex('Edit image', query['title'])
+            return self.rows()
+        result = super().probe(name, query)
+        if name == 'compositor_windows':
+            result['windows'] = self.windows()
+        return result
+
+    def test_pen_uses_logical_coordinates_and_one_guarded_eis_click(self):
+        self.ctx.profile['screens'] = [dict(x=200, y=99, width=1000, height=600, scale=1.5)]
+        self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.mouse.method_calls, [call.prepare_pointer(), call.rel(-168, -251),
+                                                   call.button('left', True), call.button('left', False)])
+        self.assertEqual(self.foreground.call_args_list, [call((792, 289))] * 2)
+        self.assertEqual(self.rows.call_count, 2)
+        self.assertEqual(self.windows.call_count, 3)
+        self.assertEqual(self.target._verify_endpoints.call_count, 3)
+        self.assertEqual(self.ctx.environment['placement_details']['input_backend'], 'kwin-eis-editor+vnc')
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.target._kwin_buttons)
+
+    def test_missing_frozen_or_drifting_cursor_blocks_without_a_vnc_retry(self):
+        for samples in ([None], [[960, 540]] * 6, [[960, 540], [792, 289], [792, 290]]):
+            self.positions = iter(samples)
+            with self.subTest(samples=samples), self.assertRaisesRegex(RecipeBlocked, 'pointer'):
+                self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_replacement_or_movement_after_hover_blocks_the_press(self):
+        for change in (dict(pid=8), dict(window_id=12), dict(owned=False), dict(popup={'pid': 7}),
+                       dict(name='Redact'), dict(role='label'), dict(a11y_path='/other'), dict(a11y_bus=':1.8'),
+                       dict(rect=[775, 271, 36, 36]), dict(rect=[775, 272, 34, 34])):
+            self.rows.side_effect = [self.pen, dict(self.pen, **change)]
+            self.positions = iter([[960, 540], [792, 289]])
+            with self.subTest(change=change), self.assertRaises(RecipeBlocked):
+                self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_a_new_editor_with_an_identical_button_gets_no_press(self):
+        self.ctx.geometry.side_effect = [self.ctx.geometry.return_value, dict(pid=7, window_id=12)]
+        self.rows.side_effect = [self.pen, dict(self.pen, window_id=12)]
+        with self.assertRaisesRegex(RecipeBlocked, 'moved'):
+            self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_focus_or_foreground_lost_after_hover_withholds_the_press(self):
+        self.windows.side_effect = [[self.active], [self.active], [dict(self.active, id=12)]]
+        with self.assertRaisesRegex(RecipeBlocked, 'active editor'):
+            self.ctx.click('text:Pen', 'editor')
+        self.windows.side_effect = None
+        self.positions = iter([[960, 540], [792, 289]])
+        self.foreground.side_effect = [{'ok': True}, {'ok': False, 'unverified': True}]
+        with self.assertRaisesRegex(RecipeBlocked, 'verified on screen'):
+            self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_unverified_session_or_missing_eis_blocks_without_fallback(self):
+        with patch.object(self.target, '_plasma_vnc', return_value=False), self.assertRaisesRegex(RecipeBlocked, 'session'):
+            self.ctx.click('text:Pen', 'editor')
+        self.mouse.prepare_pointer.side_effect = desktop_input.NoInput('no device')
+        with self.assertRaisesRegex(RecipeBlocked, 'unavailable'):
+            self.ctx.click('text:Pen', 'editor')
+        self.mouse.rel.assert_not_called()
+        self.assertEqual(self.buttons(), [])
+
+    def test_interrupted_hold_releases_once_on_the_same_mouse(self):
+        with patch('tools.lab.surface_driver.context.time.sleep', side_effect=[None, RecipeFailed('hold interrupted')]):
+            with self.assertRaisesRegex(RecipeFailed, 'hold interrupted'):
+                self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.target._kwin_buttons)
+        self.assertFalse(self.ctx._press_open)
+
+    def test_only_the_named_button_on_the_local_unstable_desktop_changes(self):
+        self.positions = iter([])
+        self.ctx.click('text:Rectangle', 'editor')
+        self.ctx.scroll(792, 289, 1)
+        self.ctx.host = 'boat'
+        self.ctx.click('text:Pen', 'editor')
+        self.ctx.host = 'container'
+        self.ctx.profile = load_profile('neon-kde-wayland')
+        self.ctx.click('text:Pen', 'editor')
+        self.assertFalse(self.mouse.method_calls)
+        self.assertEqual([args[3] for args, _ in self.target._rfb.pointer_button.call_args_list],
+                         [None, True, False, True, False, True, False, None, True, False])
+
+    def test_arrival_without_selection_still_fails_the_recipe(self):
+        from tools.lab.surface_driver.recipes import editor
+        self.ctx.call = Mock(return_value={'view': {'tool': 'redact'}})
+        self.ctx.wait = lambda check, what, timeout: DriverContext.wait(self.ctx, check, what, timeout=0)
+        with self.assertRaisesRegex(RecipeFailed, 'timeout: pen tool selected by real input'):
+            editor._tool(self.ctx, 'edit', 'pen')
+        self.assertEqual(self.ctx.call.call_args_list, [call('editor.inspect', {'id': 'edit'})] * 2)
         self.assertEqual(self.buttons(), [True, False])
 
 

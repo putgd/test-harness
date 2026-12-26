@@ -2,6 +2,11 @@
   "desktop": "neon-unstable-kde-wayland",
   "session": "wayland",
   "windows": {
+    "editor": {
+      "verify_buttons": [
+        "text:Pen"
+      ]
+    },
     "settings": {
       "verify_pointer": true
     }
