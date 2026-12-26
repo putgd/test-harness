@@ -204,28 +204,145 @@ def test_independent_transfer_and_signature_evidence(bundle, whole, tmp_path):
         requests=[[hashlib.sha256(file.encode()).hexdigest(), partial, code] for file, partial, code in events])
 
 
-def test_file_identity_and_old_runtime_must_change(monkeypatch):
-    before = dict(pid=301, runtime=302, helpers=[303], mount='/tmp/.mount_old', mountId='20', mode=0o700,
+@pytest.fixture
+def restarting(tmp_path, monkeypatch):
+    before = dict(pid=301, runtime=302, helpers=[303, 304], mount='/tmp/.mount_old', mountId='20', mode=0o700,
                   uid=1000, gid=1000, inode=[1, 2], sha256='a')
+    ctx = Context()
+    ctx.target = SimpleNamespace(socket='private')
+    ctx.notes = []
+    ctx.note = ctx.notes.append
+    mounted = [('/tmp/.mount_new', '21', 'fuse.appimage')]
+    monkeypatch.setattr(recipe, 'Path', lambda root, pid: tmp_path / pid)
+    monkeypatch.setattr(fx, 'peer_pid', lambda _: 401)
+    monkeypatch.setattr(fx, 'mounts', lambda: mounted)
+    return ctx, before, mounted
+
+
+def test_file_identity_and_old_runtime_must_change(restarting, tmp_path, monkeypatch):
+    ctx, before, mounted = restarting
     disk = dict(before, inode=[1, 3], sha256='b')
     assert recipe.replaced(before, disk, 'b')
     for change in [dict(inode=[1, 2]), dict(mode=0o755), dict(uid=0), dict(gid=0), dict(sha256='c')]:
         assert not recipe.replaced(before, {**disk, **change}, 'b')
-    ctx = SimpleNamespace(target=SimpleNamespace(socket='private'))
-    live = set()
-    mounted = [('/tmp/.mount_new', '21', 'fuse')]
-    monkeypatch.setattr(Path, 'exists', lambda self: self.name in live)
+    last = {}
+    assert recipe.changed(ctx, before, last) == (401, *mounted[0])
+    for pid in (301, 302, 303, 304):
+        proc = tmp_path / str(pid)
+        proc.mkdir()
+        assert not recipe.changed(ctx, before, last)  # unreadable state
+        for state in (b'S', b'Z'):
+            (proc / 'stat').write_bytes(b'1 (private ) name) ' + state + b' 1')
+            assert not recipe.changed(ctx, before, last)
+        (proc / 'stat').unlink()
+        proc.rmdir()
+    new, = mounted
+    old = (before['mount'], before['mountId'], 'fuse')
+    for bad in ([], [old], [new, old], [new, new], [(old[0], '21', 'fuse')],
+                [(new[0], '20', 'fuse')], [(new[0], '21', 'tmpfs')]):
+        mounted[:] = bad
+        assert not recipe.changed(ctx, before, last)
+    mounted[:] = [new]
+    for pid in (301, 302, 303, 304):
+        monkeypatch.setattr(fx, 'peer_pid', lambda _, pid=pid: pid)
+        assert not recipe.changed(ctx, before, last) and last['peer'] == 'old'
+
+
+def test_last_poll_survives_missing_old_mount(restarting, tmp_path, monkeypatch):
+    ctx, before, mounted = restarting
+    proc = tmp_path / '304'
+    proc.mkdir()
+    (proc / 'stat').write_bytes(b'304 (private ) name) Z 1')
+    mounted[:] = [(mounted[0][0], before['mountId'], 'fuse')]
+
+    def timeout(predicate, what, timeout):
+        assert timeout == 45
+        for _ in range(10):
+            assert not predicate()
+        mounted.clear()  # The post-failure mount table may already have changed.
+        raise RecipeFailed('original failure')
+
+    ctx.wait = timeout
+    monkeypatch.setattr(recipe.subprocess, 'run', lambda *a, **kw: pytest.fail('old path is gone'))
+    with pytest.raises(RecipeFailed, match='original failure'):
+        recipe.wait_for_restart(ctx, before)
+    note, = ctx.notes
+    assert len(note) < 240 and 'private' not in note and '.mount_' not in note
+    assert 'helpers=1 zombies=1' in note and 'oldPath=False oldId=True' in note and 'peer=unchecked' in note
+
+
+def test_old_mount_diagnostics_are_bounded_and_secondary(restarting, monkeypatch):
+    ctx, before, mounted = restarting
+    mounted.append((before['mount'], before['mountId'], 'fuse'))
+
+    def timeout(predicate, what, timeout):
+        assert not predicate()
+        raise RecipeFailed('original failure')
+
+    def fuser(args, **options):
+        assert args == ['fuser', '-vm', before['mount']] and options['timeout'] == 5
+        assert options['stderr'] == recipe.subprocess.DEVNULL
+        return SimpleNamespace(returncode=0, stdout=b'private123 42 ' * 1000)
+
+    ctx.wait = timeout
+    monkeypatch.setattr(recipe.subprocess, 'run', fuser)
+    with pytest.raises(RecipeFailed, match='original failure'):
+        recipe.wait_for_restart(ctx, before)
+    assert 'mounts=2 oldPath=True' in ctx.notes[0]
+    assert ctx.notes[1] == 'Old mount still listed, fuser status=0 holders=1000'
+
+    def unavailable(*args, **kwargs):
+        raise OSError('private')
+
+    monkeypatch.setattr(recipe.subprocess, 'run', unavailable)
+    with pytest.raises(RecipeFailed, match='original failure'):
+        recipe.wait_for_restart(ctx, before)
+    assert 'private' not in ' '.join(ctx.notes)
+
+
+def test_socket_transition_and_wrong_owner(restarting, monkeypatch):
+    ctx, before, mounted = restarting
+    errors = iter([FileNotFoundError(), ConnectionRefusedError(), TimeoutError(), RecipeBlocked('wrong owner')])
+
+    def unavailable(path):
+        raise next(errors)
+
+    monkeypatch.setattr(fx, 'peer_pid', unavailable)
+    last = {}
+    for cause in ('missing', 'disconnected', 'timeout'):
+        assert not recipe.changed(ctx, before, last) and last['peer'] == cause
+    with pytest.raises(RecipeBlocked):
+        recipe.changed(ctx, before, last)
+    assert last['peer'] == 'rejected'
     monkeypatch.setattr(fx, 'peer_pid', lambda _: 401)
-    monkeypatch.setattr(fx, 'mounts', lambda: mounted)
-    assert recipe.changed(ctx, before)
-    for pid in ('301', '302', '303'):
-        live.add(pid)
-        assert not recipe.changed(ctx, before)
-        live.clear()
-    mounted.append(('/tmp/.mount_old', '20', 'fuse'))
-    assert not recipe.changed(ctx, before)
-    mounted.pop(0)
-    assert not recipe.changed(ctx, before)
+    assert recipe.changed(ctx, before, last) == (401, *mounted[0])
+
+
+@pytest.mark.parametrize('fault', ['pid', 'mount', 'mountId', 'kind', 'lingering'])
+def test_restart_rejects_changed_candidate_or_late_old_helper(restarting, tmp_path, monkeypatch, fault):
+    ctx, before, mounted = restarting
+    ctx.recipe = recipe.TRIALS['appimage_update.whole']
+    ctx.out = tmp_path / 'evidence'
+    ctx.wait = lambda predicate, what, timeout: predicate()
+    image = tmp_path / 'applications' / 'image'
+    image.parent.mkdir()
+    image.touch()
+    disk = dict(inode=[1, 3], sha256='b')
+    mount, mid, kind = mounted[0]
+    after = dict(pid=401, mount=mount, mountId=mid, kind=kind)
+    if fault != 'lingering':
+        after[fault] = 402 if fault == 'pid' else 'other'
+    scans = iter([([302], [301], [304, 305]), ([], [], [306] if fault == 'lingering' else [])])
+    monkeypatch.setattr(fx, 'processes', lambda *a: next(scans))
+    monkeypatch.setattr(fx, 'image_state', lambda _: disk)
+    monkeypatch.setattr(fx, 'witness', lambda *a: after)
+    monkeypatch.setattr(recipe.settings, 'live_click', lambda *a: None)
+    monkeypatch.setattr(recipe, '_status', lambda _: dict(install=dict(installed=dict(settled=True))))
+    reason = 'old image remains' if fault == 'lingering' else 'same new mounted resident'
+    with pytest.raises(RecipeFailed, match=reason):
+        recipe.restart(ctx, image, {}, before, disk, {}, 'nightly', {})
+    assert json.loads((ctx.out / 'pending.json').read_text())['helpers'] == [303, 304, 305]
+    assert not (ctx.out / 'restart.json').exists()
 
 
 OLD = '26.1225.11792-nightly'

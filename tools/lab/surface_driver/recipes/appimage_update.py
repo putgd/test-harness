@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from tools.lab.map_suite.proof import proves
-from ..api import Recipe
+from ..api import Recipe, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
 from ..fixtures import appimage_update as fixture
 from ..receipts import write_json
 from . import history, settings, settings_input
@@ -128,36 +128,86 @@ def replaced(before, disk, expected):
             and all(before[k] == disk[k] for k in ('mode', 'uid', 'gid')))
 
 
-def changed(ctx, before):
-    if any(Path('/proc', str(pid)).exists() for pid in (before['pid'], before['runtime'], *before['helpers'])):
-        return False
+def old_process(pid):
+    # A zombie still owns its PID. Only a missing proc directory proves retirement.
+    proc = Path('/proc', str(pid))
+    try:
+        proc.stat()
+    except FileNotFoundError:
+        return 'gone'
+    except OSError:
+        return 'unknown'
+    try:
+        # comm can contain spaces, parentheses or arbitrary bytes. Never report it.
+        fields = (proc / 'stat').read_bytes().rpartition(b') ')[2].split()
+        return 'zombie' if fields[:1] == [b'Z'] else 'present'
+    except OSError:
+        return 'unknown'
+
+
+def changed(ctx, before, last):
+    """Keep only fixed categories and counts from the last poll, even on early returns."""
+    last.clear()
+    helpers = [old_process(pid) for pid in before['helpers']]
+    last.update(resident=old_process(before['pid']), runtime=old_process(before['runtime']),
+                helpers=len(helpers) - helpers.count('gone'), zombies=helpers.count('zombie'),
+                unknown=helpers.count('unknown'), peer='unchecked')
     mounts = fixture.mounts()
-    if len(mounts) != 1 or mounts[0][0] == before['mount'] or mounts[0][1] == before['mountId']:
+    last.update(mounts=len(mounts), oldPath=any(m[0] == before['mount'] for m in mounts),
+                oldId=any(m[1] == before['mountId'] for m in mounts),
+                fuse=sum(m[2].split('.')[0] == 'fuse' for m in mounts))
+    if (last['resident'] != 'gone' or last['runtime'] != 'gone' or last['helpers']
+            or len(mounts) != 1 or last['oldPath'] or last['oldId'] or last['fuse'] != 1):
         return False
     try:
-        return fixture.peer_pid(ctx.target.socket) != before['pid']
-    except (ConnectionError, FileNotFoundError):
-        return False
+        pid = fixture.peer_pid(ctx.target.socket)
+    except FileNotFoundError:
+        last['peer'] = 'missing'
+    except ConnectionError:
+        last['peer'] = 'disconnected'
+    except TimeoutError:
+        last['peer'] = 'timeout'
+    except RecipeBlocked:
+        last['peer'] = 'rejected'
+        raise
+    except OSError:
+        last['peer'] = 'error'
+        raise
+    else:
+        if pid not in (before['pid'], before['runtime'], *before['helpers']):
+            return (pid, *mounts[0])
+        last['peer'] = 'old'
+    return False
+
+
+def wait_for_restart(ctx, before):
+    last = {}
+    try:
+        return ctx.wait(lambda: changed(ctx, before, last),
+                        'The old runtime, resident and mount retire and a new resident answers', timeout=45)
+    except Stopped:
+        raise
+    except (RecipeFailed, RecipeBlocked, OSError):
+        ctx.note('Last restart poll ' + ' '.join(f'{key}={value}' for key, value in last.items()))
+        with beside_the_failure(ctx, 'old mount users'):
+            if any(m[0] == before['mount'] for m in fixture.mounts()):
+                # Never copy fuser's user or command columns. Count only PID tokens.
+                result = subprocess.run(['fuser', '-vm', before['mount']], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, timeout=5)
+                count = sum(bool(re.fullmatch(rb'[1-9][0-9]{0,9}', word)) for word in result.stdout.split())
+                ctx.note(f'Old mount still listed, fuser status={result.returncode} holders={count}')
+        raise
 
 
 def restart(ctx, image, env, before, installed, wanted, channel, document):
     runtimes, residents, helpers = fixture.processes(before['mount'], before['inode'])
     ctx.expect(runtimes == [before['runtime']] and residents == [before['pid']],
                'The original runtime and resident still own the old mount before Restart')
-    before = dict(before, helpers=helpers)
+    before = dict(before, helpers=sorted(set(before['helpers']).union(helpers)))
     write_json(ctx.out / 'pending.json', before)
     with proves(ctx, RESTART, 'Restart retires the old runtime and mount and starts the exact installed release', 'restart.json'):
         settings.live_click(ctx, 'restartAfterUpdate')
-        try:
-            ctx.wait(lambda: changed(ctx, before), 'The old runtime, resident and mount retire and a new resident answers', timeout=45)
-        finally:
-            if any(m[0] == before['mount'] for m in fixture.mounts()):
-                # Keep only numeric PIDs. fuser can also print usernames and commands.
-                try:
-                    output = subprocess.run(['fuser', '-vm', before['mount']], capture_output=True, timeout=5)
-                    ctx.note('Old mount still listed, fuser PIDs ' + ' '.join(re.findall(r'\d+', output.stdout.decode('ascii', 'ignore'))))
-                except (OSError, subprocess.TimeoutExpired):
-                    ctx.note('Old mount still listed, fuser unavailable')
+        candidate = wait_for_restart(ctx, before)
         # The session socket listens before UpdateService settles the backup.
         ctx.wait(lambda: (_status(ctx)['install']['installed'] or {}).get('settled') is True,
                  'The restarted resident has processed the pending update', timeout=30)
@@ -165,6 +215,10 @@ def restart(ctx, image, env, before, installed, wanted, channel, document):
         ctx.expect(disk == installed and list(image.parent.iterdir()) == [image],
                    'Only the exact updated AppImage remains after first start')
         after = fixture.witness(ctx, image, env, disk, wanted)
+        ctx.expect(candidate == (after['pid'], after['mount'], after['mountId'], after['kind']),
+                   'The same new mounted resident answers after settlement')
+        ctx.expect(not any(fixture.processes(before['mount'], before['inode'])),
+                   'No runtime, resident or helper from the old image remains after settlement')
         write_json(ctx.out / 'restart.json', dict(before=before, after=after))
         status = _status(ctx)
         install = status['install']
