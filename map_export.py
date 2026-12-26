@@ -20,18 +20,61 @@ from tools.lab.surface_driver.api import SCHEMA_VERSION
 from tools.lab.surface_map import automated, evidence_results, proven
 
 
+def _reject_inventory(value):
+    """A private inventory marker anywhere in attempt metadata taints the batch."""
+    if isinstance(value, dict):
+        if 'inventorySha256' in value:
+            raise automated.ResultError('private inventory cannot enter public evidence')
+        for child in value.values():
+            _reject_inventory(child)
+    elif isinstance(value, list):
+        for child in value:
+            _reject_inventory(child)
+
+
+def _metadata(path, *, optional=False):
+    if optional:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
+    value = results.read_summary(path)
+    _reject_inventory(value)
+    return value
+
+
+def _evidence_dir(run, name):
+    if not name or Path(name).name != name or name in ('.', '..'):
+        raise automated.ResultError('invalid recipe evidence directory')
+    out = run / 'recipes' / name
+    if out.resolve() != out:
+        raise automated.ResultError('linked driver evidence')
+    return out
+
+
+def _check_attempt(run, done):
+    # Even a skipped deliberate miss or a blocker without a terminal can have
+    # a receipt. Check it before filtering any of the attempts.
+    out = _evidence_dir(run, done.get('evidence', done['recipe']))
+    for filename in ('result.json', 'terminal.json', 'receipt.json', 'coverage.json'):
+        _metadata(out / filename, optional=True)
+    for part in done.get('breaks') or ():
+        _check_attempt(run, part)
+
+
 def _audit(run, plan, done, oldest):
     """Bind one suite attempt to the driver's own verdict and audited bytes."""
     name = done['recipe']
-    if not name or Path(name).name != name or name in ('.', '..') or done.get('evidence') != name:
+    if done.get('evidence') != name:
         raise automated.ResultError('invalid recipe evidence directory')
-    out = run / 'recipes' / name
-    if out.resolve() != out or any((out / f).is_symlink() for f in ('terminal.json', 'receipt.json', 'coverage.json')):
+    out = _evidence_dir(run, name)
+    if any((out / f).is_symlink() for f in ('terminal.json', 'receipt.json', 'coverage.json')):
         raise automated.ResultError('linked driver evidence')
     if done['result'] == COULDNT_RUN and not (out / 'terminal.json').is_file():
         return False  # never got as far as an audited attempt
     terminal = collect.require_terminal(out)
-    receipt = json.loads((out / 'receipt.json').read_bytes())
+    _reject_inventory(terminal)
+    receipt = _metadata(out / 'receipt.json')
     env = receipt['environment']
     observed = env.get('observed_build', {})
     # These are the suite's own modes and their corresponding driver arguments.
@@ -41,7 +84,7 @@ def _audit(run, plan, done, oldest):
     identity = dict(desktop=plan['desktop'], package=plan['package'], host=plan['host'],
                     placement=placement, build=plan['commit'], destination='local')
     entries = receipt['interactions']
-    coverage = json.loads((out / 'coverage.json').read_bytes())
+    coverage = _metadata(out / 'coverage.json')
     if (coverage['schemaVersion'] != SCHEMA_VERSION
             or coverage['entries'] != [e for e in entries if e.get('interaction')]):
         raise automated.ResultError('driver coverage disagrees with the receipt')
@@ -114,14 +157,23 @@ def _harness(commit):
 
 
 def _rows(run, harness):
-    plan = results.read_summary(run / 'run.json')
+    plan = _metadata(run / 'run.json')
     if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
         raise automated.ResultError('private builds cannot enter public evidence')
-    if plan['red'] or 'break' in plan:
+    _metadata(run / 'result.json', optional=True)
+    skipped = plan['red'] or 'break' in plan
+    summary = _metadata(run / 'results.json', optional=skipped)
+    if skipped and summary is None:
         return []
-    attempts = results.read_summary(run / 'results.json')['results']
+    attempts = summary['results']
     planned = plan.get('recipes', [])
-    if plan['red'] is not False or not isinstance(attempts, list) or not isinstance(planned, list):
+    if not isinstance(attempts, list) or not isinstance(planned, list):
+        raise automated.ResultError('invalid suite plan or attempts')
+    for done in attempts:
+        _check_attempt(run, done)
+    if skipped:
+        return []
+    if plan['red'] is not False:
         raise automated.ResultError('invalid suite plan or attempts')
     if results.private_trial(attempts, planned):
         return []
@@ -148,7 +200,7 @@ def _rows(run, harness):
            for row in rows):
         raise automated.ResultError('suite source changed during export')
     if (results.private_path(run) or plan != results.read_summary(run / 'run.json')
-            or attempts != results.read_summary(run / 'results.json')['results']):
+            or summary != results.read_summary(run / 'results.json')):
         raise automated.ResultError('run changed during export')
     return rows
 
