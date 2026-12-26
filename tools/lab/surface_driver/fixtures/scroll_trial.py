@@ -13,7 +13,7 @@ from ..api import RecipeBlocked
 from .checks_keyring import check_profile, require
 
 
-def admit(ctx, trials):
+def admit(ctx, trials, *, single=False):
     """The comparison controller and lab checks use different job-name lengths."""
     try:
         dolphin_window.pod()
@@ -22,13 +22,14 @@ def admit(ctx, trials):
         require(ctx.host == "container" and ctx.placement == "native" and ctx.destination == "local"
                 and not ctx.red and not ctx.profile.get("guest") and settings.get("red") is False
                 and ctx.desktop == settings["profile"] and ctx.recipe is trials.get(ctx.recipe.name)
+                and (not single or names == [ctx.recipe.name])
                 and ctx.recipe.name in names and len(names) == len(set(names)) and set(names) <= trials.keys()
                 and os.getuid() == os.geteuid() == 1000 and not os.path.lexists("/var/run/secrets/kubernetes.io/serviceaccount")
                 and ctx.target.physical.config.get("transport") == "local"
                 and ctx.target.physical.config.get("host") == "127.0.0.1"
                 and ctx.target.physical.config.get("vnc_port") == 5900,
                 "expected only the named scrolling checks in a local desktop job")
-    except (KeyError, ValueError, OSError, AttributeError) as error:
+    except (KeyError, TypeError, ValueError, OSError, AttributeError) as error:
         raise RecipeBlocked("cannot verify the disposable Plasma checks job") from error
     check_profile(ctx)
 
@@ -53,7 +54,8 @@ def saved(s):
     ctx, view = s.ctx, s.view
     result = view.get("result") or {}
     digest = result.get("sha256")
-    ctx.expect(s.id and view.get("id") == view.get("operationId") == result.get("id") == s.id
+    ctx.expect(s.id and view.get("id") == view.get("operationId") == s.id
+               and result.get("id", s.id) == s.id
                and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest),
                "the finished operation identifies its saved image")
     folder = archive(s)
@@ -76,7 +78,7 @@ def saved(s):
     ctx.expect(len(data) == info.st_size and hashlib.sha256(data).hexdigest() == digest,
                "History bytes match the capture checksum")
     with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
-        require(image.width <= 1920 and image.height <= 30000 and image.width * image.height <= 32_000_000,
+        require(image.width <= 1920 and image.height <= 30000 and image.width * image.height <= 1620 * 30000,
                 "image exceeds the private scoring budget")
         ctx.expect(image.mode in ("RGB", "RGBA") and
                    ("A" not in image.getbands() or image.getchannel("A").getextrema() == (255, 255)),

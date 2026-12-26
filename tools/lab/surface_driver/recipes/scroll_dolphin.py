@@ -14,9 +14,15 @@ def capture(ctx, varied):
     if (ctx.host != "container" or ctx.placement != "native" or ctx.destination != "local"
             or ctx.desktop != PROFILE or not desktop_lock.in_container()):
         raise RecipeBlocked("#2822 needs the local Kubuntu Wayland checks desktop")
-    trial.admit(ctx, TRIALS)
+    trial.admit(ctx, TRIALS, single=True)
     from tools.lab import dolphin_scroll as d
-    if any(w["wm_class"] == "org.kde.dolphin" for w in window.kwin_windows()["windows"]):
+    from tools.lab.desktop_input import NoInput
+    from dbus import DBusException
+    try:
+        windows = window.kwin_windows()["windows"]
+    except (OSError, RuntimeError, DBusException) as error:
+        raise RecipeBlocked("cannot verify the initial Dolphin window list") from error
+    if any(w["wm_class"] == "org.kde.dolphin" for w in windows):
         raise RecipeBlocked("expected a fresh desktop without Dolphin")
     s = ctx.fixture("scroll")
     ctx.fixture("app-profile")
@@ -41,7 +47,7 @@ def capture(ctx, varied):
                 play(s, d, root, guard)
             except (RecipeFailed, RecipeBlocked):
                 raise
-            except (ValueError, RuntimeError) as error:
+            except (ValueError, RuntimeError, OSError, NoInput, DBusException) as error:
                 raise RecipeBlocked("unverified Dolphin layout, input timing or terminal screen: " + str(error)) from error
 
 

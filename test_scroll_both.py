@@ -81,7 +81,8 @@ class Admission(unittest.TestCase):
                 with patch.object(ctx, key, bad), self.assertRaises(RecipeBlocked):
                     dolphin.numbered(ctx)
             for change in (dict(red=True), dict(profile="other"), dict(recipes="scroll_pane.chrome"),
-                           dict(recipes=ctx.recipe.name + ",scroll.by_itself")):
+                           dict(recipes=ctx.recipe.name + ",scroll.by_itself"),
+                           dict(recipes=",".join(dolphin.TRIALS))):
                 read.return_value = json.dumps(settings | change)
                 with self.assertRaises(RecipeBlocked):
                     dolphin.numbered(ctx)
@@ -159,6 +160,12 @@ class Saved(unittest.TestCase):
         if method == "ui.viewState":
             return dict(state="stopped")
         raise AssertionError(method)
+
+    def test_optional_nested_id_must_match_when_present(self):
+        with patch.dict(self.s.view["result"], id="other"), self.assertRaises(RecipeFailed):
+            trial.saved(self.s)
+        self.s.view["result"].pop("id")
+        trial.saved(self.s)
 
     def test_wrong_operation_state_bytes_or_age(self):
         for value in (dict(operationId="earlier"), dict(uploadStatus="uploaded"), dict(sha256="0" * 64)):

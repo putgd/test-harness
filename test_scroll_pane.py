@@ -1,10 +1,13 @@
 """Offline #2706 pixel and isolation checks. No browser or desktop starts."""
 from dataclasses import replace
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PIL import Image, ImageDraw
 
@@ -73,10 +76,15 @@ class Admission(unittest.TestCase):
             for key, value in (("host", "other"), ("destination", "remote"), ("placement", "guest"), ("desktop", "other")):
                 with patch.object(ctx, key, value), self.assertRaises(RecipeBlocked):
                     pane.chrome(ctx)
-            for reply in (None, "Chromium 159", "Mozilla Firefox 162"):
-                scroll.scope.json.return_value = reply
-                with self.assertRaisesRegex(RecipeBlocked, "native Chrome"):
+            with patch.object(pane.trial, "admit", side_effect=RecipeBlocked("wrong job")):
+                with self.assertRaisesRegex(RecipeBlocked, "wrong job"):
                     pane.chrome(ctx)
+                scroll.scope.json.assert_not_called()
+            with patch.object(pane.trial, "admit"):
+                for reply in (None, "Chromium 159", "Mozilla Firefox 162"):
+                    scroll.scope.json.return_value = reply
+                    with self.assertRaisesRegex(RecipeBlocked, "native Chrome"):
+                        pane.chrome(ctx)
             scroll.open.assert_not_called()
             scroll.begin.assert_not_called()
         for key, value in (("rows", 239), ("dpr", 1.25), ("width", 1199), ("max", 8825), ("focus", False),
@@ -113,6 +121,177 @@ class Admission(unittest.TestCase):
             self.assertTrue(pane.check_end({**END, key: value}, end))
         for bad in ({}, dict(y=0, wheels=45), dict(y=8826, wheels=0)):
             self.assertTrue(pane.check_end(END, bad))
+
+
+class RecorderLayers(unittest.TestCase):
+    """Synthetic KWin snapshots and process identities. No real socket or desktop."""
+    def setUp(self):
+        from tools.lab.surface_driver import probe, target
+        self.s = Mock(id="capture", rect=[345, 170, 1213, 774], windows=[dict(pid=42, start="87")])
+        self.s.ctx.target.root = "/private"
+        self.s.buttons.return_value = {"bar": (345, 954, 591, 52)}
+        self.s.view = dict(id="capture", operationId="capture", state="ready", driver="putgd", rect=self.s.rect)
+        self.browser = dict(pid=42, id="mine", stack=1, focus=True, normal=True, minimized=False,
+                            content=pane.SCREEN, output=pane.SCREEN, frame=pane.SCREEN,
+                            surface_class="KWin::XdgToplevelWindow")
+        self.windows = [self.browser, self.layer("bar", [345, 954, 591, 52])]
+        self.recorder = pane.Recorder()
+        self.enterContext(patch.object(probe, "kwin_windows", return_value={"windows": self.windows}))
+        self.enterContext(patch.object(Path, "read_text", return_value="42 (chrome) S " + "0 " * 18 + "87"))
+        self.enterContext(patch.object(pane, "_resident", return_value=(80, 90)))
+        self.processes = {80: (1, 90), 81: (80, 91)}
+        self.enterContext(patch.object(pane, "_process", side_effect=lambda pid, *_: self.processes[pid]))
+        self.digest = self.enterContext(patch.object(target, "installed_helper_digests",
+                                                     return_value={"putgd-record": hashlib.sha256(b"fake").hexdigest()}))
+        self.enterContext(patch.object(Path, "open", side_effect=lambda *args: io.BytesIO(b"fake")))
+
+    @staticmethod
+    def layer(identity, frame):
+        return dict(pid=81, id=identity, stack=2, focus=False, normal=True, minimized=False,
+                    content=frame, frame=frame, output=pane.SCREEN, surface_class="KWin::LayerShellV1Window",
+                    title="", wm_class="putgd-record", popup=False, dock=False, desktop=False, notification=False,
+                    transient_for=None)
+
+    def check(self, running=False):
+        return pane.kiosk(self.s, "mine", recorder=self.recorder, running=running)
+
+    def test_ready_bounds_and_capture_watch_for_both_layer_flags(self):
+        # Hand-computed Firefox body edges, outside the selection, inside the guarded pane.
+        for i, frame in enumerate(([342, 167, 1219, 3], [1558, 170, 1, 774], [0, 944, 1920, 136],
+                                   [0, 170, 345, 774], [1558, 170, 362, 774], [344, 944, 1215, 1])):
+            self.windows.append(self.layer(str(i), frame))
+        self.assertEqual(self.check(), "mine")
+        watch = self.layer("watch", pane.SCREEN)
+        self.windows.append(watch)
+        with self.assertRaisesRegex(RecipeBlocked, "ready.*geometry"):
+            self.check()
+        self.s.view["state"] = "capturing"
+        for flag in (True, False):
+            watch["normal"] = flag
+            self.assertEqual(self.check(True), "mine")
+        with self.assertRaisesRegex(RecipeBlocked, "click"):
+            pane.kiosk(self.s, "mine", point=(375, 980))
+        with self.assertRaisesRegex(RecipeBlocked, "source"):
+            pane.kiosk(self.s, "mine")
+
+    def test_spoofs_and_duplicate_watch_block_even_with_a_verified_layer(self):
+        self.check()
+        self.s.view["state"] = "capturing"
+        watch = self.layer("watch", pane.SCREEN)
+        self.windows.append(watch)
+        for change in (dict(pid=82), dict(pid=None), dict(title="private-caption"),
+                       dict(surface_class="KWin::XdgToplevelWindow"), dict(wm_class="private-class"),
+                       dict(focus=True), dict(notification=True), dict(dock=True), dict(popup=True),
+                       dict(output=None), dict(content=[0, 0, 1919, 1080]), dict(id=""),
+                       dict(transient_for="mine"), dict(frame=[0, 0, 1919, 1080], content=[0, 0, 1919, 1080])):
+            with self.subTest(change=change), patch.dict(watch, change), self.assertRaises(RecipeBlocked) as error:
+                self.check(True)
+            self.assertNotIn("private-", str(error.exception))
+        for extra in (self.layer("duplicate", pane.SCREEN), self.layer("one pixel", [120, 114, 1, 1]),
+                      dict(self.layer("notification", [1739, 1005, 20, 20]), notification=True)):
+            self.windows.append(extra)
+            with self.assertRaisesRegex(RecipeBlocked, "capturing"):
+                self.check(True)
+            self.windows.pop()
+
+    def test_replaced_parent_child_or_session_and_nonautomatic_watch_block(self):
+        self.check()
+        self.s.view["state"] = "capturing"
+        self.windows.append(self.layer("watch", pane.SCREEN))
+        for pid, proc in ((81, (79, 91)), (81, (80, 92)), (80, (1, 92))):
+            with patch.dict(self.processes, {pid: proc}), self.assertRaisesRegex(RecipeBlocked, "ancestry"):
+                self.check(True)
+        for change in (dict(driver="user"), dict(state="ready"), dict(operationId="old"), dict(rect=pane.PANE)):
+            with patch.dict(self.s.view, change), self.assertRaises(RecipeBlocked):
+                self.check(True)
+
+    def test_whole_pane_pins_helper_before_input_even_when_bar_is_outside(self):
+        self.s.rect = self.s.view["rect"] = pane.PANE
+        self.s.buttons.return_value = {"bar": (120, 1016, 591, 52)}
+        self.windows[1] = self.layer("bar", [120, 1016, 591, 52])
+        self.assertEqual(self.check(), "mine")
+        with patch.dict(self.processes, {81: (700, 91)}), self.assertRaisesRegex(RecipeBlocked, "ancestry"):
+            self.check()
+        self.digest.return_value = {}
+        with self.assertRaisesRegex(RecipeBlocked, "executable"):
+            self.check()
+        self.windows.append(dict(self.windows[1], id="second"))
+        with self.assertRaisesRegex(RecipeBlocked, "ambiguous"):
+            self.check()
+
+    def test_ready_foreign_overlap_cancels_before_start(self):
+        bar = self.windows.pop()
+
+        def prepare(*args, **kwargs):
+            self.windows.extend((bar, dict(self.layer("foreign", [121, 115, 1, 1]), pid=82)))
+            return self.s.view
+
+        self.s.begin.side_effect = prepare
+        with self.assertRaisesRegex(RecipeBlocked, "ready.*foreign"):
+            pane.automatic(self.s, "mine")
+        self.s.ctx.call.assert_called_once_with("scroll.cancel", {"id": "capture"})
+        self.s.by_itself.assert_not_called()
+
+    def test_notification_during_capture_cancels_even_below_own_watch(self):
+        bar = self.windows.pop()
+
+        def prepare(*args, **kwargs):
+            self.windows.append(bar)
+            return self.s.view
+
+        def capture(guard):
+            self.s.view["state"] = "capturing"
+            self.windows.append(dict(self.layer("watch", pane.SCREEN), stack=4))
+            guard()
+            self.windows.insert(2, dict(self.layer("popup", [740, 400, 100, 45]), stack=3, notification=True))
+            guard()
+
+        self.s.begin.side_effect = prepare
+        self.s.by_itself.side_effect = capture
+        with self.assertRaisesRegex(RecipeBlocked, "capturing.*notification"):
+            pane.automatic(self.s, "mine")
+        self.assertEqual(self.s.ctx.call.call_args_list, [call("scroll.start", {"id": "capture"}),
+                                                        call("scroll.cancel", {"id": "capture"})])
+
+
+class RecorderProcess(unittest.TestCase):
+    def test_private_socket_peer_must_be_owned_and_readable(self):
+        target = Mock(socket="/private/runtime/putgd/session.sock", root="/private")
+        with patch.object(pane.socket, "socket") as connect, patch.object(pane, "_process", return_value=(1, 90)):
+            peer = connect.return_value.__enter__.return_value
+            peer.getsockopt.return_value = pane.struct.pack("3i", 80, os.getuid(), 1)
+            self.assertEqual(pane._resident(target), (80, 90))
+            peer.connect.assert_called_once_with(target.socket)
+            peer.getsockopt.return_value = pane.struct.pack("3i", 80, os.getuid() + 1, 1)
+            with self.assertRaisesRegex(RecipeBlocked, "owner"):
+                pane._resident(target)
+            peer.connect.side_effect = OSError("private-path")
+            with self.assertRaisesRegex(RecipeBlocked, "socket"):
+                pane._resident(target)
+
+    def test_wrong_runtime_lookalike_executable_and_dead_or_unreadable_owner(self):
+        stat = "81 (name with ) space) S 80 " + "0 " * 17 + "91"
+        with patch.object(Path, "read_text", return_value=stat) as read, \
+                patch.object(Path, "stat", return_value=Mock(st_uid=os.getuid())), \
+                patch.object(Path, "readlink", return_value=Path("/usr/bin/putgd-record")) as exe, \
+                patch.object(Path, "read_bytes", return_value=b"XDG_RUNTIME_DIR=/private/runtime\0") as env:
+            def process():
+                return pane._process(81, "putgd-record", "/private")
+            self.assertEqual(process(), (80, 91))
+            for bad in (b"", b"XDG_RUNTIME_DIR=/private/runtime2", env.return_value * 2):
+                with patch.object(Path, "read_bytes", return_value=bad), self.assertRaisesRegex(RecipeBlocked, "runtime"):
+                    process()
+            exe.return_value = Path("/tmp/putgd-record")
+            with self.assertRaises(RecipeBlocked):
+                process()
+            exe.return_value = Path("/usr/bin/putgd-record")
+            read.return_value = stat.replace(" S ", " Z ")
+            with self.assertRaises(RecipeBlocked):
+                process()
+            read.side_effect = PermissionError("private-path")
+            with self.assertRaisesRegex(RecipeBlocked, "unreadable") as error:
+                process()
+            self.assertNotIn("private-path", str(error.exception))
 
 
 class SavedPixels(unittest.TestCase):
