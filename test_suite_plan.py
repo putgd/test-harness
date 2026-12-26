@@ -273,21 +273,37 @@ class SuitePlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 planner.plan(MINT, bad, '1')
 
+    def test_held_editor_is_exact_name_only_on_mint(self):
+        name = 'editor.held_modifiers'
+        recipe, = run.discover(name)
+        self.assertIn(name, self.local)
+        self.assertEqual(recipe.interactions, ('editor.mouse-square', 'editor.key-pan-space',
+                                               'editor.mouse-zoom', 'editor.mouse-draw'))
+        for changed in (replace(recipe, needs=()), replace(recipe, destinations=('s3',)),
+                        replace(recipe, timeout=planner.MAX_SECONDS + 1)):
+            self.assertNotEqual('local', planner.classify(changed, MINT)[0])
+        for desktop in planner.desktops():
+            self.assertEqual(planner.classify(recipe, desktop)[0] == 'local', desktop == MINT)
+            self.assertNotIn(name, planner._pool(desktop))
+            self.assertTrue(planner.suite.parked(name, desktop, 'physical'))
+
     def test_rotation_is_bounded_repeatable_and_complete(self):
+        rotating = self.local - {'editor.held_modifiers'}
+        self.assertEqual(set(planner._pool(MINT)), rotating)
         self.assertEqual(set(planner.LIMITS), {'pr', 'commit', 'nightly', 'weekly', 'stable'})
         for tier, limit in planner.LIMITS.items():
             if tier == 'nightly':
-                self.assertLessEqual(len(self.local), limit * 14)
+                self.assertLessEqual(len(rotating), limit * 14)
             first = planner.plan(MINT, tier, 'abc')
             self.assertEqual(first, planner.plan(MINT, tier, 'abc'))
-            self.assertEqual(min(limit, len(self.local)), len(set(first)))
-            self.assertLessEqual(set(first), self.local)
+            self.assertEqual(min(limit, len(rotating)), len(set(first)))
+            self.assertLessEqual(set(first), rotating)
             seen = []
-            for seed in range(math.ceil(len(self.local) / limit)):
+            for seed in range(math.ceil(len(rotating) / limit)):
                 batch = planner.plan(MINT, tier, str(seed))
                 self.assertLessEqual(len(batch), limit)
                 seen.extend(batch)
-            self.assertCountEqual(seen[:len(self.local)], self.local)
+            self.assertCountEqual(seen[:len(rotating)], rotating)
 
     def test_nightly_matrix_covers_local_actions_and_rotates_each_profile(self):
         profiles = sorted(planner.desktops())

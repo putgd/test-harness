@@ -25,7 +25,7 @@ from tools.lab.surface_driver import leftovers, seen, tray_look, tray_pixels
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure, recipe
 from tools.lab.surface_driver.browser import default_browser
 from tools.lab.surface_driver.catalog import image_modules
-from tools.lab.surface_driver.fixtures import hotkeys
+from tools.lab.surface_driver.fixtures import checks_burst, hotkeys, shell_checks
 from tools.lab.surface_driver.target import input_release, qcodes
 from . import in_turn
 
@@ -2989,12 +2989,29 @@ def incomplete_uploads(ctx):
     _frame(ctx, 'after')
 
 
-# Runs in the guest: V is [the files, put.gd's socket, its storage profile, whether the notification server stands still, the logs].
-BURST = """
-import glob, json, os, signal, subprocess, sys, time
+# Both placements run exactly the same uploads and read the same resident log.
+_UPLOADS = """
+import glob, json, os, subprocess, time
+batches, socket, profile, still, logs = V
+size = lambda: {p: os.path.getsize(p) for p in glob.glob(logs + '/*.jsonl')}
+before = size()
+def burst():
+    calls = []
+    for paths in batches:
+        call = subprocess.Popen(['putgd-cli', '--socket', socket, '--params-stdin', 'upload.files'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        call.stdin.write(json.dumps(dict(paths=paths, profileId=profile)).encode())
+        call.stdin.close()
+        calls.append(call)
+        if not still:
+            time.sleep(.3)      # a server that answers keeps up with these, so nothing but its silence can hold notices back
+    time.sleep(4)
+    return calls, open('/proc/%d/stat' % server).read().rpartition(')')[2].split()[0]
+"""
+
+_GUEST_PAUSE = """
+import signal, sys
 import gi
 from gi.repository import Gio, GLib
-files, socket, profile, still, logs = V
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 ask = lambda method, name, kind: bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', method,
                                                GLib.Variant('(s)', (name,)), GLib.VariantType(kind), 0, 5000, None).unpack()[0]
@@ -3015,29 +3032,21 @@ def go_on():
     if started(server) == same:     # another program can have its number by now
         os.kill(server, signal.SIGCONT)
 helper = None
-size = lambda: {p: os.path.getsize(p) for p in glob.glob(logs + '/*.jsonl')}
-before = size()
 if still:
     # It goes on after eight seconds in any case, also when this program or the whole check is stopped.
     later = START + 'import os, signal, time\\ntime.sleep(8)\\nif started(%d) == %r:\\n    os.kill(%d, signal.SIGCONT)\\n' % (server, same, server)
     helper = subprocess.Popen([sys.executable, '-c', later], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.kill(server, signal.SIGSTOP)
 try:
-    calls = []
-    for path in files:
-        call = subprocess.Popen(['putgd-cli', '--socket', socket, '--params-stdin', 'upload.files'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        call.stdin.write(json.dumps(dict(paths=[path], profileId=profile)).encode())
-        call.stdin.close()
-        calls.append(call)
-        if not still:
-            time.sleep(.3)      # a server that answers keeps up with these, so nothing but its silence can hold notices back
-    time.sleep(4)
-    state = open('/proc/%d/stat' % server).read().rpartition(')')[2].split()[0]
+    calls, state = burst()
 finally:
     if still:
         go_on()
         helper.kill()
         helper.wait()
+"""
+
+_REPORT = """
 said, last, ended = [], [], [call.poll() for call in calls]
 for path, had in ((p, before.get(p, 0)) for p in sorted(size())):
     with open(path, 'rb') as log:
@@ -3054,6 +3063,9 @@ def why(call, code):
 print(json.dumps(dict(server=open('/proc/%d/comm' % server).read().strip(), state=state, said=said, last=last, taken=ended.count(0),
                       refused=[why(call, code) for call, code in zip(calls, ended) if code], unanswered=ended.count(None))))
 """
+
+BURST = _UPLOADS + _GUEST_PAUSE + _REPORT
+POD_BURST = _UPLOADS + 'calls, state = burst()\n' + _REPORT
 
 
 def _all_banners_away(ctx):
@@ -3083,39 +3095,117 @@ def _uploads_are_taken(ctx, path):
 def in_flight_limit(ctx):
     """The desktop's own notification server hangs while twelve uploads fail at once: put.gd sends it eight notices and waits. Once it
     answers again, the next notice comes as always."""
-    if ctx.placement != 'guest':
-        ctx.blocked("the check stops the desktop's notification server for a moment, so it only runs in a virtual machine")
+    if getattr(ctx, 'host', None) == 'container':
+        with shell_checks.isolated(ctx, shell_checks.BURST) as scope:
+            return _notification_burst(ctx, scope)
+    if ctx.placement != 'guest' or getattr(ctx.target, 'physical', None):
+        ctx.blocked('the notification burst needs a disposable guest or a dedicated Kubuntu checks pod')
+    _notification_burst(ctx)
+
+
+def _answered(rows, owner, count):
+    return len(rows) == count and all(n['server'] == owner and n['id'] is not None for n in rows)
+
+
+def _wait_for_answers(ctx, sent, owner, count, what):
+    """Summarize the last poll, without another read after the deadline."""
+    rows = None
+    def poll():
+        nonlocal rows
+        rows = sent()
+        return _answered(rows, owner, count)
+
+    def record():
+        returns = [n for n in rows if n['id'] is not None]
+        matched = sum(n['server'] == owner for n in returns)
+        errors = sum(n.get('server_error') is True for n in rows if n['id'] is None)
+        in_turn.found(ctx, waiting_for=what, expected_calls=count, calls_seen=len(rows),
+                      extra_calls=max(0, len(rows) - count), matching_returns=matched,
+                      unexpected_owner_returns=len(returns) - matched, server_errors=errors,
+                      without_reply=len(rows) - len(returns) - errors,
+                      distinct_bodies=len({n['body'] for n in rows}))
+
+    try:
+        ctx.wait(poll, what, timeout=10)
+    except RecipeFailed as error:
+        if error.expected and rows is not None:
+            with beside_the_failure(ctx, 'notification reply counts'):
+                record()
+        raise
+    record()
+
+
+def _notification_burst(ctx, scope=None):
     _begin(ctx)
     server = ctx.fixture('loopback-s3')
-    _patch(ctx, {'limits': {'pendingOperations': 64, 'concurrentUploads': 8}, 'preferences': {'notifications': True}})
-    folder = ctx.target.root + '/files'
+    file_bytes = len(b'refused-01.txt\n')
+    limits = {'pendingOperations': 64, 'concurrentUploads': 8}
+    if scope:
+        # Plasma rejects rapid identical notices. A single over-limit companion
+        # is named in the failure body but only the original file reaches S3.
+        limits['maxFileBytes'] = file_bytes
+    _patch(ctx, {'limits': limits, 'preferences': {'notifications': True}})
+    folder = (scope.root if scope else ctx.target.root) + '/files'
     paths = [folder + '/refused-%02d.txt' % n for n in range(1, 13)]
-    _shell(ctx, 'mkdir -p -m 700 -- %s && for f in %s; do echo "$f" > "$f"; done' % (shlex.quote(folder), ' '.join(map(shlex.quote, paths))))
+    batches = [[path, path + '.skip'] if scope else [path] for path in paths]
+    if scope:
+        _shell(ctx, 'set -eC; mkdir -m 700 -- %s; for f in %s; do echo "${f##*/}" > "$f"; done' %
+               (shlex.quote(folder), ' '.join(shlex.quote(p) for batch in batches for p in batch)))
+    else:
+        _shell(ctx, 'mkdir -p -m 700 -- %s && for f in %s; do echo "$f" > "$f"; done' % (shlex.quote(folder), ' '.join(map(shlex.quote, paths))))
     failed = 'Finished with errors'
     sent = lambda: [n for n in ctx.notifications() if n.get('summary') == failed]
     ctx._fixture_manager.scope.defer('the banners', lambda: _all_banners_away(ctx), priority=-1)
+    if scope:
+        checks_burst.destination(ctx, server)
+        if sent() or _received(ctx, server):
+            ctx.blocked('unexpected uploads or notices before the burst')
     _uploads_are_taken(ctx, paths[0])
-    server.control(failWrites=True)
     try:
+        server.control(failWrites=True)
         ctx.break_here()
         still = not getattr(ctx, '_server_answers', False)
-        code = 'V = %r\n' % ([paths, ctx.target.socket, server.profile_id, still, ctx.target.root + '/state/putgd/logs'],) + BURST
-        done = json.loads(_shell(ctx, 'python3 -c ' + shlex.quote(code)))
-        if done.get('missing'):
-            ctx.blocked('no notification server runs on this desktop')
+        code = 'V = %r\n' % ([batches, ctx.target.socket, server.profile_id, still, ctx.target.root + '/state/putgd/logs'],)
+        if scope:
+            with checks_burst.pinned(scope, server, still) as (owner, pid):
+                done = scope.json(code + 'server = %d\n' % pid + POD_BURST, timeout=12)
+                observed = sent()
+        else:
+            done = json.loads(_shell(ctx, 'python3 -c ' + shlex.quote(code + BURST)))
+            if done.get('missing'):
+                ctx.blocked('no notification server runs on this desktop')
+            observed = sent()
         times = [datetime.fromisoformat(line['time'].replace('Z', '+00:00')).timestamp() for line in done['said'] if line.get('fields', {}).get('title') == failed]
-        took = round(max(times) - min(times), 2) if times else None
+        took = round(max(times) - min(times), 6 if scope else 2) if times else None
         in_turn.found(ctx, notification_server=done['server'], stood_still=done['state'] == 'T', notices_put_gd_had=len(times),
-                      seconds_from_the_first_to_the_last=took, notices_sent=len(sent()),
-                      uploads_put_gd_took=done['taken'], uploads_it_refused=done['refused'], uploads_without_an_answer=done['unanswered'], last_lines_of_its_log=done['last'])
+                      seconds_from_the_first_to_the_last=took, notices_sent=len(observed),
+                      uploads_put_gd_took=done['taken'], uploads_it_refused=len(done['refused']) if scope else done['refused'],
+                      uploads_without_an_answer=done['unanswered'], last_lines_of_its_log=[] if scope else done['last'])
         # put.gd gives up on an unanswered notice after 1.5 seconds and then may send another.
         if (done['state'] == 'T') is not still or len(times) != len(paths) or still and took > 1.3:
             ctx.blocked('the twelve uploads did not all fail within 1.3 seconds' if (done['state'] == 'T') is still else 'the notification server did not stand still')
+        if scope:
+            if done['taken'] != 12 or done['refused'] or done['unanswered']:
+                ctx.blocked('the resident must accept all twelve uploads')
+            received = _received(ctx, server)
+            if received < len(paths) * file_bytes:
+                ctx.blocked('the loopback listener did not receive the burst')
+            if still and any(n['id'] is not None for n in observed):
+                ctx.blocked('a notification was answered during the pause')
+            if not still and len(observed) != 12:
+                ctx.blocked('the answering server must receive all twelve notices in the red run')
+            _wait_for_answers(ctx, sent, owner, len(observed), 'the same server answers the burst')
         with proves(ctx, 'notification.in-flight-limit', 'put.gd has at most eight notices on their way', in_turn.FOUND):
-            ctx.expect(len(sent()) == 8, 'put.gd has at most eight notices on their way')
-        before = len(sent())
+            ctx.expect(len(observed) == 8 and len(sent()) == 8, 'put.gd has at most eight notices on their way')
+        if scope:
+            checks_burst.destination(ctx, server)
+            ctx.expect(_answered(sent(), owner, 8), 'exactly eight answered notices before the next upload')
         ctx.call('upload.files', {'paths': paths[:1], 'profileId': server.profile_id})
-        ctx.wait(lambda: len(sent()) == before + 1, 'the next notice is sent as always', timeout=15)
+        ctx.wait(lambda: len(sent()) == 9, 'the next notice is sent as always', timeout=15)
+        if scope:
+            _wait_for_answers(ctx, sent, owner, 9, 'the same server answers the next notice')
+            ctx.expect(_received(ctx, server) > received, 'the next upload reached the same loopback listener')
+            in_turn.found(ctx, notices_answered_after_recovery=9)
         _frame(ctx, 'after')
     finally:
         server.control()

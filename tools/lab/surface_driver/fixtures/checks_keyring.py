@@ -82,9 +82,14 @@ def guard(run, target, *, history=False):
 
 def checks_job(run, target, reason):
     """Prove the local transport, pod identity, mounts and selection before touching the session."""
+    require(getattr(target, '_verify_endpoints', None) and not os.path.lexists(target.run / 'qmp.sock'), reason)
+    return checks_pod(run, target, reason)
+
+
+def checks_pod(run, target, reason):
+    """Identify a checks pod before endpoint admission. This alone never authorizes input."""
     require(getattr(run, 'host', None) == 'container' and run.placement == target.placement == 'native'
-            and run.destination == 'local' and target.physical and getattr(target, '_verify_endpoints', None)
-            and desktop_lock.in_container() and not os.path.lexists(target.run / 'qmp.sock'), reason)
+            and run.destination == 'local' and target.physical and desktop_lock.in_container(), reason)
     config = target.physical.config
     require(config.get('name') == 'container' and config.get('transport') == 'local'
             and config.get('host') == '127.0.0.1' and config.get('user') == 'lab'
@@ -123,6 +128,9 @@ def guard_job(run, target, recipe, *, history=False):
                             and ('live' not in re.split('[._]', name) or name == 'selectors.region_mode_live')
                             for name in names), reason)
         else:
+            if recipe == 'editor.held_modifiers' and 'gpu' in settings:
+                require(settings['gpu'] in ('intel', 'amd'), reason)
+                allowed.add('gpu')
             # Published checks include the controller's bounded transfer deadline.
             if recipe != RECIPE and 'collectionSeconds' in settings:
                 seconds = settings['collectionSeconds']

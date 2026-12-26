@@ -1386,10 +1386,14 @@ asyncio.run(main())
         # Without a server there is nothing to keep, but the same observer still
         # runs the runtime-menu popup watcher (probe.popup_watch).
         self._notification_server = owner[0].strip("'") if owner else None
+        from .fixtures import shell_checks
         from .target import checked_socket
         root = self.target.root
+        burst = self.host == 'container' and getattr(self.target, 'shell_reservation', None) == (
+            shell_checks.BURST, self.desktop, self.red, root)
         program, path = root+'/notification-monitor.py', checked_socket(root+'/notify.sock')
         request = json.dumps({'probe':'notification_monitor','query':{'server':self._notification_server,'socket':path,
+                                                                       'burst_errors':burst,
                                                                        'compositor':self.profile.get('compositor'),
                                                                        'parent':self._channel_identity()}})
         source = Path(__file__).with_name('probe.py').read_text()
@@ -2018,9 +2022,17 @@ def parse_notifications(text,since=0):
     def strings(block):
         values = re.findall(r'^\s*string ("(?:[^"\\]|\\.)*")\s*$',block,re.M)
         return [ast.literal_eval(v) for v in values]
-    blocks = re.split(r'(?m)(?=^(?:method call|method return|signal) )',text)
+    blocks = re.split(r'(?m)(?=^(?:method call|method return|signal|notify-error) )',text)
     rows, pending, active, tokens = [], {}, {}, set()      # tokens: rows whose next click has one
     for block in blocks:
+        # The burst monitor emits only the key of a private call rejected by
+        # the pinned server. It carries no notification ID and proves no return.
+        rejected = re.fullmatch(r'notify-error (:\d+\.\d+) (\d+)\n', block)
+        if rejected:
+            row = pending.pop(rejected.groups(), None)
+            if row is not None:
+                row['server_error'] = True
+            continue
         timestamp = re.search(r'time=([0-9.]+)',block)
         if not timestamp:
             continue

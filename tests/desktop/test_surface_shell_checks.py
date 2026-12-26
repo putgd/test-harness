@@ -119,24 +119,37 @@ class Pod(unittest.TestCase):
                 self.assertRaises(RecipeBlocked, checks._desktop)
 
     def test_one_exact_selection_and_one_fresh_profile(self):
+        for name in (checks.NOTICES, checks.BURST):
+            with self.subTest(recipe=name), patch.dict(os.environ, clear=True):
+                self._admission(name)
+
+    def _admission(self, name):
         with tempfile.TemporaryDirectory(dir='/tmp') as folder:
             home = Path(folder)
             root = home / 'work/map-suite/s/0123abcd'
             target = SimpleNamespace(root=str(root), socket=str(root / 'runtime/putgd/session.sock'),
                                      started=False, _created_root=False, _lock=None,
                                      physical=SimpleNamespace(endpoint='local'), _verify_endpoints=Mock())
-            r = recipe(checks.NOTICES)
+            r = recipe(name)
             ctx = SimpleNamespace(host='container', desktop='mint-cinnamon-x11', profile={'session': 'x11'}, red=False,
-                                  target=target, recipe=r, recipes=r.name, profiles=None,
+                                  target=target, recipe=r, recipes=r.name, profiles=None, expect=Mock(), _deadline=0,
                                   shell=Mock(return_value={'returncode': 0}), fixture=Mock(), call=Mock())
             settings = dict(recipes=r.name, collectionSeconds=300, gpu='amd')
             with patch.multiple(checks, HOME=home, RUNTIME=home, _desktop=Mock(), checks_job=Mock(return_value=settings)), \
                     socket.socket(socket.AF_UNIX) as bus, socket.socket(socket.AF_UNIX) as session:
                 bus.bind(str(home / 'bus'))
+                if r.name == checks.BURST:
+                    self.assertRaises(RecipeBlocked, checks.reserve, ctx, target, [r])
+                    ctx.desktop, ctx.profile = 'kubuntu-kde-wayland', {'session': 'wayland'}
+                    with patch.dict(os.environ, HTTPS_PROXY='unexpected'):
+                        self.assertRaises(RecipeBlocked, checks.reserve, ctx, target, [r])
+                    with patch.dict(settings, privateSource=True):
+                        self.assertRaises(RecipeBlocked, checks.reserve, ctx, target, [r])
                 for wrong in (dict(recipes='*'), dict(recipes=r.name + ',other'), dict(provider=True)):
                     with patch.dict(settings, wrong), self.assertRaises(RecipeBlocked):
                         checks.reserve(ctx, target, [r])
-                for wrong in ([r, r], [replace(r, needs=())], [replace(r, destinations=('local', 's3'))]):
+                for wrong in ([r, r], [replace(r, needs=() if r.needs else ('destinations',))],
+                              [replace(r, destinations=('local', 's3'))]):
                     self.assertRaises(RecipeBlocked, checks.reserve, ctx, target, wrong)
                 checks.reserve(ctx, target, [r])
                 self.assertRaises(RecipeBlocked, checks.reserve, ctx, target, [r])
@@ -159,6 +172,12 @@ class Pod(unittest.TestCase):
                 ctx.fixture.assert_not_called()
                 checks.before_fixtures(ctx)
                 self.assertRaises(RecipeBlocked, checks.before_fixtures, ctx)
+                if r.name == checks.BURST:
+                    with patch.object(Scope, 'initialize'), checks.isolated(ctx, r.name):
+                        ctx.fixture.assert_not_called()
+                    with self.assertRaises(RecipeBlocked), checks.isolated(ctx, r.name):
+                        self.fail('the reservation was reused')
+                    return
                 ctx.fixture.return_value = Fixture(port=1234, private=True, isolated=True, loopback=True, profile={})
                 with self.assertRaises(RecipeBlocked), checks.isolated(ctx, checks.NOTICES):
                     self.fail('missing loopback profile was accepted')
@@ -173,7 +192,7 @@ class Pod(unittest.TestCase):
                                       target=SimpleNamespace(placement=placement, physical=True, shell_baseline=recipe(name)),
                                       desktop='mint-cinnamon-x11', fixture=Mock())
                 with self.assertRaises(RecipeBlocked):
-                    recipe(name).function.__wrapped__(ctx)
+                    recipe(name).function(ctx)
                 ctx.fixture.assert_not_called()
 
 
