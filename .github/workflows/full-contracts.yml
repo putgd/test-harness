@@ -111,9 +111,27 @@ jobs:
                     test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
                     # The retention tests create a 0755 sibling. The runner makes its report roots 0700.
                     umask 022
-                    python3 -B contracts.py --collect-only --output /tmp/inventory
-                    python3 -B contracts.py --output /tmp/results \
-                      --desktop /inputs/desktop.git --desktop-commit "$DESKTOP" \
+                    # Report a stage and one-based suite position, never case output.
+                    run_contracts() {
+                      local stage=$1
+                      shift
+                      python3 -B contracts.py --output "/tmp/$stage" "$@" || {
+                        python3 -I - "$stage" <<'PY'
+                    import json
+                    import sys
+                    from pathlib import Path
+
+                    stage = sys.argv[1]
+                    report = Path('/tmp', stage, 'summary.json')
+                    rows = json.loads(report.read_bytes())['suites'] if report.exists() else []
+                    first = next((i for i, row in enumerate(rows, 1) if not row['ok']), 0)
+                    Path('/dev/termination-log').write_text(f'{stage} {first}')
+                    PY
+                        exit 1
+                      }
+                    }
+                    run_contracts inventory --collect-only
+                    run_contracts results --desktop /inputs/desktop.git --desktop-commit "$DESKTOP" \
                       --lab-json /inputs/lab.json --lab-sha256 "$LAB_SHA256"
                     python3 -I - <<'PY'
                     import json
@@ -133,9 +151,10 @@ jobs:
                 emptyDir: {sizeLimit: 4Gi}
           POD
           # A failed init or eviction may leave the main container without an exit code.
-          # Read only lifecycle fields. Never stream logs, messages or reports into CI.
+          # Never stream pod output. Accept only the fixed stage and numeric position.
           python3 -I - <<'PY'
           import json
+          import re
           import subprocess
           import time
 
@@ -163,6 +182,11 @@ jobs:
               if (phase in ('Failed', 'Succeeded') or init[1] not in (None, 0)
                       or main[1] not in (None, 0) or init[0] in blocked or main[0] in blocked
                       or (phase == 'Pending' and elapsed >= 120) or elapsed >= 26 * 60):
+                  end = next((c.get('state', {}).get('terminated', {})
+                              for c in status.get('containerStatuses', []) if c['name'] == 'contracts'), {})
+                  match = re.fullmatch(r'(inventory|results) ([0-9]{1,4})', end.get('message') or '')
+                  if match:
+                      print('Contract stage', match[1], 'first failing suite', int(match[2]), flush=True)
                   raise SystemExit(json.dumps(dict(phase=phase, reason=status.get('reason'),
                                                    init=init, contracts=main, seconds=int(elapsed))))
               time.sleep(5)
