@@ -10,6 +10,12 @@ LOGIN = 'org.freedesktop.login1'
 ROOT = '/org/freedesktop/login1'
 SOCKET = Path('/run/dbus/system_bus_socket')
 REASON = 'cannot prove a unique disposable GNOME seat in this checks pod'
+JOB = 'cannot verify the dedicated GNOME checks job'
+MOUNT = 'cannot verify private system bus mounts'
+SOCKET_CHECK = 'cannot verify the system bus socket'
+SERVICE = 'cannot verify the login service'
+DISPLAY = 'cannot identify the designated display session'
+LEADER = 'cannot verify the display session leader'
 
 
 def _private_bus(lines):
@@ -19,17 +25,18 @@ def _private_bus(lines):
         path = fields[4]
         if path == '/run':
             private = fields[3] == '/' and fields[fields.index('-') + 1] == 'tmpfs'
-        require(path != '/run/dbus' and not path.startswith('/run/dbus/'), REASON)
-    require(private, REASON)
+        require(path != '/run/dbus' and not path.startswith('/run/dbus/'), MOUNT)
+    require(private, MOUNT)
 
 
 def _seat(sessions, path, props):
-    require(len(sessions) == 1 and sessions[0][1:] == (1000, 'lab', 'seat0', path)
+    require(len(sessions) == 1, 'expected exactly one session in the checks pod')
+    require(sessions[0][1:] == (1000, 'lab', 'seat0', path)
             and path.startswith(ROOT + '/session/') and props.get('Id') == sessions[0][0]
             and props.get('Name') == 'lab' and props.get('User', [None])[0] == os.getuid() == 1000
             and props.get('Type') == 'wayland' and props.get('Class') == 'user'
             and props.get('Active') is True and props.get('Remote') is False
-            and type(props.get('LockedHint')) is bool, REASON)
+            and type(props.get('LockedHint')) is bool, 'unsupported session for the GNOME lock check')
     return props['LockedHint']
 
 
@@ -40,21 +47,24 @@ class Seat:
         self.ours = False
         self.unlock_sent = False
         self._job()
-        shell_checks.local_bus(SOCKET, 0)
+        try:
+            shell_checks.local_bus(SOCKET, 0)
+        except RecipeBlocked:
+            raise RecipeBlocked('cannot verify the system bus peer') from None
         flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
         try:
             self.bus = Gio.DBusConnection.new_for_address_sync('unix:path=' + str(SOCKET), flags, None, None)
         except GLib.Error:
-            raise RecipeBlocked(REASON) from None
+            raise RecipeBlocked('cannot connect to the system bus') from None
         scope.defer('checks pod seat connection', lambda: self.bus.close_sync(None), priority=-2)
         self.owner = self._owner()
         pid = self._call(DBUS, '/org/freedesktop/DBus', DBUS, 'GetConnectionUnixProcessID', '(s)', self.owner)[0]
         proc = Path('/proc') / str(pid)
         try:
             require(pid > 1 and proc.stat().st_uid == 0 and (proc / 'comm').read_text().strip() == 'systemd-logind',
-                    REASON)
+                    SERVICE)
         except OSError:
-            raise RecipeBlocked(REASON) from None
+            raise RecipeBlocked(SERVICE) from None
         self.path, self.leader = self._display()
         require(not self.locked(), 'the disposable desktop must start unlocked')
         # This scope has its own cleanup deadline and still owns the open bus.
@@ -62,14 +72,17 @@ class Seat:
 
     def _job(self):
         ctx = self.ctx
+        reason = JOB
         try:
             require(ctx.recipe.name == shell_checks.LOCK and ctx.desktop == shell_checks.GNOME
                     and Path('/proc/self/cgroup').read_text().strip().endswith('/system.slice/lab-test.service')
-                    and not shell_checks._private(ctx), REASON)
+                    and not shell_checks._private(ctx), reason)
+            reason = MOUNT
             _private_bus(Path('/proc/self/mountinfo').read_text().splitlines())
-            require(SOCKET.resolve() == SOCKET and SOCKET.is_socket() and SOCKET.stat().st_uid == 0, REASON)
+            reason = SOCKET_CHECK
+            require(SOCKET.resolve() == SOCKET and SOCKET.is_socket() and SOCKET.stat().st_uid == 0, reason)
         except OSError:
-            raise RecipeBlocked(REASON) from None
+            raise RecipeBlocked(reason) from None
 
     def _call(self, dest, path, interface, method, signature=None, *values):
         from gi.repository import Gio, GLib
@@ -78,7 +91,17 @@ class Seat:
             return self.bus.call_sync(dest, path, interface, method, args, None,
                                       Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()
         except GLib.Error:
-            raise RecipeBlocked(REASON) from None
+            # Keep bus errors and observed values out of the refusal.
+            reason = {
+                'GetNameOwner': SERVICE,
+                'GetConnectionUnixProcessID': SERVICE,
+                'GetUser': DISPLAY,
+                'Get': DISPLAY,
+                'GetSessionByPID': LEADER,
+                'ListSessions': 'cannot list sessions in the checks pod',
+                'GetAll': 'cannot read the display session',
+            }.get(method, REASON)
+            raise RecipeBlocked(reason) from None
 
     def _owner(self):
         return self._call(DBUS, '/org/freedesktop/DBus', DBUS, 'GetNameOwner', '(s)', LOGIN)[0]
@@ -89,19 +112,20 @@ class Seat:
         manager = LOGIN + '.Manager'
         user = self._call(self.owner, ROOT, manager, 'GetUser', '(u)', os.getuid())[0]
         ident, path = self._call(self.owner, user, DBUS + '.Properties', 'Get', '(ss)', LOGIN + '.User', 'Display')[0]
-        require(ident and path.startswith(ROOT + '/session/'), REASON)
+        require(ident and path.startswith(ROOT + '/session/'), DISPLAY)
         props = self._call(self.owner, path, DBUS + '.Properties', 'GetAll', '(s)', LOGIN + '.Session')[0]
         leader = props.get('Leader')
         require(props.get('Id') == ident and type(leader) is int and leader > 1
-                and self._call(self.owner, ROOT, manager, 'GetSessionByPID', '(u)', leader) == (path,), REASON)
+                and self._call(self.owner, ROOT, manager, 'GetSessionByPID', '(u)', leader) == (path,), LEADER)
         return path, leader
 
     def locked(self):
         self._job()
-        require(self._owner() == self.owner and self._display() == (self.path, self.leader), REASON)
+        require(self._owner() == self.owner, 'the login service changed during the lock check')
+        require(self._display() == (self.path, self.leader), 'the display session changed during the lock check')
         sessions = self._call(self.owner, ROOT, LOGIN + '.Manager', 'ListSessions')[0]
         props = self._call(self.owner, self.path, DBUS + '.Properties', 'GetAll', '(s)', LOGIN + '.Session')[0]
-        require(props.get('Leader') == self.leader, REASON)
+        require(props.get('Leader') == self.leader, 'the session leader changed during the lock check')
         return _seat(sessions, self.path, props)
 
     def lock(self, keys):

@@ -22,10 +22,30 @@ def _run(*args):
         raise RecipeBlocked('the disposable XKB map could not be read or changed') from None
 
 
-def _map(layout):
+def _map(layout, *, initial=False):
     names = dict(line.split(':', 1) for line in _run('setxkbmap', '-query').decode().splitlines() if ':' in line)
-    require(names.get('layout', '').strip() == layout and not names.get('variant', '').strip()
-            and not names.get('options', '').strip(), 'expected a single plain ' + layout + ' keyboard')
+    actual = names.get('layout', '').strip()
+    variant = names.get('variant', '').strip()
+    options = names.get('options', '').strip()
+    reason = 'expected a single plain ' + layout + ' keyboard'
+    plain = actual == layout and not variant and not options
+    if initial and not plain:
+        # Only fixed descriptions may reach the receipt, even for malformed fields.
+        problems = []
+        if 'layout' not in names:
+            problems.append('layout missing')
+        elif not actual:
+            problems.append('layout blank')
+        elif ',' in actual:
+            problems.append('multiple layout slots')
+        elif actual != layout:
+            problems.append('unexpected layout')
+        if variant:
+            problems.append('variant set')
+        if options:
+            problems.append('options set')
+        reason += ' (' + ', '.join(problems) + ')'
+    require(plain, reason)
     with editor_input._display() as device:
         device.check()
         x, d = device.x11, device.display
@@ -40,7 +60,7 @@ def _map(layout):
 class Layout:
     def __init__(self, scope):
         self.scope = scope
-        self.original = self.current = _map('us')
+        self.original = self.current = _map('us', initial=True)
         self.layout = 'us'
         require(self.original[1].strip(), 'empty compiled keymap')
         scope.defer('exact XKB restoration', self.restore, priority=800)
