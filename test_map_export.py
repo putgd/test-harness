@@ -137,6 +137,14 @@ class MapExportTests(unittest.TestCase):
                     export([run], self.output)
                 self.assertFalse(self.output.exists())
 
+    def test_container_variants_keep_separate_results(self):
+        desktops = ('fedora-gnome-wayland', 'fedora45-gnome-wayland', 'fedora45-kde-wayland',
+                    'neon-kde-wayland', 'neon-unstable-kde-wayland', 'fedora-budgie-wayland',
+                    'fedora44-budgie-wayland', 'ubuntu-budgie-wayland', 'ubuntu-budgie-x11',
+                    'nixos-hyprland-wayland', 'nixos-kde-wayland')
+        record = self.record([self.run_folder(name, desktop=name) for name in desktops])
+        self.assertCountEqual([row['desktop'] for row in record['checks']], desktops)
+
     def test_mislabeled_container_is_refused(self):
         run = self.run_folder()
         plan = run / 'run.json'

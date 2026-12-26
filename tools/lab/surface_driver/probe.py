@@ -676,7 +676,9 @@ for (let i = 0; i < list.length; i++) {
                   surface_class: w.toString().split("(")[0],
                   stack: i, transient_for: w.transientFor ? w.transientFor.internalId.toString() : null});
 }
-callDBus(RECEIVER, RECEIVER_PATH, "org.putgd.LabWitness", "Report", JSON.stringify({windows: windows}));
+const cursor = workspace.cursorPos;
+callDBus(RECEIVER, RECEIVER_PATH, "org.putgd.LabWitness", "Report",
+         JSON.stringify({windows: windows, cursor: cursor ? [cursor.x, cursor.y] : null}));
 """
 
 
@@ -1089,6 +1091,43 @@ def grim(identifier=None):
     if reply.returncode:
         raise RuntimeError('grim could not capture ' + ('the toplevel' if identifier else 'the outputs'))
     return parse_ppm(reply.stdout)
+
+
+class BufferNotReady(RuntimeError):
+    """AT-SPI may see a new or resized window before it submits its first matching buffer."""
+
+
+def window_pixels(compositor, wid, pid, size, title=None):
+    """Independent content of this toplevel. Never use a crop of the outputs as its own witness."""
+    if not compositor.get('qt_buffers'):
+        return grim(wid)
+    import socket
+    if not wid or not owned(pid) or 'putgd-ui' not in executable(pid):
+        raise RuntimeError('labwc has no window capture and this is not the private Qt client')
+    windows = toplevel_pixel_windows(compositor)['windows']
+    matches = [w for w in windows if w['id'] == wid and w['wm_class'] == 'putgd-ui' and not w['minimized']]
+    if len(matches) != 1 or not matches[0]['title']:
+        raise RuntimeError('Qt toplevel is gone or minimized')
+    current = matches[0]['title']
+    if title and current not in (title, title + ' — put.gd'):
+        raise RuntimeError('Qt toplevel title changed')
+    if sum(w['wm_class'] == 'putgd-ui' and w['title'] == current for w in windows) != 1:
+        raise RuntimeError('no unique Qt toplevel for the committed buffer')
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(3)
+            peer.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'pixels'))
+            peer.sendall(json.dumps([pid, current]).encode() + b'\n')
+            with peer.makefile('rb') as reply:
+                data = reply.read(4096 * 4096 * 3 + 64)
+    except OSError:
+        raise RuntimeError('Qt window witness unavailable') from None
+    if not data:
+        raise BufferNotReady('no unique committed Qt window buffer on labwc without toplevel capture')
+    image = parse_ppm(data)
+    if image[:2] != size:
+        raise BufferNotReady('committed Qt window does not match its accessible size')
+    return image
 
 
 def _detail(data):
@@ -1537,8 +1576,13 @@ def toplevel_pixels_foreground(compositor, target, point, attempts=3, display=No
     for attempt in range(attempts):
         if attempt:
             time.sleep(.2)
-        window, screen = grim(wid), display_screen(display) if display else grim()
         size = (target.get('width'), target.get('height'))
+        try:
+            window = window_pixels(compositor, wid, target.get('pid'), size, target.get('name'))
+        except BufferNotReady as error:
+            reason = str(error)
+            continue
+        screen = display_screen(display) if display else grim()
         try:
             me = next(w for w in toplevel_pixel_windows(compositor)['windows'] if w['id'] == wid)
         except StopIteration:
@@ -1794,7 +1838,15 @@ class WaylandPlacement:
         ruled = popups and rule_rect(self.compositor, title, found[0]['wm_class'], (width, height))
 
         def capture():
-            image = grim(found[0]['id'])
+            while True:
+                try:
+                    image = window_pixels(self.compositor, found[0]['id'], pid, (width, height), title)
+                    break
+                except BufferNotReady:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.2)
+                    self._screen = None
             if popups:
                 return image if ruled else own_pixels(self.compositor, image, width, height)
             larger = image[0] >= width and image[1] >= height and image[:2] != (width, height)
@@ -3207,10 +3259,20 @@ def plasma_pid():
     return int(daemon.GetConnectionUnixProcessID('org.kde.plasmashell', timeout=3))
 
 
+def is_wrapped_shell(pid, comm, wrapped):
+    """The kernel's 15-byte name alone cannot distinguish .plasmashell-wrapped from a lookalike."""
+    if not wrapped or comm != wrapped['comm']:
+        return False
+    from pathlib import Path
+    directory = '/proc/' + str(pid)
+    return (os.stat(directory).st_uid == os.getuid()
+            and Path(os.readlink(directory + '/exe')).match(wrapped['exe']))
+
+
 def shell_state(query):
     """The desktop shell process this run started on, and signs that it crashed.
 
-    query: {'process': comm name, 'crash_windows': [title regexes],
+    query: {'process': comm name, 'wrapped': optional {comm, exe} alias, 'crash_windows': [title regexes],
     'since': epoch seconds for core dumps, 'full': also read windows/cores}.
     A crashed Cinnamon is restarted by cinnamon-launcher under a new PID and
     shows "Cinnamon just crashed" in fallback mode (#814); input on that
@@ -3218,14 +3280,20 @@ def shell_state(query):
     """
     import pwd
     name, uid = query['process'], os.getuid()
+    wrapped = query.get('wrapped')
+    names = [name, wrapped['comm']] if wrapped else [name]
     found = []
     for entry in os.listdir('/proc'):
         if not entry.isdigit():
             continue
         try:
             with open('/proc/' + entry + '/comm') as stream:
-                if stream.read().strip() != name or os.stat('/proc/' + entry).st_uid != uid:
+                comm = stream.read().removesuffix('\n')
+            if comm == name:
+                if os.stat('/proc/' + entry).st_uid != uid:
                     continue
+            elif not is_wrapped_shell(entry, comm, wrapped):
+                continue
             with open('/proc/' + entry + '/stat') as stream:
                 start = int(stream.read().rsplit(')', 1)[1].split()[19])  # field 22, starttime
             # A crashing shell keeps its PID while the kernel writes its core
@@ -3252,8 +3320,10 @@ def shell_state(query):
     cores = None
     if query.get('since') is not None:
         try:
+            # Journal matches on the same field are alternatives.
+            matches = ['COREDUMP_COMM=' + comm for comm in names]
             listing = subprocess.run(['coredumpctl', '--no-pager', '--json=short', 'list',
-                                      '--since=@' + str(int(query['since'])), 'COREDUMP_COMM=' + name],
+                                      '--since=@' + str(int(query['since'])), *matches],
                                      text=True, capture_output=True, timeout=10)
             if listing.returncode == 0:
                 cores = [{'pid': int(c.get('pid', 0)), 'time': c.get('time'), 'signal': c.get('sig')}
@@ -3566,6 +3636,12 @@ def clear_screen(query):
             continue
         over = above is not None and (row['stack'] is None or above['stack'] is None or row['stack'] > above['stack'])
         if over or str(row['id']) == str(query.get('obscuring')):
+            try:
+                if is_wrapped_shell(row['pid'], row['process'], query.get('wrapped')):
+                    continue
+            except OSError:
+                # A vanished or unreadable candidate is never safe to signal.
+                continue
             targets.append(row)
     stop_windows(targets)
     return {'newest_notification': closed, 'stopped': [{'title': row['title'], 'process': row['process']} for row in targets],

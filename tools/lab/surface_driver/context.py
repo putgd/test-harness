@@ -548,8 +548,7 @@ class DriverContext(Context):
         if not policy:
             return None
         since = time.time()
-        state = self._probe('shell_state', {'process': policy['process'], 'full': True,
-                                            'crash_windows': policy.get('crash_windows', []), 'since': since - 1})
+        state = self._probe('shell_state', {**policy, 'full': True, 'since': since - 1})
         if len(state['instances']) != 1:
             raise RecipeBlocked('desktop shell '+policy['process']+' is not running exactly once at run start')
         if state.get('crash_windows'):
@@ -574,8 +573,7 @@ class DriverContext(Context):
         if shell['failure']:
             return shell['failure']
         policy, baseline = shell['policy'], shell['instance']
-        state = self._probe('shell_state', {'process': policy['process'], 'full': full,
-                                            'crash_windows': policy.get('crash_windows', []), 'since': shell['since']})
+        state = self._probe('shell_state', {**policy, 'full': full, 'since': shell['since']})
         reasons = []
         same = [i for i in state['instances'] if (i['pid'], i['start']) == (baseline['pid'], baseline['start'])]
         if not same:
@@ -583,6 +581,8 @@ class DriverContext(Context):
             reasons.append(policy['process']+' pid '+str(baseline['pid'])+' ended (now: '+now+')')
         elif same[0].get('dumping'):
             reasons.append(policy['process']+' pid '+str(baseline['pid'])+' is dumping core')
+        if len(state['instances']) > 1:
+            reasons.append(policy['process']+' is not running exactly once')
         for window in state.get('crash_windows') or []:
             reasons.append('crash notice '+repr(window['name'])+' (window '+str(window['window_id'])+')')
         for core in state.get('cores') or []:
@@ -758,12 +758,36 @@ class DriverContext(Context):
                     raise
             time.sleep(1)
 
+    def _verify_pointer(self, x, y, head):
+        """A hit test at the intended point says nothing about where VNC actually moved the pointer."""
+        expected = self._global_point(x, y, head)
+        for _ in range(3):
+            self.hover(x, y, head)
+            time.sleep(.05)
+            cursor = self._probe('compositor_windows', {'compositor': self.profile['compositor']}).get('cursor')
+            self.note('VNC target %s, compositor pointer %s' % (expected, cursor))
+            if not isinstance(cursor, list) or len(cursor) != 2 or any(type(v) not in (int, float) for v in cursor):
+                raise DriverFailed('the compositor did not report the pointer position')
+            if all(abs(a - b) < 1 for a, b in zip(cursor, expected)):
+                return
+        raise DriverFailed('the VNC pointer did not reach the control')
+
     def click(self, control, window, button='left', offset=None):
         owner, geometry, point, (px, py, head), popup = self._place_of(control, window, offset)
+        verify = self.host == 'container' and self.profile.get('windows', {}).get(window, {}).get('verify_pointer')
+        if verify:
+            original = geometry.get('pid'), geometry.get('window_id')
+            if None in original:
+                raise DriverFailed('cannot identify the window before moving the pointer')
+            self._verify_pointer(px, py, head)
+            # Resolve the live control again after the hover. Never retry the press.
+            owner, geometry, point, where, popup = self._place_of(control, window, offset)
+            if where != (px, py, head) or original != (geometry.get('pid'), geometry.get('window_id')):
+                raise DriverFailed('the control moved before the click')
         self._popup = popup
         try:
             self._guard(window=owner, point=point, geometry=geometry, popup=self._popup)
-            self._pointer_click(px,py,button,head, guarded=True)
+            self._pointer_click(px,py,button,head, guarded=True, positioned=verify)
         finally:
             self._popup = None
 
@@ -817,7 +841,7 @@ class DriverContext(Context):
         self._screen_dimensions[head] = image.size
         return image.size
 
-    def _pointer_click(self,x,y,button,head=0,guarded=False):
+    def _pointer_click(self,x,y,button,head=0,guarded=False,positioned=False):
         self._check_time()
         w,h = self._dimensions(head)
         if not 0 <= x < w or not 0 <= y < h:
@@ -830,7 +854,7 @@ class DriverContext(Context):
             for beside in (3 if x >= 3 else -3, 0):
                 self.target.pointer(x-beside,y,w,h,head=head)
                 time.sleep(.05)
-        elif getattr(self, 'host', None) == 'container':
+        elif not positioned and getattr(self, 'host', None) == 'container':
             # As rfb.RFB.click does: krfb behind x11vnc loses a press that arrives together with a move.
             self.target.pointer(x,y,w,h,head=head)
             time.sleep(.05)
@@ -1269,6 +1293,7 @@ asyncio.run(main())
         """Close banners and foreign windows in the way, and record what went."""
         reply = self._probe('clear_screen', {'compositor': self.profile.get('compositor'), 'obscuring': obscuring, 'above': above,
                                              'notifications': notifications,
+                                             'wrapped': (self.profile.get('shell_health') or {}).get('wrapped'),
                                              'shell': self.profile.get('evidence', {}).get('shell_processes', [])})
         stopped = ['%s (%s)' % (row['title'], row['process']) for row in reply.get('stopped', [])]
         banners = 'kept' if not notifications else 'close requested' if reply.get('newest_notification') is not None else 'close failed'

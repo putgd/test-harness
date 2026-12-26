@@ -32,6 +32,42 @@ COMMIT = 'b1a45d2eb0b22da9b4b5c2067f5098c54309cdd2'
 
 
 class ContainerLogin(unittest.TestCase):
+    def test_nixos_plasma_reads_the_wrapped_shells_session(self):
+        def pgrep(command, **kwargs):
+            self.assertEqual(command[:-1], ['pgrep', '-u', str(os.getuid()), '-x'])
+            return types.SimpleNamespace(stdout='41\n42\n' if re.fullmatch(command[-1], '.plasmashell-wr') else '')
+
+        paths = {'41': Path('/nix/store/hash-plasma-workspace-6.8.4/bin/.plasmashell-wrong'),
+                 '42': Path('/nix/store/hash-plasma-workspace-6.8.4/bin/.plasmashell-wrapped')}
+        session = b'XDG_SESSION_TYPE=wayland\0WAYLAND_DISPLAY=wayland-2\0XDG_CURRENT_DESKTOP=KDE\0OTHER=private'
+        with mock.patch.object(subprocess, 'run', side_effect=pgrep), \
+                mock.patch.object(Path, 'readlink', lambda path: paths[path.parent.name]), \
+                mock.patch.object(Path, 'read_bytes', autospec=True, return_value=session) as read:
+            env, shell = suite.desktop_environment()
+            read.assert_called_once_with(Path('/proc/42/environ'))
+            self.assertEqual(shell, 'plasmashell')
+            self.assertEqual(env['WAYLAND_DISPLAY'], '/run/user/%d/wayland-2' % os.getuid())
+            self.assertEqual(env['XDG_CURRENT_DESKTOP'], 'KDE')
+            self.assertNotIn('OTHER', env)
+            paths['42'] = Path('/tmp/.plasmashell-wrapped')
+            with self.assertRaises(CouldntRun):
+                suite.desktop_environment()
+            read.assert_called_once()
+
+    def test_wrapped_plasma_skips_vanished_and_unreadable_executables(self):
+        def pgrep(command, **kwargs):
+            return types.SimpleNamespace(stdout='40\n41\n42\n' if re.fullmatch(command[-1], '.plasmashell-wr') else '')
+
+        wrapped = Path('/nix/store/hash-plasma-workspace-6.8.4/bin/.plasmashell-wrapped')
+        with mock.patch.object(subprocess, 'run', side_effect=pgrep), \
+                mock.patch.object(Path, 'readlink', side_effect=[FileNotFoundError(), PermissionError(), wrapped]), \
+                mock.patch.object(Path, 'read_bytes', autospec=True, return_value=b'DISPLAY=:0') as read:
+            self.assertEqual(suite.desktop_environment()[1], 'plasmashell')
+            read.assert_called_once_with(Path('/proc/42/environ'))
+            with mock.patch.object(Path, 'readlink', side_effect=PermissionError()), self.assertRaises(CouldntRun):
+                suite.desktop_environment()
+            read.assert_called_once()
+
     def test_cinnamon_restarts_between_discovery_and_reading_its_environment(self):
         env = {'DISPLAY': ':0'}
         with mock.patch.object(suite, 'desktop_environment', side_effect=[
@@ -767,6 +803,35 @@ class LeftNotifications(unittest.TestCase):
 
 
 class DesktopEntries(unittest.TestCase):
+    def test_appimage_uses_the_discovered_cache_tool_even_when_the_wrapper_is_first_on_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            host, session = home / 'system profile/bin', home / 's/1234'
+            data = session / 'data'
+            for directory in (host, data / 'applications', home / 'builds/tag' / (suite.APPIMAGE + '.bin/image/squashfs-root')):
+                directory.mkdir(parents=True)
+            (data / 'applications/putgd-new.desktop').write_text('entry')
+            cache = host / 'kbuildsycoca6'
+            cache.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit "${STATUS:-0}"\n')
+            cache.chmod(0o755)
+            runner = host / 'systemd-run'
+            runner.write_text('#!/bin/sh\nshift 4\n[ "$1" = "$HOME/system profile/bin/kbuildsycoca6" ] || exit 127\nexec "$@"\n')
+            runner.chmod(0o755)
+            path = str(host) + ':' + os.environ['PATH']
+            with (mock.patch.dict(os.environ, PATH=path),
+                  mock.patch.multiple(suite, BASE=home, HOME=home, found=lambda _: True, keyring=dict, media_programs=dict,
+                                      whole_ffmpeg=lambda: 'ffmpeg', clear_clipboard=lambda: None, path_units=set)):
+                tools, _ = suite.programs('tag', suite.APPIMAGE, home / 'test.AppImage', helper=False)
+                env = dict(HOME=str(home), PATH=str(tools) + ':' + path, XDG_DATA_HOME=str(data))
+                command = ['kbuildsycoca6', '--noincremental']
+                self.assertEqual(subprocess.check_output(command, env=env, text=True, timeout=5), '--noincremental\n')
+                self.assertEqual(subprocess.run(command, env=dict(env, STATUS='7'), capture_output=True, timeout=5).returncode, 7)
+                env['XDG_DATA_HOME'] = str(home / '.local/share')
+                self.assertEqual(subprocess.check_output(['kbuildsycoca6', '--help'], env=env, text=True, timeout=5), '--help\n')
+                with mock.patch.object(suite.subprocess, 'run') as refresh:
+                    suite.sweep(session, {'units': []})
+                self.assertEqual(refresh.call_args.args[0][-2:], [str(cache), '--noincremental'])
+
     def test_a_machines_own_entry_is_neither_replaced_nor_removed(self):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home).resolve()
@@ -779,15 +844,15 @@ class DesktopEntries(unittest.TestCase):
                 (private / name).write_text('copy')
             (tools / 'systemd-run').write_text('#!/bin/sh\n')
             (tools / 'systemd-run').chmod(0o755)
-            wrapper = suite.KWIN_ENTRIES.replace('SESSIONS', str(sessions))
-            environment = dict(HOME=str(home), XDG_DATA_HOME=str(private.parent), PATH='%s:/usr/bin:/bin' % tools)
+            wrapper = suite.KWIN_ENTRIES.replace('SESSIONS', str(sessions)).replace('CACHE_TOOL', 'unused')
+            environment = dict(HOME=str(home), XDG_DATA_HOME=str(private.parent), PATH='%s:%s' % (tools, os.environ['PATH']))
             for _ in range(2):   # the app may ask again
                 subprocess.run(['sh', '-c', wrapper], env=environment, check=True)
             self.assertEqual((applications / 'putgd-own.desktop').read_text(), 'own')
             self.assertEqual((applications / 'putgd-new.desktop').read_text(), 'copy')
             self.assertTrue((sessions / '1234.refused').exists())
             with (mock.patch.multiple(suite, BASE=home / 'work/map-suite', HOME=home, clear_clipboard=lambda: None, path_units=set),
-                  mock.patch.object(suite.subprocess, 'run')):
+                  mock.patch.object(suite.shutil, 'which', return_value='unused'), mock.patch.object(suite.subprocess, 'run')):
                 suite.sweep(sessions / '1234', {'units': []})
             self.assertEqual([p.name for p in applications.iterdir()], ['putgd-own.desktop'])
             self.assertEqual(list(sessions.iterdir()), [])

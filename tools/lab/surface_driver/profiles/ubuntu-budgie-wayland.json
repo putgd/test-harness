@@ -1,0 +1,22 @@
+{
+  "desktop": "ubuntu-budgie-wayland",
+  "session": "wayland",
+  "browser": {
+    "command": [
+      "firefox"
+    ]
+  },
+  "file_manager": {
+    "process": "nemo",
+    "command": [
+      "nemo"
+    ],
+    "quit": [
+      "nemo",
+      "--quit"
+    ],
+    "view_keys": [
+      "Ctrl+2"
+    ]
+  }
+}

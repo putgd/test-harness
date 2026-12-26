@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
 from tools.lab.surface_driver import probe
-from tools.lab.surface_driver.api import RecipeBlocked
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.context import DriverContext, parse_notifications
 from tools.lab.surface_driver.profiles import load_profile, merge, own_desktop
 
@@ -357,6 +357,90 @@ class DimmedPanel(unittest.TestCase):
         for over,on_top in (([0,700,1920,380],'plasmashell'),([0,0,1920,1080],'putgd-record'),([600,1030,830,50],'putgd-record')):
             with patch.object(probe,'kwin_windows',return_value={'windows':[panel,window('putgd-record',over)]}):
                 self.assertEqual(probe.kwin_pick((900,1050))['window']['wm_class'],on_top,over)
+
+
+class SettingsPointer(unittest.TestCase):
+    def setUp(self):
+        self.ctx, directory = context('neon-unstable-kde-wayland')
+        self.addCleanup(directory.cleanup)
+        self.ctx.host = 'container'
+        self.ctx.geometry = Mock(return_value=dict(pid=7, window_id=11))
+        self.ctx._probe = self.probe
+        self.positions = iter([[348, 403]])
+        self.rows = Mock(return_value=row('Advanced', 'list item', rect=(258, 386, 180, 34)))
+        self.foreground = Mock(return_value={'ok': True})
+        self.ctx._try_clear_screen = Mock(return_value=False)
+        sleep = patch('tools.lab.surface_driver.context.time.sleep')
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def probe(self, name, query):
+        if name == 'foreground':
+            return self.foreground(query['point'])
+        if name == 'control':
+            self.assertEqual((query['selector'], query['role'], query['pid']), ('text:Advanced', 'list item', 7))
+            return self.rows()
+        self.assertEqual(name, 'compositor_windows')
+        self.assertEqual(query['compositor']['kind'], 'kwin-script')
+        return {'cursor': next(self.positions)}
+
+    def buttons(self):
+        return [args[4] for kind, args in self.ctx.target.sent if kind == 'pointer' and len(args) > 4]
+
+    def test_late_motion_rechecks_the_row_and_clicks_once(self):
+        self.positions = iter([[960, 540], [348, 403]])
+        self.ctx.click('settingsSection3', 'settings')
+        self.assertEqual(self.rows.call_count, 2)
+        self.assertEqual(self.foreground.call_count, 3)
+        self.assertEqual(self.buttons(), [True, False])
+
+    def test_other_containers_and_non_container_runs_keep_their_input_path(self):
+        self.positions = iter([])
+        self.ctx.host = 'boat'
+        self.ctx.click('settingsSection3', 'settings')
+        self.ctx.host = 'container'
+        self.ctx.profile = load_profile('kubuntu-kde-wayland')
+        self.ctx.click('settingsSection3', 'settings')
+        self.assertEqual(self.buttons(), [True, False, True, False])
+
+    def test_a_missing_or_misdirected_pointer_fails_before_press(self):
+        for positions in ([None], [[True, 403]], [[960, 540]] * 3):
+            self.positions = iter(positions)
+            with self.assertRaisesRegex(DriverFailed, 'pointer'):
+                self.ctx.click('settingsSection3', 'settings')
+            self.assertEqual(self.buttons(), [])
+
+    def test_hover_may_move_or_cover_the_control(self):
+        self.rows.side_effect = [self.rows.return_value, row(rect=(258, 424, 180, 34))]
+        with self.assertRaisesRegex(DriverFailed, 'moved'):
+            self.ctx.click('settingsSection3', 'settings')
+        self.rows.side_effect = None
+        self.positions = iter([[348, 403]])
+        self.foreground.side_effect = [{'ok': True}, {'ok': False}]
+        with self.assertRaisesRegex(DriverFailed, 'obscured'):
+            self.ctx.click('settingsSection3', 'settings')
+        self.assertEqual(self.buttons(), [])
+
+    def test_a_replacement_window_at_the_same_position_gets_no_press(self):
+        original = self.ctx.geometry.return_value
+        self.ctx.geometry.side_effect = [original, original, dict(original, window_id=12)]
+        with self.assertRaisesRegex(DriverFailed, 'moved'):
+            self.ctx.click('settingsSection3', 'settings')
+        self.assertEqual(self.buttons(), [])
+
+    def test_pointer_arrival_does_not_prove_advanced_opened(self):
+        from tools.lab.surface_driver.recipes import settings
+        ctx = self.ctx
+        ctx.fixture, ctx.view, ctx.use_catalog = Mock(), Mock(return_value={}), Mock()
+        ctx.call = lambda name, params: {
+            'settings.get': {'document': {'archive': {'keepUploads': True}, 'preferences': {'appearance': {'theme': 'dark'}}}},
+            'ui.diagnostics': {'package': {}},
+            'ui.viewState': {'appearance': {'theme': 'dark'}, 'settings': {'section': 'General'}},
+        }[name]
+        with patch.object(settings, 'persisted'), patch.object(ctx, 'wait', lambda check, what: DriverContext.wait(ctx, check, what, timeout=0)):
+            with self.assertRaisesRegex(RecipeFailed, 'timeout: Settings section Advanced'):
+                settings.opened(ctx, 3)
+        self.assertEqual(self.buttons(), [True, False])
 
 
 class WithheldInput(unittest.TestCase):
