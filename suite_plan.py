@@ -18,7 +18,7 @@ from pathlib import Path
 
 from tools.lab.map_suite import suite
 from tools.lab.surface_driver import profiles, run
-from tools.lab.surface_driver.recipes import scroll_pane
+from tools.lab.surface_driver.recipes import scroll_pane, shell_window
 from tools.lab.surface_map import automated
 
 ROOT = Path(__file__).resolve().parent
@@ -62,6 +62,7 @@ LOCAL_RECIPES = {
     'settings_effects.shortcut_recording': (),
     'settings_folders.config_file': (),
     'settings_folders.saved_package': (),
+    'shell_window.drop_image': (),
     'tray_rows.capture_delay': (),
     'tray_rows.capture_monitor': (),
     'tray_rows.edit_sources': (),
@@ -141,7 +142,9 @@ def classify(recipe, desktop):
     if not re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', name) or tokens & {
             'dev', 'red', 'adversarial', 'fuzz', 'external', 'live', 'unbounded'}:
         return 'unsafe', 'Only exact ordinary driver names and local fixtures are eligible.'
-    if lane == 'shell_window':
+    if name == 'shell_window.drop_image' and desktop != shell_window.DROP_DESKTOP:
+        return 'unported', 'The container file drop requires Dolphin on Kubuntu Wayland.'
+    if lane == 'shell_window' and name not in LOCAL_RECIPES:
         return 'unported', 'Requires a guest. Container desktops use native placement.'
     if lane not in LOCAL_LANES:
         if name not in LOCAL_RECIPES:
