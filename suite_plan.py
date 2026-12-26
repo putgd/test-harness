@@ -261,13 +261,18 @@ def _rotation(pools, actions, limit):
     return rows
 
 
+def _driver_actions(recipe, declared):
+    # Container results carry the driver's explicit interactions, even when
+    # empty. Only a missing field lets the map infer actions from a check.
+    return declared.intersection(recipe.interactions)
+
+
 @cache
 def _nightly():
     # The controller asks for one profile at a time, even when replaying a
     # single desktop. Derive the same calendar regardless of the request order.
     declared = {item['id'] for item in automated.read('model.json')['interactions']}
-    claims = automated.claims()
-    actions = {r.name: declared & (set(r.interactions) | claims.get(r.name, set())) for r in _recipes()}
+    actions = {r.name: _driver_actions(r, declared) for r in _recipes()}
     return _rotation({d: _pool(d) for d in desktops()}, actions, LIMITS['nightly'])
 
 
@@ -294,7 +299,6 @@ def inventory(desktop, tier='pr', seed='0'):
     """Link every interaction to all its declared implementations, including excluded ones."""
     selected = plan(desktop, tier, seed)
     decisions = _classified(desktop)
-    claims = automated.claims()
     model = automated.read('model.json')['interactions']
     declared = {item['id'] for item in model}
     policy = automated.read('automation.json')['interactions']
@@ -306,7 +310,7 @@ def inventory(desktop, tier='pr', seed='0'):
         return dict(id=name, category=kind, reason=reason, interactions=sorted(actions))
 
     for r in _recipes():
-        actions = set(r.interactions) | (declared & claims.get(r.name, set()))
+        actions = _driver_actions(r, declared)
         drivers.append(dict(row(r.name, *decisions[r.name], actions),
                             destinations=list(r.destinations), needs=list(r.needs), checks=list(r.checks),
                             timeout=r.timeout if isinstance(r.timeout, (int, float)) and math.isfinite(r.timeout) else None))
@@ -316,6 +320,8 @@ def inventory(desktop, tier='pr', seed='0'):
         for r in scroll_pane.TRIALS.values():
             drivers.append(dict(row(r.name, *classify(r, desktop), ()), destinations=list(r.destinations),
                                 needs=list(r.needs), checks=[], timeout=r.timeout))
+    # Historical guest checks and the feed check keep the map's broader claims.
+    claims = automated.claims()
     for name in sorted(claims.keys() - decisions.keys()):
         if name == 'update.feeds-agree':
             kind, reason = 'gated', 'Reads public release feeds outside the desktop.'

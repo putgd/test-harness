@@ -150,10 +150,46 @@ class SuitePlanTests(unittest.TestCase):
         menus = self.recipes['monitors.menus']
         self.assertEqual('physical', menus['category'])
         self.assertIn('two.menus', menus['checks'])
+        self.assertEqual([], menus['interactions'])
+        required = proven.required()['two.menus']
         for name in ('tray_rows.capture_monitor', 'tray_rows.capture_delay', 'tray_rows.repeat_region'):
             row = self.recipes[name]
-            self.assertTrue(set(row['interactions']).intersection(menus['interactions']))
+            self.assertTrue(set(row['interactions']).intersection(required))
             self.assertNotIn('two.menus', row['checks'])
+
+    def test_scroll_checks_credit_only_exported_actions_in_inventory_and_rotation(self):
+        with patch.object(planner, '_rotation') as rotate:
+            planner._nightly.__wrapped__()  # inspect the inputs without caching a mock
+        actions = rotate.call_args.args[1]
+        for name, key, expected in (
+            ('scroll.full_screen', 'scroll.full-region', []),
+            ('scroll.rearranging_page', 'scroll.rearranging-page', []),
+            ('scroll.scrollbar_jump', 'scroll.jump-and-return', ['scrollbar.user-scrolls']),
+        ):
+            self.assertIn(name, self.local)
+            self.assertEqual([key], self.recipes[name]['checks'])
+            self.assertEqual(expected, self.recipes[name]['interactions'])
+            self.assertEqual(set(expected), actions[name])
+
+    def test_scroll_actions_stay_with_their_over_limit_drivers(self):
+        actions = {row['id']: row for row in self.report['interactions']}
+        for action, driver in (('scrollbar.cancel', 'scroll.cancel'),
+                               ('scrollbar.done', 'scroll.done_halfway'),
+                               ('scrollbar.states', 'scroll.states')):
+            self.assertGreater(self.recipes[driver]['timeout'], planner.MAX_SECONDS)
+            self.assertEqual([driver], actions[action]['recipes'])
+            self.assertEqual('unsafe', actions[action]['category'])
+            self.assertNotIn(driver, self.local)
+        self.assertIn('scroll_inside.no_room', actions['scrollbar.inside']['recipes'])
+        self.assertEqual('local', actions['scrollbar.inside']['category'])
+
+    def test_historical_scroll_claims_distinguish_missing_and_empty_actions(self):
+        row = dict(recipe='scroll.full_screen', key='scroll.full-region', desktop=MINT, package='deb')
+        claims, required = automated.claims(), proven.required()
+        historical = evidence_results.still_claimed(row, claims, required)
+        explicit = evidence_results.still_claimed(dict(row, interactions=[]), claims, required)
+        self.assertCountEqual(['scrollbar.inside', 'scrollbar.done', 'scrollbar.cancel'], historical['interactions'])
+        self.assertEqual([], explicit['interactions'])
 
     def test_container_driver_selects_only_the_requested_recipes(self):
         for desktop, package in ((MINT, 'deb'), ('omarchy-hyprland-wayland', 'appimage')):
