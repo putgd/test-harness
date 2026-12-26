@@ -338,7 +338,8 @@ class DisplayAdmission(unittest.TestCase):
         original = self.resident.return_value
         for env in ([], [b'WAYLAND_DISPLAY=wayland-0'], [b'WAYLAND_DISPLAY=/run/user/1000/wayland-17'],
                     original * 2, original + [b'WAYLAND_SOCKET=']):
-            with patch.object(self.resident, 'return_value', env):
+            with self.subTest(environment=env):
+                self.resident.return_value = env
                 self.assertRaises(RecipeBlocked, virtual._resident, self.scope, {'pid': 50, 'start': '67'})
         for change in ('inode', 'resident'):
             self.target.shell_baseline = self.ctx.recipe
