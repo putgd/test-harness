@@ -77,3 +77,86 @@ request.selector=foreign;assert.deepEqual(JSON.parse(w.Selector('{}')),{});
 request.selector=selector;owner=':1.99';assert.deepEqual(JSON.parse(w.Selector('{}')),{});
 owner=request.sender;fake.Main.sessionMode.isLocked=true;assert.deepEqual(JSON.parse(w.Selector('{}')),{});
 console.log('GNOME owned selector reference, sender and occlusion refusals passed');
+
+// X11 panel input must land in the exact indicator or its own open popup.
+fake.Main.sessionMode.isLocked = false;
+fake.Meta.WindowActor = class {};
+fake.Atk.Role = {MENU_ITEM: 34};
+fake.GLib.file_read_link = () => '70';
+let serial = 0;
+fake.GLib.uuid_string_random = () => String(++serial);
+const actor = (name, parent = null) => ({
+    visible: true, mapped: true, reactive: true, get_parent: () => parent, get_children: () => [],
+    get_transformed_position: () => [0, 0], get_transformed_size: () => [100, 40],
+    get_accessible: () => ({objectName: name, objectRole: 28}),
+    contains: () => false,
+});
+const indicator = () => {
+    const button = actor('put.gd');
+    button._indicator = {_proxy: {get_name_owner: () => ':1.8', get_object_path: () => '/StatusNotifierItem'}};
+    button.contains = other => other.get_parent() === button;
+    const popup = actor('');
+    popup.contains = other => other.get_parent() === popup;
+    button.menu = {actor: popup, isOpen: true};
+    return button;
+};
+const first = indicator(), second = indicator();
+const panel = fake.Main.panel = {statusArea: {first, second}, contains: a => a === first || a === second};
+const pick = a => {
+    picked = a;
+    return JSON.parse(w.TrayPick(10, 10));
+};
+const icon = pick(actor('', first));
+assert.equal(icon.part, 'icon');
+assert.equal(icon.pid, 70);
+assert.equal(icon.owner, ':1.8');
+assert.equal(icon.path, '/StatusNotifierItem');
+assert.ok(icon.actor);
+assert.ok(icon.source);
+const menuRow = button => Object.assign(actor('Capture window', button.menu.actor), {
+    reactive: true, get_accessible: () => ({objectName: 'Capture window', objectRole: 34}),
+});
+const row = menuRow(first);
+assert.equal(pick(row).source, icon.source);
+assert.equal(pick(row).part, 'row');
+assert.deepEqual(pick(row).rowRect, [0, 0, 100, 40]);
+assert.equal(pick(row).actor, pick(row).actor);
+assert.notEqual(pick(row).actor, pick(menuRow(first)).actor);
+const proxy = first._indicator._proxy;
+for (const bad of [undefined, {}, {...proxy, get_name_owner: () => null}, {...proxy, get_object_path: () => ''}]) {
+    first._indicator._proxy = bad;
+    assert.deepEqual(pick(first), {});
+    assert.deepEqual(pick(row), {});
+}
+first._indicator._proxy = proxy;
+fake.Main.overview.animationInProgress = true;
+assert.deepEqual(pick(row), {});
+fake.Main.overview.animationInProgress = false;
+assert.notEqual(pick(menuRow(second)).source, icon.source);
+row.reactive = false;
+assert.deepEqual(pick(row), {});
+row.reactive = true;
+row.sensitive = false;
+assert.deepEqual(pick(row), {});
+row.sensitive = true;
+const originalPopup = first.menu.actor;
+first.menu.actor = second.menu.actor;
+assert.notEqual(pick(first).source, icon.source);
+assert.deepEqual(pick(row), {});
+first.menu.actor = originalPopup;
+assert.deepEqual(pick(first.menu.actor), {});
+assert.deepEqual(pick(actor('put.gd')), {});
+first.menu.isOpen = false;
+assert.deepEqual(pick(row), {});
+first.menu.isOpen = true;
+first.mapped = false;
+assert.deepEqual(pick(row), {});
+first.mapped = true;
+panel.statusArea.duplicate = first;
+assert.deepEqual(pick(row), {});
+delete panel.statusArea.duplicate;
+const client = Object.assign(new fake.Meta.WindowActor(), actor('put.gd', first));
+assert.deepEqual(pick(client), {});
+fake.Main.sessionMode.isLocked = true;
+assert.deepEqual(pick(first), {});
+console.log('GNOME tray ownership and occlusion refusals passed');

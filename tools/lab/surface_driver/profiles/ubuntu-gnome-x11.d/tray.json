@@ -1,5 +1,10 @@
 {
   "tray": {
+    "gnome_panel_recipes": [
+      "outcomes.tray_menu",
+      "tray.output_submenu",
+      "tray.tray_menu_capture_region_edit"
+    ],
     "icon": {
       "name": "put.gd",
       "role": "label",

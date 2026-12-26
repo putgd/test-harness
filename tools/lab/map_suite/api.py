@@ -27,8 +27,12 @@ def version(source):
     return '%s@%s' % (source.relative_to(ROOT), blob(source.read_bytes()))
 
 
+def recipe_path(name):
+    return 'tools/lab/surface_driver/recipes/' + name.partition('.')[0] + '.py'
+
+
 def recipe_version(name):
-    return version(ROOT / 'tools/lab/surface_driver/recipes' / (name.partition('.')[0] + '.py'))
+    return version(ROOT / recipe_path(name))
 
 
 def utc(seconds=None):
