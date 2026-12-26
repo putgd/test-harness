@@ -52,8 +52,10 @@ def _window(scope, mode):
         ready = ctx.wait(lambda: rows('ready'), 'proof ' + mode + ' window running', timeout=10)
     except Exception as error:
         raise RecipeBlocked('the proof ' + mode + ' window did not start') from error
-    if direct and (len(ready) != 1 or not re.fullmatch(TITLES[mode][1:-1] + ' [0-9a-f]{24}', ready[0].get('title', ''))):
-        raise RecipeBlocked('missing or ambiguous GTK fixture identity')
+    if direct:
+        title = ready[0].get('title') if len(ready) == 1 else None
+        if not isinstance(title, str) or not re.fullmatch(TITLES[mode][1:-1] + ' [0-9a-f]{24}', title):
+            raise RecipeBlocked('missing or ambiguous GTK fixture identity')
     witness = labwc_proof.Window(ctx, identity, argv, log, ready[0], send, rows) if direct else None
     return folder, rows, send, witness
 

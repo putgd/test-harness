@@ -75,6 +75,7 @@ class Window:
                      and (proc / 'exe').samefile('/usr/bin/python3')
                      and (proc / 'cmdline').read_bytes() == os.fsencode('\0'.join(self.argv) + '\0')
                      and (proc / 'fd/1').samefile(self.log)
+                     and type(self.link['inode']) is int and self.link['inode'] > 0
                      and os.readlink(proc / 'fd' / str(self.link['fd'])) == 'socket:[%d]' % self.link['inode'])
         except (OSError, KeyError, IndexError, ValueError):
             valid = False

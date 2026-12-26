@@ -1,9 +1,11 @@
 """Synthetic observations only. No desktop, subprocess, Wayland connection or OCR."""
 import base64
 from contextlib import nullcontext
+import importlib.util
 import io
 import json
 import os
+from pathlib import Path
 import struct
 import sys
 import unittest
@@ -61,6 +63,18 @@ class Identity(unittest.TestCase):
                 self.assertEqual(json.loads(output.getvalue())['inode'], 123)
                 self.assertNotIn('windows', ctx.profile)
 
+    def test_malformed_ready_titles_block_before_observing_a_window(self):
+        ctx = context()
+        ctx.fixture, ctx.target.physical = Mock(), True
+        ctx.wait = lambda predicate, *args, **kwargs: predicate()
+        scope = Mock(ctx=ctx, root='/private')
+        for title in (None, 42, [], {}, 'putgd paste target', 'putgd synthetic fixture ' + 'a' * 24):
+            ctx.shell = Mock(return_value=dict(returncode=0, stdout=json.dumps(dict(state='ready', title=title))))
+            with self.subTest(title=title), patch.object(labwc, 'Window') as window:
+                with self.assertRaisesRegex(RecipeBlocked, 'fixture identity'):
+                    proof._window(scope, 'paste')
+                window.assert_not_called()
+
     def test_one_recipe_on_one_local_profile_without_toplevel_capture(self):
         self.assertTrue(labwc.enabled(context()))
         for field, value in [('recipe', SimpleNamespace(name='text.copy_image')), ('recipe', None),
@@ -92,8 +106,9 @@ class Identity(unittest.TestCase):
             entry.samefile.return_value = True
             window = labwc.Window(context(), dict(pid=27, start='18'), argv, '/private.log', link, None, None)
             fd.assert_called()
-            for field, value in [('pid', 28), ('inode', 124)]:
-                with patch.dict(link, {field: value}), self.assertRaises(RecipeBlocked):
+            for field, value in [('pid', 28), ('inode', 124), ('inode', None), ('inode', '123'),
+                                 ('inode', 123.5), ('inode', [123]), ('inode', {})]:
+                with self.subTest(field=field, value=value), patch.dict(link, {field: value}), self.assertRaises(RecipeBlocked):
                     window.owner()
             with patch.dict(window.identity, start='19'), self.assertRaises(RecipeBlocked):
                 window.owner()
@@ -128,6 +143,70 @@ class Identity(unittest.TestCase):
                                 ([ext, dict(ext, app_id='other', title='other')], [wlr])]:
             with self.subTest(windows=windows, states=states), self.assertRaises(RecipeBlocked):
                 labwc.foreground(windows, states, app, title, True)
+
+
+class SpotSignals(unittest.TestCase):
+    def setUp(self):
+        script = Path(proof.__file__).with_name('proof_windows.py')
+        spec = importlib.util.spec_from_file_location('proof_windows_under_test', script)
+        windows = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'gi': MagicMock(), 'gi.repository': MagicMock()}):
+            spec.loader.exec_module(windows)
+        windows.LABWC = True
+        windows.Gdk.EventMask = SimpleNamespace(BUTTON_PRESS_MASK=1, POINTER_MOTION_MASK=2, ENTER_NOTIFY_MASK=4)
+        windows.say = self.report = Mock()
+        self.paste = windows.Paste('/private')
+        self.text_window = self.paste.view.get_window(windows.Gtk.TextWindowType.TEXT)
+        self.area = self.paste.area
+        self.area.get_allocated_width.return_value = 560
+        self.area.get_allocated_height.return_value = 32
+        self.area.get_mapped.return_value = True
+        self.area.get_scale_factor.return_value = 1
+        display = self.area.get_display.return_value
+        display.get_n_monitors.return_value = 1
+        self.pointer = display.get_default_seat.return_value.get_pointer.return_value
+        self.paste.window.is_active.return_value = True
+        self.paste.view.has_focus.return_value = True
+        self.paste.view.get_buffer.return_value.get_text.return_value = ''
+        self.mark = bytes(range(48)).hex()
+        windows.Spot(self.paste).show(dict(mark=self.mark, point=None))
+        self.draw = dict(call.args for call in self.area.connect_after.call_args_list)['draw']
+
+    def redraw(self, widget, signal):
+        self.area.queue_draw.reset_mock()
+        handler = dict(call.args for call in widget.connect.call_args_list)[signal]
+        handler(widget, Mock())
+        self.area.queue_draw.assert_called_once_with()
+        self.report.reset_mock()
+        self.draw(self.area, Mock())
+        self.report.assert_called_once()
+        return self.report.call_args.kwargs
+
+    def test_enter_without_motion_and_late_text_focus_refresh_the_same_mark(self):
+        self.area.add_events.assert_called_once_with(1 | 2 | 4)
+        self.area.queue_draw.assert_called_once_with()
+        self.paste.view.has_focus.return_value = False
+        self.pointer.get_window_at_position.return_value = (None, 0, 0)
+        self.draw(self.area, Mock())
+        self.report.assert_called_once_with(state='mark', mark=self.mark, active=False, empty=True, pointer=False)
+        self.pointer.get_window_at_position.return_value = (self.area.get_window(), 280, 16)
+        entered = self.redraw(self.area, 'enter-notify-event')
+        self.assertEqual(entered, dict(state='mark', mark=self.mark, active=False, empty=True, pointer=True))
+        self.paste.view.has_focus.return_value = True
+        self.assertEqual(self.redraw(self.paste.view, 'notify::has-focus'), dict(entered, active=True))
+        self.paste.window.is_active.return_value = False
+        self.assertEqual(self.redraw(self.paste.window, 'notify::is-active'), entered)
+
+    def test_motion_coordinates_belong_only_to_the_window_under_the_pointer(self):
+        area = self.area.get_window()
+        view = self.text_window
+        area.get_toplevel.return_value = view.get_toplevel.return_value = self.paste.window.get_window()
+        # The view starts 32 pixels below the marker strip. Its (280, 16) is outside the strip.
+        for under, x, expected in [(view, 280, False), (None, 280, False), (area, 283, False), (area, 282, True)]:
+            with self.subTest(under=under, x=x):
+                self.pointer.get_window_at_position.return_value = (under, x, 16)
+                row = self.redraw(self.area, 'motion-notify-event')
+                self.assertEqual(row, dict(state='mark', mark=self.mark, active=True, empty=True, pointer=expected))
 
 
 def image(mark, point):

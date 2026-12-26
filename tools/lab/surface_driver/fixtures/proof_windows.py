@@ -216,11 +216,20 @@ class Spot:
     def __init__(self, client):
         self.client = client
         self.point = client.mark = None
-        client.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+        client.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK
+                               | Gdk.EventMask.ENTER_NOTIFY_MASK)
         client.area.connect_after('draw', self.draw)
         client.area.connect('button-press-event', self.press)
-        client.area.connect('motion-notify-event', lambda area, _event: area.queue_draw())
-        client.window.connect('notify::is-active', lambda *_: client.area.queue_draw())
+
+        def redraw(*_):
+            client.area.queue_draw()
+
+        # An RFB warp into the marker can deliver only an enter event.
+        client.area.connect('enter-notify-event', redraw)
+        client.area.connect('motion-notify-event', redraw)
+        client.window.connect('notify::is-active', redraw)
+        if isinstance(client, Paste):
+            client.view.connect('notify::has-focus', redraw)
 
     def show(self, command):
         self.client.mark = command['mark']
@@ -258,7 +267,7 @@ class Spot:
             active=client.window.is_active() and area.get_mapped() and area.get_scale_factor() == 1
             and display.get_n_monitors() == 1 and (not paste or client.view.has_focus()),
             empty=not paste or not client.text(),
-            pointer=under is not None and under.get_toplevel() == client.window.get_window() and self.near(px, py))
+            pointer=under is not None and under == area.get_window() and self.near(px, py))
         return False
 
 
