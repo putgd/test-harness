@@ -866,12 +866,12 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
                 raise RecipeBlocked('AltGr requires QMP-compatible input; the VNC keysym backend does not support it')
             names = vnc_keysyms(codes)
             connection = self.vnc()
-            if len(names) > 1 and self._plasma_vnc():
-                from .kwin_keys import watch
+            from .kwin_keys import MODIFIERS, watch
+            if (len(names) > 1 or any(name in MODIFIERS for name in names)) and self._plasma_vnc():
+                self._modifiers_pending = True
                 with watch(names) as wait:
-                    self._modifiers_pending = True
-                    connection.key(*names, wait_modifiers=wait)
-                    self._modifiers_pending = False
+                    connection.key(*names, wait_modifiers=wait, final_modifier=names[-1] in MODIFIERS)
+                self._modifiers_pending = False
             else:
                 connection.key(*names)
         else:

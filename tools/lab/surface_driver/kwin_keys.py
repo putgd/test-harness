@@ -66,6 +66,8 @@ def watch(names):
     # client. Wait for KWin to see each modifier before sending the next key.
     if not all(name in MODIFIERS for name in names[:-1]):
         raise RecipeBlocked('expected only modifiers before the final key')
+    if len(names) != len(set(names)):
+        raise RecipeBlocked('duplicate modifier in Plasma chord')
     runtime = '/run/user/%d' % os.getuid()
     display = os.path.join(runtime, os.environ.get('WAYLAND_DISPLAY', ''))
     if not re.fullmatch(runtime + r'/wayland-\d+', display):

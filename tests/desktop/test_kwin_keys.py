@@ -121,15 +121,48 @@ class PlasmaChords(unittest.TestCase):
         self.target.release_pointer(1, 1, 100, 100)
         self.target._rfb.pointer_button.assert_called_once_with(1, 1, 'left', False)
 
-    def test_no_press_without_a_clean_initial_state_and_verified_endpoint(self):
-        for setup in ({'version': 4}, {'ctrl': 3}):
-            self.replies(**setup)
-            with self.assertRaises(RecipeBlocked):
-                self.target.key(qcodes('Ctrl+A'))
+    def test_lone_and_final_modifiers_require_both_transitions(self):
+        self.replies(state(5, 3), state(5, 0))
+        self.target.key(['shift'])
+        self.assertEqual(self.read_at, [0, 0, 1, 2])
+        self.events.clear()
+        self.replies(state(4, 3), state(5, 3), state(5, 0), state(4, 0))
+        self.target.key(['ctrl', 'shift'])
+        self.assertEqual(self.read_at, [0, 0, 1, 2, 4, 4])
+        self.replies(state(4, 3), state(4, 0))
+        with self.assertRaisesRegex(RecipeBlocked, 'confirm modifier press'):
+            self.target.key(['ctrl', 'shift'])
+
+    def test_duplicate_modifier_never_dispatched(self):
+        with self.assertRaisesRegex(RecipeBlocked, 'duplicate modifier'):
+            self.target.key(['ctrl', 'ctrl', 'a'])
+        self.assertEqual(self.events, [])
+
+    def test_dirty_initial_state_withholds_later_input(self):
+        self.replies(ctrl=3)
+        with self.assertRaisesRegex(RecipeBlocked, 'released before'):
+            self.target.key(qcodes('Ctrl+A'))
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.target.key(['esc'])
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.target.pointer(1, 1, 100, 100, True)
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.target.scroll_vnc(1, 1, 1)
+        self.assertEqual(self.events, [])
+
+    def test_no_press_without_a_verified_endpoint(self):
         self.target._verify_endpoints.side_effect = RecipeBlocked('endpoint lost')
         with self.assertRaisesRegex(RecipeBlocked, 'endpoint lost'):
             self.target.key(qcodes('Ctrl+A'))
-        self.assertEqual(self.connect.call_count, 2)
+        self.connect.assert_not_called()
+        self.assertEqual(self.events, [])
+
+    def test_unavailable_protocol_withholds_further_input(self):
+        self.replies(version=4)
+        with self.assertRaisesRegex(RecipeBlocked, 'cannot report'):
+            self.target.key(qcodes('Ctrl+A'))
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.target.key(['esc'])
         self.assertEqual(self.events, [])
 
     def test_plain_keys_other_sessions_and_host_input_keep_their_transport_and_timing(self):

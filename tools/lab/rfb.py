@@ -49,7 +49,7 @@ class RFB:
             data += chunk
         return data
 
-    def key(self, *names, hold=0.05, wait_modifiers=None):
+    def key(self, *names, hold=0.05, wait_modifiers=None, final_modifier=False):
         codes = [KEYSYMS.get(n, ord(n) if len(n) == 1 else None) for n in names]
         if None in codes:
             raise ValueError(names)
@@ -65,7 +65,7 @@ class RFB:
                 for count, code in enumerate(codes, 1):
                     releases.callback(send, code, False)
                     send(code, True)
-                    if count < len(codes):
+                    if count < len(codes) or final_modifier:
                         wait_modifiers(names[:count])
                 time.sleep(hold)
             wait_modifiers(())
