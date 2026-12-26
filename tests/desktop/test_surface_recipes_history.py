@@ -26,6 +26,7 @@ class FakeContext(Context):
     package = 'deb'
     destination = 's3'
     profile = {}
+    floor = (620, 560)
 
     def __init__(self, needs=(), fault=None):
         self.needs = needs
@@ -458,8 +459,9 @@ class FakeContext(Context):
             self.window['x'] += dx
             self.window['y'] += dy
         else:
-            self.window['width'] = max(1060, self.window['width'] + dx)
-            self.window['height'] = max(680, self.window['height'] + dy)
+            scale = self.window['scale']
+            self.window['width'] = max(self.floor[0], self.window['width'] + round(dx / scale))
+            self.window['height'] = max(self.floor[1], self.window['height'] + round(dy / scale))
 
     def shell(self, script, timeout=60, cleanup=False):
         import shlex
@@ -618,6 +620,132 @@ class SavedCopyStrip(unittest.TestCase):
 
     def test_a_strip_that_goes_on_time_before_the_pointer_is_there_is_no_fault(self):
         self.assertEqual(self.outcome(10), (RecipeBlocked, 'the strip was gone three times before the pointer got there', 3))
+
+
+class HistorySize(unittest.TestCase):
+    def setUp(self):
+        self.ctx = FakeContext(('history-row',))
+        self.ctx.profile = {'session': 'wayland'}
+        self.ctx.window.update(width=1440, height=880)
+        self.probe = self.enterContext(patch.object(history, 'python', return_value={'returncode': 0, 'stdout': '[1920, 1040, 1]'}))
+        self.enterContext(patch.object(history, '_row'))
+        self.sizes = []
+
+        def drag(start, end):
+            FakeContext.drag(self.ctx, start, end)
+            self.sizes.append((self.ctx.window['width'], self.ctx.window['height']))
+        self.ctx.drag = drag
+
+    def test_corner_drag_reaches_the_minimum_then_resizes_freely_and_returns(self):
+        history.edge_resize(self.ctx)
+        self.assertEqual(self.sizes, [(620, 560), (640, 760), (1440, 880)])
+        self.assertEqual([f[0] for f in self.ctx.frames], ['before', 'after', 'half-tile'])
+        self.assertIn(('call', 'ui.viewState', None), self.ctx.events)
+        self.assertEqual(self.probe.call_args.args[2:], ('wayland', 820, 520))
+
+    def test_fitted_launch_and_shorter_half_tile(self):
+        self.probe.return_value['stdout'] = '[1366, 768, 1]'
+        self.ctx.window.update(width=1342, height=720)
+        history.edge_resize(self.ctx)
+        self.assertEqual(self.sizes, [(620, 560), (683, 720), (1342, 720)])
+
+    def test_room_also_bounds_the_minimum(self):
+        self.probe.return_value['stdout'] = '[1024, 536, 1]'
+        self.ctx.window.update(width=1000, height=488)
+        self.ctx.floor = (620, 488)
+        history.minimum_size(self.ctx)
+        self.assertEqual(self.sizes, [(620, 488), (1000, 488)])
+
+    def test_a_short_screen_still_requires_a_resize_without_claiming_a_half_tile(self):
+        self.probe.return_value['stdout'] = '[1280, 680, 1]'
+        self.ctx.window.update(width=1256, height=632)
+        history.edge_resize(self.ctx)
+        self.assertEqual(self.sizes, [(620, 560), (1256, 632)])
+        self.assertEqual([f[0] for f in self.ctx.frames], ['before', 'after'])
+
+    def test_no_room_to_shrink_cannot_prove_a_resize(self):
+        self.probe.return_value['stdout'] = '[640, 600, 1]'
+        self.ctx.window.update(width=616, height=552)
+        with self.assertRaisesRegex(RecipeBlocked, 'cannot shrink'):
+            history.edge_resize(self.ctx)
+        self.assertEqual(self.sizes, [])
+
+    def test_hyprland_floats_at_the_fitted_size_before_dragging(self):
+        self.ctx.profile['compositor'] = {'kind': 'hyprctl'}
+        self.probe.return_value['stdout'] = '[1280, 680, 1]'
+        def floating(ctx, width, height):
+            ctx.window.update(width=width, height=height)
+        with patch('tools.lab.surface_driver.recipes.shell_menus._as_wide_as', side_effect=floating) as setup:
+            history.minimum_size(self.ctx)
+        setup.assert_called_once_with(self.ctx, 1256, 632)
+        self.assertEqual(self.sizes, [(620, 560), (1256, 632)])
+
+    def test_wayland_scale_applies_only_to_input(self):
+        self.ctx.window.update(scale=1.5, screen_x=80, screen_y=40)
+        history.edge_resize(self.ctx)
+        self.assertEqual(self.sizes, [(620, 560), (640, 760), (1440, 880)])
+        self.assertEqual(next(e for e in self.ctx.events if e[0] == 'drag')[1], (2182, 1372))
+
+    def test_x11_reports_framebuffer_dimensions(self):
+        self.ctx.profile['session'] = 'x11'
+        self.probe.return_value['stdout'] = '[1920, 1040, 2]'
+        self.ctx.window.update(width=2880, height=1760)
+        self.ctx.floor = (1240, 1120)
+        history.edge_resize(self.ctx)
+        self.assertEqual(self.sizes, [(1240, 1120), (1280, 1520), (2880, 1760)])
+        self.assertEqual(self.probe.call_args.args[2], 'xcb')
+
+    def test_missing_or_ambiguous_screen_cannot_prove_a_default(self):
+        for answer in ('', '[1920,1080,1]\n[1920,1080,1]', '[0,0,1]'):
+            self.probe.return_value['stdout'] = answer
+            with self.assertRaises(RecipeBlocked):
+                history.minimum_size(self.ctx)
+        self.assertEqual(self.sizes, [])
+
+    def test_wrong_opening_and_unchanged_window_fail_before_the_minimum_check(self):
+        for recipe in (history.minimum_size, history.edge_resize):
+            self.ctx.window.update(width=1439)
+            with self.assertRaisesRegex(RecipeFailed, 'opening size'):
+                recipe(self.ctx)
+            self.ctx.window.update(width=1440)
+            with patch.object(self.ctx, 'drag'), self.assertRaisesRegex(RecipeFailed, 'edge drag resizes shell'):
+                recipe(self.ctx)
+
+    def test_neither_axis_may_stop_above_or_below_the_minimum(self):
+        for recipe in (history.minimum_size, history.edge_resize):
+            for floor in ((1060, 680), (619, 560), (621, 560), (620, 559), (620, 561)):
+                self.ctx.window.update(width=1440, height=880)
+                self.ctx.floor = floor
+                with self.subTest(recipe=recipe.__name__, floor=floor), self.assertRaisesRegex(RecipeFailed, '620 by 560'):
+                    recipe(self.ctx)
+
+    def test_a_transient_match_is_insufficient_and_a_late_match_can_settle(self):
+        for widths, passes in (((620, 621, 621), False), ((840, 620, 620), True)):
+            self.ctx.geometry = Mock(side_effect=[dict(self.ctx.window, width=w, height=560) for w in widths])
+            if passes:
+                self.assertEqual(history._at_size(self.ctx, (620, 560), 'settled')['width'], 620)
+            else:
+                with self.assertRaisesRegex(RecipeFailed, 'settled'):
+                    history._at_size(self.ctx, (620, 560), 'settled')
+            self.assertEqual(self.ctx.geometry.call_count, 3)
+
+    def test_a_missed_half_tile_fails_even_after_the_minimum_passes(self):
+        drag = self.ctx.drag
+        def miss(start, end):
+            drag(start, end)
+            if len(self.sizes) == 2:
+                self.ctx.window['height'] -= 1
+        self.ctx.drag = miss
+        with self.assertRaisesRegex(RecipeFailed, '640 by 760'):
+            history.edge_resize(self.ctx)
+
+    def test_red_drags_fail_the_intended_assertions(self):
+        for recipe, what in ((history.minimum_size, '620 by 560'), (history.edge_resize, 'edge drag resizes shell')):
+            red = next(r.red for r in REGISTRY if r.function is recipe)
+            self.ctx.break_here = lambda: red(self.ctx)
+            with self.assertRaisesRegex(RecipeFailed, what):
+                recipe(self.ctx)
+            self.assertEqual(self.sizes[-2:], [(620, 560), (1440, 880)])
 
 
 class MaximizeOnHyprland(unittest.TestCase):

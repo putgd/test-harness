@@ -1423,6 +1423,7 @@ class WhatTheServerHas(unittest.TestCase):
             'operation.inspect': {'state': self.state}, 'history.detail': {'local': {'path': '/kept.mp4'}},
             'history.list': {'records': [{'id': 1, 'operationId': 'clip', 'receipt': {'directUrl': 'http://server/greenshelf/clip.mp4'}}]}}[method]
         self.ctx._fixture_manager.scope.root = '/run/check'
+        self.ctx._fixture_manager.scope.python.return_value = 'True\n'
 
         def expect(right, words):
             if not right:
@@ -1436,6 +1437,34 @@ class WhatTheServerHas(unittest.TestCase):
     def test_the_file_from_the_server_was_compared(self):
         recording.received(self.ctx, 'clip', lambda path: None)
         self.assertIn('the file from the server was compared', self.notes[-1])
+
+    def test_equal_size_and_timestamp_do_not_hide_different_bytes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "quote's directory"
+        root.mkdir()
+        scope = self.ctx._fixture_manager.scope
+        scope.root = str(root)
+        kept = root / 'kept.mp4'
+        original = self.ctx.call
+        self.ctx.call = lambda method, params: ({'local': {'path': str(kept)}} if method == 'history.detail'
+                                                 else original(method, params))
+
+        def fixture(script):
+            if script.startswith('import urllib.request'):
+                return ''
+            return subprocess.check_output([sys.executable, '-I', '-c', script], text=True, env={'PATH': ''})
+
+        scope.python.side_effect = fixture
+        fetched = root / 'received.mp4'
+        fetched.write_bytes(b'abc')
+        kept.write_bytes(b'xyz')
+        for path in (kept, fetched):
+            os.utime(path, (1, 1))
+        with self.assertRaisesRegex(RecipeFailed, 'server holds the bytes'):
+            recording.received(self.ctx, 'clip', lambda path: None)
+        self.assertEqual(self.notes, [])
+        kept.write_bytes(b'abc')
+        recording.received(self.ctx, 'clip', lambda path: None)
+        self.assertIn('byte by byte', self.notes[-1])
 
     def test_a_wrong_file_is_not_called_right(self):
         def wrong(path):

@@ -86,6 +86,11 @@ def evidence(folder, done):
                  if proof._file(f).is_file() or (f / 'receipt.json').is_file() and done.get('evidence')), None)
 
 
+def private_trial(attempts):
+    """Pane calibration runs are local diagnostics, including when they use a published app."""
+    return any(done['recipe'].startswith('scroll_pane.') for done in attempts)
+
+
 def rows(folder, looks=proven.signed):
     """LOOKS: row -> what is signed for it by hand. With None the rows are without their proof."""
     folder = Path(folder)
@@ -96,6 +101,8 @@ def rows(folder, looks=proven.signed):
         return
     kept = folder / 'results.json'
     found = json.loads(kept.read_text())['results'] if kept.exists() else []
+    if private_trial(found):
+        return
     found = [done for done in found if done['result'] == FAILED or not (plan['red'] or done.get('red'))]    # another red run proves nothing
     failed = {}         # a pass says when its check failed in the same folder, so that nobody can leave that out unseen
     for done in found:

@@ -147,13 +147,17 @@ try:
  time.sleep(p['before'])
  asked=time.monotonic();call('recording.pause');paused=time.monotonic()
  time.sleep(p['pause'])
- again=time.monotonic();call('recording.resume');resumed=time.monotonic()
+ again=time.monotonic();live=call('recording.resume');resumed=time.monotonic()
  time.sleep(p['after'])
  ending=time.monotonic();stopped=call('recording.stop');ended=time.monotonic()
  if tone and tone.poll() is not None:print(json.dumps({'silent':True}));raise SystemExit
 finally:
  if tone:tone.terminate();tone.wait()
-print(json.dumps({'pauses':[[(asked-began)*1000,(paused-first)*1000,(again-paused)*1000,(resumed-asked)*1000]],'stopped':stopped,'first':[first,began],'last':[ending,ended]}))
+value={'pauses':[[(asked-began)*1000,(paused-first)*1000,(again-paused)*1000,(resumed-asked)*1000]],'stopped':stopped,'first':[first,began],'last':[ending,ended]}
+if p.get('graphics') and isinstance(live,dict) and isinstance(live.get('progress'),dict):
+ value.update(resumed=resumed,live=dict(recordingId=live.get('recordingId'),state=live.get('state'),
+                                       progress={k:live['progress'].get(k) for k in ('encoder','framesEncoded')}))
+print(json.dumps(value))
 """
 
 
@@ -485,11 +489,21 @@ def shown(ctx, identity):
     return {end:at for (which,end),at in getattr(ctx,'_shown',{}).items() if which==identity}
 
 
+def timed_commands(ctx, identity, sound):
+    request={'socket':ctx.target.socket,'id':identity,**{k:TAKE[k] for k in ('before','pause','after')},**(sound or {})}
+    graphics=getattr(ctx,'graphics',None)
+    def run():
+        return ctx.shell('python3 -c '+shlex.quote(TAKE_PROGRAM)+' '+shlex.quote(json.dumps(request)),timeout=60)
+    if graphics:
+        request['graphics']=True
+        return graphics.timed(identity,run)
+    return run()
+
+
 def take(ctx, identity, sound=None):
     """Start, pause, resume and stop on the target's own clock: SSH is too slow to time a pause."""
     quiet(ctx,identity)
-    request={'socket':ctx.target.socket,'id':identity,**{k:TAKE[k] for k in ('before','pause','after')},**(sound or {})}
-    reply=ctx.shell('python3 -c '+shlex.quote(TAKE_PROGRAM)+' '+shlex.quote(json.dumps(request)),timeout=60)
+    reply=timed_commands(ctx,identity,sound)
     if reply['returncode']:raise RecipeBlocked('the timed recording commands did not run')
     value=json.loads(reply['stdout'])
     if 'silent' in value:raise RecipeBlocked('the test tone stopped playing',issue=1364)

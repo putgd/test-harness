@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0,str(ROOT))
 from tools.lab.surface_driver.api import REGISTRY, DriverFailed, ReceiptRow, RecipeBlocked, RecipeFailed, Stopped, PACKAGES, PLACEMENTS, DESTINATIONS, HOSTS
 from tools.lab.surface_driver.context import DriverContext
+from tools.lab.surface_driver.recipes.scroll_pane import TRIALS as PANE_TRIALS
 from tools.lab.surface_driver.critical import armed, critical, entry
 from tools.lab.surface_driver.profiles import load_profile, merge, own_desktop
 from tools.lab.surface_driver.receipts import Evidence, stamp, write_receipts, write_json, fail_coverage
@@ -339,11 +340,15 @@ def prove_disposable(target, placement, details=None):
 
 
 def discover(pattern, recipe_dir=None):
+    patterns = [p for p in pattern.split(',') if p]
+    if recipe_dir is None and any(p.startswith('scroll_pane.') for p in patterns):
+        if not all(p in PANE_TRIALS for p in patterns):
+            raise RecipeBlocked('choose only exact #2706 trial names in a private run')
+        return [PANE_TRIALS[p] for p in dict.fromkeys(patterns)]
     directory = Path(recipe_dir or Path(__file__).with_name('recipes'))
     for path in sorted(directory.glob('*.py')):
         if path.name != '__init__.py':
             importlib.import_module('tools.lab.surface_driver.recipes.'+path.stem)
-    patterns = [p for p in pattern.split(',') if p]
     names = {r.name for r in REGISTRY}  # A recipe's full name means that one, even where it is also an interaction id.
     selected = [r for r in REGISTRY if r.name in patterns or any(p not in names and (fnmatch.fnmatchcase(r.name,p) or fnmatch.fnmatchcase(r.name.split('.')[0],p)
                    or any(fnmatch.fnmatchcase(i,p) for i in r.interactions)) for p in patterns)]
@@ -356,7 +361,7 @@ def validate_recipes(recipes):
     model = json.loads((ROOT/'tools/lab/surface_map/model.json').read_text())
     known = {i['id'] for i in model['interactions']}
     for recipe in recipes:
-        if not recipe.interactions and not recipe.checks:
+        if not recipe.interactions and not recipe.checks and recipe is not PANE_TRIALS.get(recipe.name):
             raise ValueError(recipe.name+': recipe names neither an interaction nor a check')
         if any(i not in known for i in recipe.interactions):
             raise ValueError(recipe.name+': recipe names an unknown interaction')
@@ -846,6 +851,12 @@ def main(argv=None):
         if args.boat_cli:
             environment['placement_details']['boat_cli'] = args.boat_cli
         guard_target(args,target)
+        if args.host == 'container':
+            from tools.lab.surface_driver.fixtures import checks_keyring
+            if any(r.name == checks_keyring.RECIPE for r in recipes):
+                if args.recipes != checks_keyring.RECIPE:
+                    raise RecipeBlocked('the locked keyring needs a checks job of its own')
+                checks_keyring.guard(args, target)
         authorized=True
         environment['placement_details'].update(run_id=target.info['id'],lab_profile=target.info['profile'],
                                                  run_directory=str(target.run),session_root=target.root,socket=target.socket,
@@ -854,9 +865,13 @@ def main(argv=None):
         environment['target']=target.identity()
         if environment['target'].get('session_type')!=profile['session']:
             raise RecipeBlocked('native session type does not match the selected desktop profile')
+        graphics = None
         if args.host == 'container' and args.placement == 'native' and args.destination == 'local':
             # Only after guard_target has proved local transport in a disposable container.
+            from tools.lab.surface_driver.graphics import Graphics
             from tools.lab.surface_driver.wayland_buffers import configure
+            graphics = Graphics(target, profile['session'])
+            environment['graphics'] = graphics.report
             configure(target, profile, environment)
         target.start()
         environment['kwin_entry_staging'] = getattr(target, 'kwin_entry_receipts', [])
@@ -864,6 +879,7 @@ def main(argv=None):
         if isinstance(clipboard_report, dict):
             environment['clipboard_preservation'] = clipboard_report
         context=DriverContext(target,environment,profile,args.catalog,args.out)
+        context.graphics = graphics
         if args.red:
             context.red=environment['red_run']=True
         evidence=context.evidence

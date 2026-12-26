@@ -163,6 +163,66 @@ class X11AppSelectors(unittest.TestCase):
             self.assertEqual(load_profile(desktop, root)['windows']['historySelectionMore'], dict(title='local', popup=True))
 
 
+class NeonAppSelectors(unittest.TestCase):
+    def setUp(self):
+        desktop = 'neon-kde-wayland'
+        profile = merge(load_profile(desktop), own_desktop(desktop, 'appimage'))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        environment = dict(desktop=desktop, host='container', placement='container', package='appimage', destination='local')
+        self.ctx = DriverContext(FakeTarget(), environment, profile, folder.name, folder.name)
+        self.ctx.geometry = Mock(return_value={'pid': 7})
+        self.ctx.target.probe = Mock(return_value={'ok': True, 'result': row()})
+
+    def test_settings_sections_are_named_list_items_in_the_owned_window(self):
+        names = ('General', 'Capture', 'Hotkeys', 'Advanced', 'Save & share', 'Text & redaction', 'Error log')
+        for index, name in enumerate(names):
+            self.ctx._place_of('settingsSection' + str(index), 'settings')
+            self.ctx.geometry.assert_called_with('settings')
+            query = self.ctx.target.probe.call_args.args[1]
+            self.assertEqual((query['selector'], query.get('role'), query['candidates']), ('text:' + name, 'list item', []))
+            self.assertEqual((query['pid'], query['title'], query['compositor']['kind']), (7, r'^put\.gd$', 'kwin-script'))
+        self.assertEqual(self.ctx._window_query('about')['accessible']['name'], 'About put.gd')
+        self.assertRegex('Reset limits to defaults — put.gd', self.ctx._window_query('settingsConfirm')['title'])
+        self.assertNotIn('verify_pointer', self.ctx.profile['windows']['settings'])
+        self.assertFalse({'mcp_python', 'mcp_helper'} & self.ctx.profile.keys())
+
+    def test_about_and_diagnostics_titles_match_their_accessible_names(self):
+        for name in ('about', 'diagnostics'):
+            query = self.ctx._window_query(name)
+            label = query['accessible']['name']
+            self.assertRegex(label, query['title'])
+            self.assertNotRegex('Other ' + label, query['title'])
+            self.assertNotRegex(label + ' copy', query['title'])
+        self.assertRegex('Create diagnostics package — put.gd', self.ctx._window_query('diagnostics')['title'])
+        self.assertNotRegex('About putXgd', self.ctx._window_query('about')['title'])
+
+    def test_general_requires_one_visible_enabled_owned_item(self):
+        self.ctx._place_of('settingsSection0', 'settings')
+        query = self.ctx.target.probe.call_args.args[1]
+        item = dict(row('General', 'list item'), owned=True)
+        others = [dict(item, **change) for change in (
+            dict(name='General settings'), dict(role='label'), dict(owned=False), dict(pid=8),
+            dict(window='About put.gd'), dict(visible=False), dict(showing=False), dict(enabled=False))]
+        with patch.object(probe, 'accessible', side_effect=lambda filters, **kw: [r for r in others if probe.matches(r, filters)]):
+            with self.assertRaisesRegex(RuntimeError, '0 matches'):
+                probe.control_geometry(query)
+            others.append(item)
+            self.assertIs(probe.control_geometry(query), item)
+            others.append(dict(item))
+            with self.assertRaisesRegex(RuntimeError, '2 matches'):
+                probe.control_geometry(query)
+
+    def test_runtime_menus_belong_to_history(self):
+        for window, entry in (('historySelectionMore', 'Clear selection'), ('historyAddFilterMenu', 'Upload state'),
+                              ('captureOutputMenu', 'Edit clipboard image')):
+            with self.subTest(window=window):
+                self.ctx._place_of('text:' + entry, window)
+                self.ctx.geometry.assert_called_with('history')
+                query = self.ctx.target.probe.call_args.args[1]
+                self.assertEqual((query['pid'], query['selector'], query['popup']), (7, 'text:' + entry, True))
+
+
 class WindowsByTitle(unittest.TestCase):
     """A check asks for a window by its title on X11 and on Wayland alike."""
     ROWS=[dict(row('Album \u2014 put.gd','frame'),ancestors=[]),dict(row('Edit image \u2014 put.gd','frame'),ancestors=[]),dict(row('Album','push button'),ancestors=[{'role':'frame'}])]

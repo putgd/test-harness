@@ -289,9 +289,11 @@ class Window(unittest.TestCase):
 class Images(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # The same family and pixel size as the reference, rendered independently by Pillow.
+        # fc-match silently substitutes other fonts whose digits can spill into the suffix.
         path = subprocess.check_output(["fc-match", "-f", "%{file}", "Noto Sans"], text=True)
         font = ImageFont.truetype(path, 13)
+        if font.getname()[0] != "Noto Sans":
+            raise RuntimeError(f"Dolphin fixture requires Noto Sans (fonts-noto-core), got {path}")
         cls.page = Image.new("RGB", (1418, 10460), "#272b30")
         draw = ImageDraw.Draw(cls.page)
         for i in range(200):

@@ -15,9 +15,9 @@ jobs:
           persist-credentials: false
       - name: Check the desktop bundle, recipe inventory and map export
         run: python3 -B -m unittest test_private_source test_bundle test_suite_plan test_map_export test_container_profiles test_package_lifecycle
-      - name: Check keyring prompts and notices
+      - name: Check Dolphin scrolling, keyring notices and the scroll pane
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends python3-pil
+          sudo apt-get install -y --no-install-recommends python3-pil fontconfig fonts-noto-core
           /usr/bin/python3 -B -m unittest tests.desktop.test_dolphin_scroll
-          /usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice
+          /usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice test_scroll_pane

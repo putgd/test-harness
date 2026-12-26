@@ -18,6 +18,7 @@ from pathlib import Path
 
 from tools.lab.map_suite import suite
 from tools.lab.surface_driver import profiles, run
+from tools.lab.surface_driver.recipes import scroll_pane
 from tools.lab.surface_map import automated
 
 ROOT = Path(__file__).resolve().parent
@@ -42,6 +43,7 @@ LOCAL_RECIPES = {
     'hyprland.record_window': ('every-monitor',),
     'menu_shortcut.closes_tray_menu': (),
     'scroll_inside.no_room': ('scroll',),
+    **{name: ("scroll",) for name in scroll_pane.TRIALS},
     'settings_effects.archive_root': ('diagnostics-upload',),
     'settings_effects.capture_after_upload': ('diagnostics-upload',),
     'settings_effects.capture_keep_copies': ('diagnostics-upload',),
@@ -67,7 +69,7 @@ LOCAL_RECIPES = {
     'tray_rows.repeat_region': (),
 }
 GATED = {
-    'about_website', 'links', 'settings_updates', 'update_buttons',
+    'about_website', 'links', 'settings_updates', 'update_browser', 'update_buttons',
     'scroll.real_pages', 'scroll.browsers', 'outcomes.link_browser',
     'tray.update_available', 'tray_rows.update_row', 'tray.upload_complete',
 }
@@ -101,6 +103,12 @@ _never_passes = cache(suite.never_passes)
 def classify(recipe, desktop):
     name = recipe.name
     lane, _, action = name.partition('.')
+    if name in {'editor.tool_line', 'editor.mouse_pan'}:
+        return 'unported', 'Needs scoped held-key cleanup on container input.'
+    if 'chooser-failure' in recipe.needs:
+        return 'unported', 'The stand-in chooser currently refuses container sessions.'
+    if name == 'tray.shortcut_suffix' and desktop in {'nixos-hyprland-wayland', 'mint-cinnamon-x11'}:
+        return 'gated', 'This tray does not display the keyboard shortcut labels.'
     if name in {'outcomes.idle_memory', 'outcomes.copy_text', 'outcomes.survives_exit'}:
         return 'unported', 'The measured outcome does not prove the entire mapped action.'
     if recipe.destinations != ('local',):
@@ -117,8 +125,7 @@ def classify(recipe, desktop):
         return 'gated', 'Hyprland does not minimize windows.'
     if name == 'selectors.bar_drag' and not profiles.load_profile(desktop).get('selectors', {}).get('bar_drag'):
         return 'gated', 'This profile does not support dragging the recording bar.'
-    if set(recipe.needs) & {'release', 'events.browser-handler', 'settings-update-feed', 'events.update-feed',
-                            'events.update-notification', 'open-wallet'}:
+    if set(recipe.needs) & {'release', 'settings-update-feed', 'events.update-feed', 'open-wallet'}:
         return 'gated', 'Needs a release, browser, update service or desktop wallet fixture.'
     if {lane, name} & GATED:
         return 'gated', 'Needs a browser, external site or update service.'
@@ -303,6 +310,12 @@ def inventory(desktop, tier='pr', seed='0'):
         drivers.append(dict(row(r.name, *decisions[r.name], actions),
                             destinations=list(r.destinations), needs=list(r.needs), checks=list(r.checks),
                             timeout=r.timeout if isinstance(r.timeout, (int, float)) and math.isfinite(r.timeout) else None))
+    # Private source checks accept exact local IDs from this inventory. Keep
+    # these issue trials out of the registry, the rotation and the map.
+    if desktop in scroll_pane.PROFILES:
+        for r in scroll_pane.TRIALS.values():
+            drivers.append(dict(row(r.name, *classify(r, desktop), ()), destinations=list(r.destinations),
+                                needs=list(r.needs), checks=[], timeout=r.timeout))
     for name in sorted(claims.keys() - decisions.keys()):
         if name == 'update.feeds-agree':
             kind, reason = 'gated', 'Reads public release feeds outside the desktop.'

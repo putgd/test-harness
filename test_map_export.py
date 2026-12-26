@@ -47,6 +47,7 @@ class MapExportTests(unittest.TestCase):
         (run / 'results.json').write_text(json.dumps(dict(results=[done])))
         where = dict(desktop=desktop, package=plan['package'], host=plan['host'], placement='native', build=plan['commit'], destination='local')
         env = dict(where, observed_build=dict(gitCommit=plan['commit'], dirty=False),
+                   graphics=dict(renderer=dict(name='llvmpipe'), recordings=[dict(encoder='vah264enc', renderNode='renderD129')]),
                    coverage_export=dict(published=True, scanned_before_copy=True, copy_scan_passed=True))
         rows = [dict(where, recipe=recipe, interaction=i, at=done['at'], functional=result,
                      frames=[dict(path=frame)]) for i in done['interactions']]
@@ -74,6 +75,7 @@ class MapExportTests(unittest.TestCase):
         self.assertEqual((row['placement'], row['commit']), ('container', 'a' * 40))
         self.assertFalse(set(row) & set(proven.PRIVATE_FIELDS))
         self.assertNotIn('private runtime', json.dumps(doc))
+        self.assertNotRegex(json.dumps(doc), 'llvmpipe|vah264enc|renderD129')
         live, = evidence_results.current(evidence_results.set_apart([row]))
         self.assertEqual(live['result'], 'passed')
         record, = self.output.iterdir()

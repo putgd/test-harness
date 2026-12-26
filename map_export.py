@@ -96,6 +96,8 @@ def _rows(run):
     if plan['red'] or 'break' in plan or not (run / 'results.json').exists():
         return []
     attempts = json.loads((run / 'results.json').read_bytes())['results']
+    if results.private_trial(attempts):
+        return []
     admitted, oldest = set(), evidence_results.oldest()
     for done in attempts:
         if done.get('red'):
