@@ -2,6 +2,7 @@
 """Repeatable additive Boat snapshot preparation. Run heavy subcommands on Boat only."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -650,11 +651,26 @@ def guest(args):
 
 
 
+def load_host_rfb():
+    """Load the harness client without searching the app checkout or cached rfb modules."""
+    recipe = Path(__file__).resolve()
+    helper = recipe.parent.parent / 'rfb.py'
+    if not recipe.parent.match('tools/lab/boat') or helper.is_symlink() or not helper.is_file():
+        raise ImportError('host-package requires the harness layout with tools/lab/rfb.py')
+    spec = importlib.util.spec_from_file_location('boat_rfb', helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not callable(getattr(module, 'RFB', None)):
+        raise ImportError('tools/lab/rfb.py must provide an RFB client')
+    return module.RFB
+
+
 def host_package(args):
     """Install and start the matching package on an owned Ubuntu 24.04 Boat head."""
     release = dict(line.split('=', 1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
     if release.get('ID', '').strip('"') != 'ubuntu' or release.get('VERSION_ID', '').strip('"') != '24.04':
         raise ValueError('host smoke requires the Ubuntu 24.04 Boat host')
+    RFB = load_host_rfb()
     package = deb_identity(args.deb)
     validate_package(package, 'ubuntu24.04', args.commit)
     output = args.evidence.absolute()
@@ -664,8 +680,6 @@ def host_package(args):
         subprocess.run(['sudo', '-n', 'env', 'DEBIAN_FRONTEND=noninteractive', 'NEEDRESTART_MODE=l',
                         'apt-get', 'install', '--reinstall', '-y', str(args.deb.resolve())],
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900)
-    sys.path.insert(0, str(args.checkout.resolve() / 'tools/lab'))
-    from rfb import RFB
     app, vnc = None, None
     with tempfile.TemporaryDirectory(prefix='pgh-', dir='/tmp') as temporary:
         runtime = Path(temporary)

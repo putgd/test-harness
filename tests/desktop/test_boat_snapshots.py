@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -156,6 +157,74 @@ class SnapshotContracts(unittest.TestCase):
                 snapshots.seal('/source', '/overlay', destination, 'b' * 64, SHA,
                                'putgd-lab-cinnamon-v2', ['python3'])
             run.assert_not_called()
+
+
+class HostPackageContracts(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.helper = root / 'harness/tools/lab/rfb.py'
+        recipe = self.helper.parent / 'boat/snapshots.py'
+        recipe.parent.mkdir(parents=True)
+        self.args = snapshots.parser().parse_args([
+            'host-package', '--checkout', str(root / 'app'), '--commit', SHA,
+            '--deb', str(root / 'fake.deb'), '--evidence', str(root / 'out')])
+        self.enterContext(patch.object(snapshots, '__file__', str(recipe)))
+        self.enterContext(patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="24.04"'))
+        self.enterContext(patch('socket.create_connection', side_effect=AssertionError('unexpected connection')))
+        self.process = self.enterContext(patch.object(snapshots, 'subprocess'))
+        self.package = self.enterContext(patch.object(snapshots, 'deb_identity'))
+        self.package.return_value = {'packageTarget': 'ubuntu24.04', 'sha256': 'b' * 64,
+                                     'buildInfo': {'gitCommit': SHA, 'dirty': False}}
+
+    def test_unavailable_harness_client_stops_before_package_or_evidence(self):
+        shadow = self.args.checkout / 'tools/lab/rfb.py'
+        shadow.parent.mkdir(parents=True)
+        shadow.write_text('raise AssertionError("imported app client")\n')
+
+        def refused():
+            with self.assertRaisesRegex(ImportError, 'tools/lab/rfb.py'):
+                snapshots.host_package(self.args)
+            self.package.assert_not_called()
+            self.assertFalse(self.process.mock_calls)
+            self.assertFalse(self.args.evidence.exists())
+
+        with patch.object(sys, 'path', [str(shadow.parent), *sys.path]) as paths:
+            original = paths.copy()
+            refused()
+            self.helper.write_text('RFB = None\n')
+            refused()
+            self.helper.unlink()
+            self.helper.symlink_to(shadow)
+            refused()
+            self.assertEqual(paths, original)
+
+    def test_wrong_package_commit_still_blocks_install(self):
+        self.helper.write_text('class RFB: pass\n')
+        self.package.return_value['buildInfo']['gitCommit'] = 'c' * 40
+        with self.assertRaisesRegex(ValueError, 'expected clean nightly commit'):
+            snapshots.host_package(self.args)
+        self.assertFalse(self.process.mock_calls)
+        self.assertFalse(self.args.evidence.exists())
+
+    def test_harness_client_and_app_socket_checker_have_separate_roots(self):
+        self.helper.write_text('''class RFB:
+    def __init__(self, port): self.port = port
+    def screenshot(self, path): path.with_suffix('.txt').write_text(str(self.port))
+    def close(self): pass
+''')
+        self.process.Popen.return_value.poll.return_value = None
+        self.process.Popen.return_value.pid = 123
+        self.process.run.return_value.returncode = 0
+        self.process.run.return_value.stdout = '{"ok": true}'
+        self.process.check_output.side_effect = [json.dumps(self.package.return_value['buildInfo']), '{"ok": true}']
+        with (patch.dict(sys.modules, {'rfb': None}), patch.object(snapshots.time, 'sleep'),
+              patch.object(snapshots, 'run', return_value='{}') as run):
+            snapshots.host_package(self.args)
+        self.assertEqual(run.call_args.args[0][1], self.args.checkout / 'tools/diagnostics/check_socket_paths.py')
+        with (self.args.evidence / 'app-started.txt').open() as marker:
+            self.assertEqual(marker.read(), '5901')
 
 
 if __name__ == '__main__':
