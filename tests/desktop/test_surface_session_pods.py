@@ -1,7 +1,11 @@
 """Offline refusal and outcome checks. No real display, credentials or D-Bus."""
 from contextlib import nullcontext
 import hashlib
+import json
 import os
+import shlex
+import signal
+import sys
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
@@ -12,8 +16,10 @@ from PIL import Image
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 import suite_plan
-from tools.lab.surface_driver import run
+from tools.lab.map_suite import proof
+from tools.lab.surface_driver import critical, run
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed, Stopped
+from tools.lab.surface_driver.context import DriverContext
 from tools.lab.surface_driver.fixtures import checks_layout as layout, checks_lock as lock, checks_prompt, shell_checks as shell
 from tools.lab.surface_driver.fixtures.checks_keyring import COLLECTION, LOGIN, ROOT, SERVICE, SESSION
 from tools.lab.surface_driver.fixtures.checks_prompt import StartupRing
@@ -477,52 +483,553 @@ class Prompt(unittest.TestCase):
 
 
 class Mint(unittest.TestCase):
+    @staticmethod
+    def _popup(fill=(46, 46, 51)):
+        # A dim upper wallpaper and darker lower band. Only the last few rows and
+        # part of the width form a panel-adjacent change at the usual threshold.
+        panel, icon = (0, 460, 640, 500), [450, 470, 16, 18]
+        before = Image.new('RGB', (640, 500), (47, 48, 50))
+        before.paste((18, 18, 20), (0, 320, 540, 460))
+        after = before.copy()
+        box = (400, 121, 580, 460)
+        after.paste((32, 32, 35), box)
+        after.paste(fill, (401, 122, 579, 459))
+        for row in range(13):
+            y = 132 + row * 26
+            after.paste('white' if fill[0] < 128 else 'black', (424, y, 510, y + 5))
+        after.paste((32, 32, 35), (401, 276, 579, 277))
+        return before, after, panel, icon, box
+
+    def test_mint_dividers_must_span_the_popup_without_gaps(self):
+        pixels = tray.tray_pixels
+        edge, divider = (200, 200, 206), (223, 223, 223)
+        before, after, panel, icon, box = self._popup((255, 255, 255))
+        for strip in ((400, 121, 580, 122), (400, 459, 580, 460),
+                      (400, 121, 401, 460), (579, 121, 580, 460)):
+            after.paste(edge, strip)
+        for row in (276, 332, 389):
+            after.paste(divider, (400, row, 580, row + 1))
+
+        def recover(image):
+            seed = pixels.menu_box(before, image, panel, icon)
+            self.assertIsNotNone(seed)
+            return pixels.mint_panel_menu(before, image, panel, icon, seed)
+
+        self.assertEqual(recover(after), box)
+        for x, y, colour in ((400, 276, edge), (579, 332, edge), (490, 389, edge),
+                             (400, 276, None), (579, 332, None), (490, 389, None),
+                             (400, 277, divider), (401, 275, edge), (450, 121, divider)):
+            with self.subTest(x=x, y=y, colour=colour):
+                broken = after.copy()
+                broken.putpixel((x, y), colour or before.getpixel((x, y)))
+                self.assertIsNone(recover(broken))
+        # Dark dividers match the edge, so a fill-colored gap could look
+        # like an ordinary row even when both endpoints are still intact.
+        dark_before, dark_after, _, _, _ = self._popup()
+        for x in (401, 490, 578):
+            with self.subTest(dark_gap=x):
+                broken = dark_after.copy()
+                broken.putpixel((x, 276), (46, 46, 51))
+                seed = pixels.menu_box(dark_before, broken, panel, icon)
+                self.assertIsNotNone(seed)
+                self.assertIsNone(pixels.mint_panel_menu(dark_before, broken, panel, icon, seed))
+        # Even a solid line cannot borrow a matching pixel from the wallpaper.
+        before.putpixel((490, 276), divider)
+        self.assertIsNone(recover(after))
+
+    def test_mint_menu_recovers_only_one_framed_popup_anchored_to_the_icon(self):
+        pixels = tray.tray_pixels
+        for colour in ((255, 255, 255), (46, 46, 51)):
+            before, after, panel, icon, box = self._popup(colour)
+            seed = pixels.menu_box(before, after, panel, icon)
+            self.assertIsNotNone(seed)
+            self.assertEqual(pixels.mint_panel_menu(before, after, panel, icon, seed), box)
+        self.assertGreater(seed[1], box[1])
+        self.assertLess(seed[2], box[2])
+        self.assertIsNone(pixels.mint_panel_menu(before, after, panel, [220, 470, 16, 18], seed))
+        self.assertIsNone(pixels.mint_panel_menu(before, after, panel, icon, None))
+        for fault, rect, colour in (
+                ('second faint popup', (175, 300, 310, 460), (20, 20, 22)),
+                ('nearby surface', (245, 220, 394, 459), (46, 46, 51)),
+                ('same fill touching top', (401, 50, 579, 122), (46, 46, 51)),
+                ('missing side', (400, 150, 401, 152), (47, 48, 50)),
+                ('split menu', (400, 200, 580, 205), (47, 48, 50)),
+                ('joined frames', (401, 170, 579, 172), (32, 32, 35)),
+                ('blank panel neighbour', box, (46, 46, 51))):
+            with self.subTest(fault=fault):
+                other = after.copy()
+                other.paste(colour, rect)
+                found = pixels.menu_box(before, other, panel, icon)
+                self.assertIsNotNone(found)
+                self.assertIsNone(pixels.mint_panel_menu(before, other, panel, icon, found))
+
+    def test_mint_panel_requires_the_same_icon_and_clear_desktop_before_the_click(self):
+        before, after, panel, icon, _ = self._popup()
+        faint = before.copy()
+        faint.paste((20, 20, 22), (175, 300, 310, 460))
+        two = after.copy()
+        two.paste('white', (175, 300, 310, 460))
+        for fault, current, rect in (('faint', faint, icon), ('two', two, icon),
+                                     ('moved', before, [480, 470, 16, 18])):
+            ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL),
+                     _input_poisoned=False, _press_open=False, shell_failure=lambda **kw: None,
+                     _dimensions=lambda head: before.size, _pointer_click=Mock(),
+                     target=NS(capture_image=lambda head: current, pointer=Mock()))
+            ctx.click_drawn = lambda *a, **kw: DriverContext.click_drawn(ctx, *a, **kw)
+            with self.subTest(fault=fault), patch.object(tray.tray_pixels, 'locate', return_value=dict(rect=rect)), \
+                    patch.object(tray, '_pixel_icon', return_value=(dict(rect=icon), panel, before)), \
+                    patch.object(tray, '_menu_activity', return_value={}):
+                with self.assertRaisesRegex(RecipeBlocked, 'before the input'):
+                    tray._pixel_menu(ctx, [], [])
+                ctx._pointer_click.assert_not_called()
+
+    def test_mint_panel_reads_once_after_the_upper_rows_settle(self):
+        from tools.lab.surface_driver.recipes import outcomes
+        before, after, panel, icon, box = self._popup()
+        partial = after.copy()
+        partial.paste(before.crop((400, 121, 580, 319)), (400, 121))
+        partial.paste((32, 32, 35), (400, 319, 580, 320))
+        early = partial.copy()
+        early.paste('white', (375, 320, 425, 460))  # the initial animation extends past the final left edge
+        layout = outcomes.tray_layout()
+        names = [label.replace('*', 'none') for label in layout]
+
+        def wait(predicate, what, **kw):
+            for _ in range(2):
+                if result := predicate():
+                    return result
+            raise RecipeFailed(what)
+
+        def read(final, text, *, rows=names, recipe=shell.PANEL, host='container', desktop=shell.MINT):
+            # First detection, after parking, then two samples a quarter second apart.
+            # Only the upper rows move between the first pair of settling samples.
+            frames = [before, early, early, partial, final, final, final, before]
+            served = dict(shows=1, rows=[dict(visible=True, label=name) for name in rows])
+            ctx = NS(host=host, desktop=desktop, recipe=NS(name=recipe), profile={},
+                     target=NS(capture_image=Mock(side_effect=frames)), wait=wait, expect=expect,
+                     click_drawn=Mock(), key_drawn=Mock(), frame=Mock(), note=Mock(),
+                     blocked=lambda reason, issue: blocked(reason))
+            mint = (recipe, host, desktop) == (shell.PANEL, 'container', shell.MINT)
+            if not mint:
+                ctx.key_drawn.side_effect = RecipeBlocked('popup gone')
+            lines = [dict(text=s, rect=[24, 11 + i * 26, 86, 5]) for i, s in enumerate(text or [])]
+            entered = False
+            with patch.multiple(tray, _published_glyphs=lambda ctx: ([], None), _tray_shown=lambda *a: nullcontext(),
+                                _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
+                                _menu_activity=Mock(side_effect=[{}, served])), \
+                    patch('time.sleep'), patch.object(tray, '_ocr', return_value=lines) as ocr:
+                if text is None:
+                    ocr.side_effect = RecipeBlocked('OCR failed')
+                try:
+                    with tray._drawn_menu(ctx) as opened:
+                        entered = True
+                        self.assertIs(opened['image'], after)
+                        self.assertEqual(opened['box'], box)
+                        self.assertTrue(opened['escape_only'])
+                        self.assertIsNone(opened['showing'](partial))
+                        self.assertIsNotNone(opened['showing'](after))
+                        self.assertEqual(ocr.call_args.args[1].tobytes(), after.crop(box).tobytes())
+                finally:
+                    self.assertEqual([call.kwargs['button'] for call in ctx.click_drawn.call_args_list],
+                                     [None, 'right', None])
+                    if mint:
+                        self.assertEqual(ctx.click_drawn.call_args.args[:2], (320, 250))
+                    if mint and not entered:
+                        ctx.key_drawn.assert_not_called()
+                    else:
+                        ctx.key_drawn.assert_called_once()
+                    ocr.assert_called_once()
+
+        read(after, names)
+        with self.assertRaisesRegex(RecipeFailed, 'agreed rows'):
+            read(after, names, rows=names[::-1])
+        for fault, final, text in (
+                ('OCR failed', after, None), ('blank', after, []),
+                ('partial', partial, names[-5:]), ('missing', after, names[1:]),
+                ('out of order', after, names[::-1]), ('unknown', after, names + ['Extra']),
+                ('duplicate', after, names + names[-1:])):
+            with self.subTest(fault=fault), self.assertRaises(RecipeBlocked):
+                read(final, text)
+        for other in (dict(recipe=shell.KEYBOARD), dict(host='guest'), dict(desktop='other')):
+            with self.subTest(other=other), patch.object(tray.tray_pixels, 'mint_panel_menu') as refine:
+                with self.assertRaises(RecipeBlocked):
+                    read(after, names[-5:], **other)
+                refine.assert_not_called()
+
+    def test_mint_panel_escape_requires_the_verified_view_and_restored_desktop(self):
+        from tools.lab.surface_driver.recipes import outcomes
+        before, after, panel, icon, _ = self._popup()
+        names = [label.replace('*', 'none') for label in outcomes.tray_layout()]
+        served = dict(shows=1, rows=[dict(visible=True, label=name) for name in names])
+        changed = after.copy()
+        changed.putpixel((5, 5), (46, 48, 50))  # outside the menu, above the panel
+        residue = before.copy()
+        residue.putpixel((5, 5), (46, 48, 50))
+        clock, closed = after.copy(), before.copy()
+        for image in (clock, closed):
+            image.putpixel((600, 480), (255, 255, 255))
+
+        def wait(predicate, what, *, timeout):
+            self.assertGreater(timeout, 0)
+            for _ in range(2):
+                if result := predicate():
+                    return result
+            raise RecipeFailed(what)
+
+        for fault, at_key, last, error in (
+                ('delayed close and clock tick', clock, closed, None),
+                ('changed before Esc', changed, before, 'before the key'),
+                ('ignored Esc', after, after, 'did not return'),
+                ('changed but open', after, changed, 'did not return'),
+                ('menu gone but desktop changed', after, residue, 'did not return'),
+                ('body failure', after, after, 'original error')):
+            # Size, initial move, click guard, detection, move guard, detection after parking,
+            # two settled samples, key guard and up to two closure samples.
+            frames = [before, before, closed, after, after, after, after, after, at_key, after, last]
+            target = NS(capture_image=Mock(side_effect=frames), pointer=Mock(), key=Mock())
+            ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL), profile={},
+                     target=target, wait=wait, expect=expect, frame=Mock(), note=Mock(),
+                     blocked=lambda reason, issue: blocked(reason), review=Mock(), shell_failure=lambda **kw: None,
+                     _dimensions=lambda head: before.size, _pointer_click=Mock(),
+                     _input_poisoned=False, _press_open=False, _held_codes=set())
+            ctx.click_drawn = lambda *a, **kw: DriverContext.click_drawn(ctx, *a, **kw)
+            ctx.key_drawn = lambda *a: DriverContext.key_drawn(ctx, *a)
+            lines = [dict(text=s, rect=[24, 11 + i * 26, 86, 5]) for i, s in enumerate(names)]
+            kind = RecipeFailed if fault == 'body failure' else RecipeBlocked
+            with self.subTest(fault=fault), patch('time.sleep'), \
+                    patch.object(tray.tray_pixels, 'locate', return_value=dict(rect=icon)), \
+                    patch.multiple(tray, _published_glyphs=lambda ctx: ([], None), _tray_shown=lambda *a: nullcontext(),
+                                   _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
+                                   _menu_activity=Mock(side_effect=[{}, served]), _ocr=Mock(return_value=lines)):
+                with self.assertRaisesRegex(kind, error) if error else nullcontext():
+                    with tray._drawn_menu(ctx):
+                        if fault == 'body failure':
+                            raise RecipeFailed('original error')
+                if at_key is changed:
+                    target.key.assert_not_called()
+                else:
+                    target.key.assert_called_once_with(['esc'])
+                    self.assertEqual(target.capture_image.call_count, len(frames))
+                ctx._pointer_click.assert_called_once_with(458, 479, 'right', 0, guarded=True)
+                self.assertEqual([c.args[:2] for c in target.pointer.call_args_list], [(320, 250)] * 2)
+
+    def test_ambiguous_mint_menu_never_gets_another_click_or_dismissal(self):
+        before, after, panel, icon, _ = self._popup()
+        for fault, colour in (('two ordinary candidates', 'white'), ('second faint candidate', (20, 20, 22))):
+            other = after.copy()
+            other.paste(colour, (175, 300, 310, 460))
+
+            def wait(predicate, what, **kw):
+                if result := predicate():
+                    return result
+                raise RecipeFailed(what)
+
+            ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL),
+                     target=NS(capture_image=lambda head: other), wait=wait, click_drawn=Mock(), key_drawn=Mock(),
+                     frame=Mock(), note=Mock(), blocked=lambda reason, issue: blocked(reason))
+            with self.subTest(fault=fault), patch('time.sleep'), \
+                    patch.multiple(tray, _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
+                                   _menu_activity=Mock(side_effect=[{}, dict(shows=1, rows=[])])), \
+                    patch.object(tray, '_ocr') as ocr:
+                with self.assertRaises(RecipeBlocked):
+                    tray._pixel_menu(ctx, [], [])
+                buttons = [c.kwargs['button'] for c in ctx.click_drawn.call_args_list]
+                self.assertEqual([button for button in buttons if button], ['right'])
+                ocr.assert_not_called()
+                ctx.key_drawn.assert_not_called()
+
+    def test_gtk_snapshot_must_be_usable_before_writing(self):
+        for status, output in [(1, ''), (0, 'bad'), (0, '[]'), (0, '[null, null]'), (0, '["Mint-Y", 1]')]:
+            with self.subTest(output=output):
+                ctx = NS(shell=Mock(return_value=dict(returncode=status, stdout=output)))
+                scope = Mock()
+                with self.assertRaisesRegex(RecipeBlocked, 'session GTK theme'):
+                    with events._MintMenuTheme(ctx, scope):
+                        self.fail('accepted an unusable snapshot')
+                ctx.shell.assert_called_once()
+                scope.defer.assert_not_called()
+
+    def test_gtk_faults_block_and_restore_without_hiding_product_or_driver_errors(self):
+        key = ['org.cinnamon.desktop.interface', 'gtk-theme']
+        target = 'Mint-Y-Dark'
+        for fault, kind, reason in (
+                ('set', RecipeBlocked, 'set the session GTK theme'),
+                ('read', RecipeBlocked, 'read the session GTK theme'),
+                ('invalid', RecipeBlocked, 'invalid session GTK theme'),
+                ('ignored', RecipeBlocked, 'Cinnamon did not take'),
+                ('probe', RecipeBlocked, 'read the GTK 3 theme'),
+                ('timeout', RecipeBlocked, 'GTK 3 did not receive'),
+                ('timeout and restore', RecipeBlocked, 'GTK 3 did not receive'),
+                ('deadline', Stopped, 'deadline'),
+                ('restore', RecipeBlocked, 'restore the session GTK theme'),
+                ('verify', RecipeBlocked, 'read the session GTK theme'),
+                ('override', RecipeBlocked, 'override were not restored'),
+                ('menu and restore', RecipeFailed, 'stale menu')):
+            for saved in (None, "'Mint-Y-Aqua'"):
+                with self.subTest(fault=fault, saved=saved):
+                    scope = Mock()
+                    writes = []
+                    original = ['Mint-Y-Aqua', saved]
+
+                    def command(script, *, cleanup):
+                        args = shlex.split(script)
+                        if 'gsettings' in args:
+                            scope.defer.assert_called_once()
+                            writes.append((args[args.index('gsettings') + 1:], cleanup))
+                            failed = fault.endswith('restore') if cleanup else fault == 'set'
+                            return dict(returncode=int(failed), stdout='')
+                        if 'Gtk.Settings' in script:
+                            self.assertFalse(cleanup)
+                            theme = 'old' if fault.startswith('timeout') else target
+                            return dict(returncode=int(fault == 'probe'), stdout=theme)
+                        if not writes:
+                            return dict(returncode=0, stdout=json.dumps(original))
+                        if cleanup:
+                            # The effective name alone cannot prove the override was restored.
+                            state = [original[0], None if saved else repr(original[0])] if fault == 'override' else original
+                            return dict(returncode=int(fault == 'verify'), stdout=json.dumps(state))
+                        state = original if fault == 'ignored' else [target, repr(target)]
+                        return dict(returncode=int(fault == 'read'), stdout='bad' if fault == 'invalid' else json.dumps(state))
+
+                    def wait(predicate, words):
+                        if fault == 'deadline':
+                            raise Stopped('deadline')
+                        expect(predicate(), words)
+
+                    ctx = NS(shell=command, wait=wait, note=Mock(), review=Mock())
+                    with self.assertRaisesRegex(kind, reason):
+                        with events._MintMenuTheme(ctx, scope) as select:
+                            select(target)
+                            if fault == 'menu and restore':
+                                raise RecipeFailed('stale menu')
+                    scope.defer.call_args.args[1]()  # The session finalizer must not repeat a completed cleanup.
+                    restore = ['reset', *key] if saved is None else ['set', *key, saved]
+                    self.assertEqual(writes, [(['set', *key, target], False), (restore, True)])
+                    self.assertEqual(ctx.review.called, fault.endswith('and restore'))
+
+    def test_gtk_exit_defers_the_current_recipe_alarm_and_keeps_the_first_error(self):
+        def deadline(signum, frame):
+            order.append('alarm')
+            raise Stopped('deadline')
+
+        def at_exit(frame, event, arg):
+            if event == 'call' and frame.f_code is events._MintMenuTheme.__exit__.__code__:
+                # A pending Python handler runs in the entering frame, before its first line.
+                signal.getsignal(signal.SIGALRM)(signal.SIGALRM, frame)
+
+        def command(script, *, cleanup):
+            if cleanup:
+                if 'gsettings' in shlex.split(script):
+                    order.append('restore')
+                    if when == 'restore':
+                        signal.raise_signal(signal.SIGALRM)
+                    if broken:
+                        return dict(returncode=1, stdout='')
+                else:
+                    order.append('verified')
+            return dict(returncode=0, stdout='Mint-Y' if 'Gtk.Settings' in script else '["Mint-Y", null]')
+
+        with critical.armed():
+            previous = signal.signal(signal.SIGALRM, deadline)  # run.py sets this after arming.
+            try:
+                for when in ('entry', 'restore'):
+                    for primary, broken in ((None, False), (None, True), (RecipeBlocked, False),
+                                            (RecipeBlocked, True), (RecipeFailed, True)):
+                        with self.subTest(when=when, primary=primary, broken=broken):
+                            order, reviews = [], []
+                            ctx = NS(target=NS(root='/private'), _deadline=0, shell=command, review=reviews.append,
+                                     wait=lambda predicate, words: expect(predicate(), words), note=Mock())
+                            scope = shell.Scope(ctx)
+                            kind = primary or (RecipeBlocked if broken else Stopped)
+                            words = 'first error' if primary else ('restore the session' if broken else 'deadline')
+                            tracer = sys.gettrace()
+                            try:
+                                with self.assertRaisesRegex(kind, words), events._MintMenuTheme(ctx, scope) as select:
+                                    select('Mint-Y')
+                                    if when == 'entry':
+                                        sys.settrace(at_exit)
+                                    if primary:
+                                        raise primary('first error')
+                            finally:
+                                sys.settrace(tracer)
+                            self.assertIs(signal.getsignal(signal.SIGALRM), deadline)
+                            self.assertFalse(critical.pending())
+                            self.assertEqual(scope.close(), [])
+                            self.assertEqual(order, ['restore'] + ([] if broken else ['verified']) + ['alarm'])
+                            self.assertEqual(any('deadline' in text for text in reviews), broken or primary is not None)
+                            self.assertEqual(any('GTK cleanup also failed' in text for text in reviews),
+                                             broken and primary is not None)
+            finally:
+                signal.signal(signal.SIGALRM, previous)
+
+    def test_abandoned_gtk_restore_does_not_fail_the_isolated_scope(self):
+        for primary in (RecipeBlocked, RecipeFailed):
+            with self.subTest(primary=primary):
+                ctx = NS(target=NS(root='/private'), _deadline=0, review=Mock(), note=Mock(), expect=expect,
+                         wait=lambda predicate, words: expect(predicate(), words))
+                ctx.shell = Mock(side_effect=[
+                    dict(returncode=0, stdout='["Mint-Y", null]'), dict(returncode=0, stdout=''),
+                    dict(returncode=0, stdout='["Mint-Y", null]'), dict(returncode=0, stdout='Mint-Y'),
+                    OSError('restore failed')])
+                with patch.object(shell, 'claim', return_value=[]), patch.object(shell.Scope, 'initialize'), \
+                        self.assertRaisesRegex(primary, 'original error'), shell.isolated(ctx, shell.PANEL) as scope:
+                    theme = events._MintMenuTheme(ctx, scope)
+                    select = theme.__enter__()  # Simulate an abandoned transaction without __exit__.
+                    select('Mint-Y')
+                    raise primary('original error')
+                self.assertEqual(ctx.shell.call_count, 5)
+                ctx.review.assert_called_with('GTK cleanup also failed: OSError')
+
     def test_red_menu_waits_for_tint_panel_and_icon_in_both_directions(self):
+        icon = 'the tray icon has the colour for the new panel'
+        menu = 'the readable menu changed to the new panel colour'
+        recipe, = run.discover(shell.PANEL)
+        for fault, kind, words in (
+                (None, None, ''),
+                ('baseline', RecipeBlocked, 'aligned with the original panel'),
+                ('baseline tint', RecipeBlocked, 'aligned with the original panel'),
+                ('baseline pixels', RecipeBlocked, 'aligned with the original panel'),
+                ('unreadable', RecipeBlocked, 'drawn tray menu could not be read'),
+                ('rows', RecipeFailed, 'agreed rows'),
+                ('old icon', RecipeFailed, 'colour for the old one'),
+                ('panel', RecipeBlocked, 'panel did not become light'),
+                ('new icon', RecipeFailed, icon),
+                ('icon after GTK', RecipeFailed, icon),
+                ('menu', RecipeFailed, menu)):
+            for red in (False, True):
+                with self.subTest(fault=fault, red=red), tempfile.TemporaryDirectory() as root:
+                    self._panel_run(Path(root), recipe, red, fault, kind, words, [icon, menu])
+
+    def _panel_run(self, root, recipe, red, fault, kind, words, assertions):
         light, dark = 'Mint-Y', 'Mint-Y-Dark'
         white, black = (255, 255, 255), (0, 0, 0)
-        desktop = NS(theme=dark, tick=3)
-        menus = []
-        def command(script, **kwargs):
-            if script.startswith('set '):
-                desktop.theme, desktop.tick = script.split()[1], 0
-            return dict(returncode=0, stdout=desktop.theme)
+        # Mint can start with a light GTK menu above a dark Cinnamon panel.
+        desktop = NS(theme=dark, gtk=light, tick=3)
+        selections, changes = [], []
+        home, profile = root / 'home', root / 'profile'
+        (home / '.config/dconf').mkdir(parents=True)
+        private = profile / 'config/dconf'
+        private.mkdir(parents=True)
+        saved = private.stat()
+        host = dict(hostname=os.uname().nodename, session_type='x11', qt_platform='xcb',
+                    desktop='X-Cinnamon', os=dict(ID='linuxmint', VERSION_ID='22.3'))
+        env = dict(host='container', desktop=shell.MINT, placement='native', target=host,
+                   destination='local', package='deb')
+        target = NS(root=str(profile), shell_baseline=recipe, capture_image=lambda head: Image.new('RGB', (20, 20), white))
+        ctx = DriverContext(target, env, dict(session='x11'), root, root / 'out')
+        ctx.begin(recipe)
+        ctx.red = red
+        scope = shell.Scope(ctx)
+        Path(scope.root).mkdir()
+        ctx._fixture_manager = NS(scope=scope)
+        ctx.fixture = Mock(return_value=NS(private=True, isolated=True, root=scope.root))
+
+        def command(script, timeout=None, cleanup=False):
+            self.assertTrue(private.is_symlink())
+            args = shlex.split(script)
+            self.assertEqual(args[:3], ['env', '-u', 'XDG_CONFIG_HOME'])
+            if args[3] == 'gsettings':
+                self.assertEqual(args[5:7], ['org.cinnamon.theme', 'name'])
+                if args[4] == 'set':
+                    desktop.theme, desktop.tick = args[7], 0
+                    if not cleanup:
+                        changes.append(desktop.theme)
+                return dict(returncode=0, stdout=repr(desktop.theme))
+            self.assertEqual(args[3], 'XDG_RUNTIME_DIR=/run/user/1000')
+            if args[4] == 'gsettings':
+                self.assertEqual(args[5:8], ['set', 'org.cinnamon.desktop.interface', 'gtk-theme'])
+                if cleanup:
+                    self.assertEqual(args[8], repr(light))
+                    desktop.gtk = light
+                else:
+                    self.assertEqual(drawn(), (args[8] == light,) * 3)
+                    selections.append(args[8])
+                    desktop.gtk = args[8]
+                return dict(returncode=0, stdout='')
+            self.assertEqual(args[4:6], ['python3', '-c'])
+            state = json.dumps([desktop.gtk, repr(desktop.gtk)])
+            return dict(returncode=0, stdout=desktop.gtk if 'Gtk.Settings' in script else state)
+
         def drawn():
             # Each row is the resident tint, panel and icon (True for the light theme).
             if desktop.theme == dark:
                 return [(True, False, False), (False, True, False), (False, False, True),
                         (False, False, False)][desktop.tick]
             return [(False, False, False), (False, True, False), (True, True, False), (True, True, True)][desktop.tick]
+
         def snapshot(*args):
             tint = dict(source='cinnamon-theme', panel='light' if drawn()[0] else 'dark',
                         color='#000000' if drawn()[0] else '#ffffff')
             return {'diagnostics': {'trayTint': tint}}
+
         def pixels(ctx, box):
             _, panel, icon = drawn()
+            if fault in ('baseline tint', 'baseline pixels'):
+                panel = True
+            if fault == 'panel':
+                panel = False
+            if fault == 'old icon':
+                icon = True
+            if fault == 'new icon' or (fault == 'icon after GTK' and desktop.theme == desktop.gtk == light):
+                icon = False
             return NS(panel=white if panel else black, solid=True, main_colour=lambda: black if icon else white)
+
         def wait(predicate, words, **kw):
             for _ in range(5):
                 if result := predicate():
+                    ctx._prove(words)
                     return result
                 desktop.tick = min(3, desktop.tick + 1)
-            raise RecipeFailed(words)
-        def menu(ctx, label):
+            ctx.expect(False, 'timeout: ' + words)
+
+        def menu(ctx, layout, glyphs):
             self.assertEqual(drawn(), (desktop.theme == light,) * 3)
-            menus.append(label)
-            return drawn()[1]
-        def miss(ctx, seen, shows, *args):
-            ctx.broken = True
-            self.assertRaisesRegex(RecipeFailed, shows, seen)
-            ctx.broken = False
-        recipe = object()
-        ctx = NS(red=True, broken=False, recipe=recipe, turns_of=recipe, call=snapshot, shell=command,
-                 note=Mock(), clear_screen=Mock(), frame=Mock(), expect=expect, wait=wait, blocked=blocked,
-                 _fixture_manager=NS(scope=Mock()))
-        spec = dict(light=light, dark=dark, prove_light=True, sessionDconf='.config/dconf')
-        with patch.multiple(tray, _published_glyphs=Mock(return_value=[[]]), _on_bar=Mock(return_value=[()]), _look=pixels), \
-                patch.multiple(in_turn, _no=miss, found=Mock()), patch.object(events, '_menu_light', menu):
-            events._panel_theme_event(ctx, spec, ['get'], ['set'], menu=True)
-        self.assertEqual(menus, ['original-menu', 'unchanged-menu', 'changed-menu'])
-        self.assertEqual(desktop.theme, dark)
+            pale = fault in ('baseline', 'baseline tint', 'old icon') or (desktop.gtk == light and fault != 'menu')
+            return dict(image=Image.new('RGB', (20, 20), white if pale else black), box=(2, 2, 18, 18),
+                        rows=[] if fault == 'rows' else [dict(label=row) for row in layout],
+                        read={row: fault != 'unreadable' for row in layout})
+
+        ctx.call, ctx.shell, ctx.wait, ctx.clear_screen = snapshot, command, wait, Mock()
+        with patch.dict(os.environ, XDG_CURRENT_DESKTOP='X-Cinnamon'), \
+                patch.multiple(shell, HOME=home, _private=Mock(return_value=[]), installed=Mock()), \
+                patch.object(shell.Scope, 'initialize'), \
+                patch.multiple(tray, _published_glyphs=lambda ctx: ([], None), _on_bar=lambda *args: [()],
+                               _look=pixels, _tray_shown=lambda *args: nullcontext(), _pixel_menu=menu,
+                               _dismiss_drawn_menu=Mock()):
+            try:
+                if fault:
+                    with self.assertRaisesRegex(RecipeBlocked if red else kind, words) as raised:
+                        recipe.function(ctx)
+                    self.assertFalse(getattr(raised.exception, 'every_break', False))
+                    if fault == 'unreadable':
+                        self.assertEqual(raised.exception.issue, 670)
+                elif red:
+                    with self.assertRaisesRegex(RecipeFailed, '2 broken in turn, each one missed') as raised:
+                        recipe.function(ctx)
+                    self.assertTrue(raised.exception.every_break)
+                    self.assertEqual(ctx.missed, assertions)
+                else:
+                    recipe.function(ctx)
+                self.assertEqual(desktop.gtk, light)
+                if not fault:
+                    self.assertEqual(desktop.theme, dark)
+                    self.assertEqual(selections, [dark, light] * (2 if red else 1))
+                    self.assertEqual(changes, [light] * (2 if red else 1))
+                    records = proof.read(ctx.out)['missed' if red else 'shown']
+                    self.assertEqual([row['shown_by'] for row in records], assertions)
+                elif fault.startswith('baseline') or fault in ('unreadable', 'rows', 'old icon'):
+                    self.assertEqual((selections, changes), ([dark], []))
+                    self.assertFalse(proof.used(ctx.out))
+                elif fault in ('panel', 'new icon'):
+                    self.assertEqual(selections, [dark])
+                if not fault or fault in ('icon after GTK', 'menu'):
+                    labels = [frame.label for frame in ctx.frames if frame.label.endswith('-menu')]
+                    self.assertEqual(labels, ['original-menu'] + (['unchanged-menu'] if red else []) + ['changed-menu'])
+            finally:
+                self.assertEqual(scope.close(), [])
+                self.assertEqual(desktop.theme, dark)
+                self.assertFalse(private.is_symlink())
+                self.assertTrue(os.path.samestat(private.stat(), saved))
 
     def test_wrong_and_stale_local_result(self):
         with tempfile.TemporaryDirectory() as root:

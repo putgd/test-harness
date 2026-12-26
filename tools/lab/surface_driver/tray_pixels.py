@@ -230,16 +230,87 @@ def menu_box(before, after, panel, icon, *, reach=48):
     It must border the panel strip (within REACH pixels) and overlap the icon's column, give or take
     a menu's width: what else changes on screen (a banner, the clock) is ignored.
     """
+    return _near_menu(changed(before, after, panel), panel, icon, reach)
+
+
+def _near_menu(boxes, panel, icon, reach=48):
     x, y, w, h = icon
     centre = x + w / 2
     near = []
-    for x0, y0, x1, y1 in changed(before, after, panel):
+    for x0, y0, x1, y1 in boxes:
         touches = (abs(y1 - panel[1]) <= reach if panel[1] > 0 else abs(y0 - panel[3]) <= reach)
         if touches and x0 - 600 <= centre <= x1 + 600 and x1 - x0 >= 80 and y1 - y0 >= 120:
             near.append((x0, y0, x1, y1))
     if len(near) != 1:
         return None
     return near[0]
+
+
+def mint_panel_menu(before, after, panel, icon, seed):
+    """Refine a unique menu_box for reading Mint-Y's rectangular GTK popup on a cleared desktop.
+
+    Dark wallpaper can hide most of its fill from the normal change threshold. Count even the
+    faint changes here, but insist on the same unique popup and a continuous frame.
+    Never use the faint changes to decide whether to click or where to send input.
+    """
+    if not seed or panel[1] <= 0 or panel[3] != after.height:
+        return None
+    area = _near_menu(changed(before, after, panel, threshold=1), panel, icon)
+    if not area or not (area[0] <= seed[0] and area[1] <= seed[1] and area[2] >= seed[2] and area[3] >= seed[3]):
+        return None
+
+    # Undo changed()'s four-pixel rounding. A gap, a joined neighbour or a banner above the
+    # popup must not bring unrelated text into the read or move the median to the wallpaper.
+    _, ImageChops = _image_modules()
+    x, y, end, bottom = area
+    crop = (x, y, end, min(bottom, panel[1]))
+    old, new = (image.crop(crop).convert('RGB') for image in (before, after))
+    bounds = ImageChops.difference(old, new).getbbox()
+    if not bounds:
+        return None
+    left, top, right, base = bounds
+    if y + base != panel[1] or not x + left <= icon[0] + icon[2] / 2 < x + right:
+        return None
+    popup = new.crop(bounds)
+    w, h = popup.size
+    edge = popup.getpixel((0, 0))
+    if w < 3 or h < 3:
+        return None
+
+    # The fragment's fill must dominate the enclosure. Two touching frames can have a
+    # perfect outer edge too. GTK has single horizontal separators, never a double seam.
+    fill = background(after.crop(seed).convert('RGB'))
+    interior = popup.crop((1, 1, w - 1, h - 1))
+    mask = contrast(interior, fill).point(lambda v: 0 if v else 255)
+    columns, rows = mask.getprojection()
+    if (fill == edge or mask.histogram()[255] <= w * h // 2 or not all(columns)
+            or any(not a and not b for a, b in zip(rows, rows[1:]))):
+        return None
+
+    # In light Mint-Y, dividers replace both side pixels. Accept them only as
+    # intact, isolated lines across the whole popup, including both endpoints.
+    outline = contrast(popup, edge)
+    outline.paste(0, (1, 1, w - 1, h - 1))
+    for row, has_fill in enumerate(rows, 1):
+        if has_fill:
+            # Text rows have clear margins. A gap in a dark divider can
+            # expose fill in the middle while both endpoints match the edge.
+            if any(popup.getpixel((col, row)) != fill for col in (1, w - 2)):
+                return None
+            continue
+        if row == 1 or row == h - 2:
+            return None
+        line = (0, row, w, row + 1)
+        colour = popup.getpixel((0, row))
+        if contrast(popup.crop(line), colour).getbbox():
+            return None
+        behind = old.crop((left, top + row, right, top + row + 1))
+        if contrast(behind, colour).getextrema()[0] == 0:
+            return None
+        outline.paste(0, line)
+    if outline.getbbox():
+        return None
+    return x + left, y + top, x + right, y + base
 
 
 SHORTCUT = re.compile(r'\b(?:ctrl|shift|alt|super|meta)\s*\+\S*', re.I)
