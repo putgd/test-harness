@@ -12,7 +12,7 @@ from unittest.mock import Mock, call, patch
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 from tools.lab.surface_driver import editor_input as held, run
-from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, Stopped
+from tools.lab.surface_driver.api import Context, DriverFailed, RecipeBlocked, RecipeFailed, Stopped
 from tools.lab.surface_driver.context import DriverContext
 from tools.lab.surface_driver.fixtures import checks_keyring
 from tools.lab.surface_driver.recipes import editor
@@ -68,7 +68,8 @@ class Admission(unittest.TestCase):
         target._verify_endpoints.assert_not_called()
 
     def test_denied_before_desktop_start_even_for_an_interaction_alias(self):
-        for request in (held.RECIPE, 'editor.mouse-square', held.RECIPE + ',editor.undo'):
+        for request in (held.RECIPE, held.CURSOR, 'editor.key-ctrl-cursor', held.CURSOR + ',' + held.RECIPE,
+                        'editor.mouse-square', held.RECIPE + ',editor.undo'):
             with self.subTest(request=request), tempfile.TemporaryDirectory() as folder, \
                     patch.object(run, 'Target') as target, patch.object(run, 'guard_target'), \
                     patch.object(held, 'guard', side_effect=RecipeBlocked('denied job')) as guard:
@@ -82,7 +83,7 @@ class Admission(unittest.TestCase):
                         '--recipes', request, '--catalog', folder, '--build', 'abcdef012345',
                         '--out', str(out), '--coverage', str(out / 'coverage.json')]
                 self.assertNotEqual(run.main(args), 0)
-                self.assertEqual(guard.call_count, int(request == held.RECIPE))
+                self.assertEqual(guard.call_count, int(request in held.RECIPES))
                 target.return_value.identity.assert_not_called()
                 target.return_value.start.assert_not_called()
                 target.return_value.capture_image.assert_not_called()
@@ -409,3 +410,99 @@ class Gestures(unittest.TestCase):
         self.assertRaises(RecipeBlocked, held._perform, self.ctx, self.device, 'Ctrl', WHEEL)
         self.assertTrue(self.ctx._input_poisoned)
         self.assertEqual(self.device.send.call_args_list[-2:], [call('Ctrl', False)] * 2)
+
+    def cursor_setup(self):
+        state = self.ctx.call.return_value
+        state['view']['tool'] = 'blur'
+        state['shapes'] = [dict(kind='blur')]
+        return (1, 1, 0, 0, (0xff000000,)), (1, 1, 0, 0, (0xffffffff,))
+
+    def test_cursor_omission_and_real_key_use_one_stationary_connection(self):
+        move, draw = self.cursor_setup()
+        self.assertRaises(RecipeBlocked, held.observe_cursor, self.ctx, 'op', DRAG[0], 'mark', modified=False)
+        self.display.assert_not_called()
+        self.ctx.red = True
+        for modified, during in ((False, move), (True, draw)):
+            self.device.reset_mock()
+            self.device.cursor.side_effect = [move, move, during, during, move, move]
+            result = held.observe_cursor(self.ctx, 'op', DRAG[0], 'mark', modified=modified)
+            self.assertEqual(result, (move, during, move))
+            self.device.watch_focus.assert_called_once()
+            self.device.move.assert_not_called()
+            self.assertEqual(self.device.send.call_args_list,
+                             [call('Ctrl', True), call('Ctrl', False)] if modified else [])
+            self.device.check.assert_any_call(require_focus=False)
+            self.device.stationary.assert_called_with(DRAG[0], None)
+            self.assertFalse(self.ctx._input_poisoned)
+
+    def test_cursor_refuses_unfocused_canvas_and_wrong_mark(self):
+        self.cursor_setup()
+        with patch.dict(self.canvas['states'], focused=False):
+            self.assertRaises(RecipeBlocked, held.observe_cursor, self.ctx, 'op', DRAG[0], 'mark', modified=True)
+        self.ctx.call.return_value['shapes'] = []
+        self.assertRaises(RecipeBlocked, held.observe_cursor, self.ctx, 'op', DRAG[0], 'mark', modified=True)
+        self.display.assert_not_called()
+
+    def test_cursor_lost_sample_and_uncertain_release_are_terminal(self):
+        move, draw = self.cursor_setup()
+        transparent = (1, 1, 0, 0, (0,))
+        for samples in ([move, draw], [transparent, transparent], [Stopped('interrupted')], [draw, draw]):
+            with self.subTest(samples=samples):
+                self.ctx._input_poisoned = False
+                self.device.reset_mock()
+                self.device.cursor.side_effect = [move, move, *samples]
+                if samples == [draw, draw]:
+                    self.device.check.side_effect = [None, RecipeBlocked('Ctrl still down')]
+                with self.assertRaises((RecipeBlocked, Stopped)):
+                    held.observe_cursor(self.ctx, 'op', DRAG[0], 'mark', modified=True)
+                self.assertEqual(self.device.send.call_args_list, [call('Ctrl', True), call('Ctrl', False)])
+                self.device.flush.assert_called_once()
+                self.assertTrue(self.ctx._input_poisoned)
+
+
+class CursorProof(unittest.TestCase):
+    def test_round_trip_focus_change_blocks_even_with_the_original_window_in_front(self):
+        device = object.__new__(held._Display)
+        device.display, device.focus, device.x11, device.check = None, 22, Mock(), Mock()
+        device.watch_focus()
+        device.x11.XCheckWindowEvent.return_value = 1
+        self.assertRaises(RecipeBlocked, device.stationary, DRAG[0], 'Ctrl')
+        device.check.assert_called_once_with(DRAG[0], 'Ctrl')
+
+    def exercise(self, *, red=False, wrong=False, stuck=False, false_control=False):
+        from tools.lab.map_suite import proof
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        recipe, = run.discover(held.CURSOR)
+        ctx = NS(out=Path(folder) / 'trial', red=red, broken=red, recipe=recipe, note=Mock(), frame=Mock(),
+                 drag=Mock(), wait=Mock(), break_here=Mock())
+        ctx.blocked = lambda reason: Context.blocked(ctx, reason)
+        ctx.expect = lambda result, what: Context.expect(ctx, result, what)
+        if red:
+            recipe.red(ctx)
+        select, draw, move = [(1, 1, 0, 0, (pixel,)) for pixel in (0xffffffff, 0xff444444, 0xff333333)]
+        samples = [select, draw, move]
+        if red:
+            samples.append((move, draw if false_control else move, move))
+        samples.append((move, move if wrong else draw, draw if stuck else move))
+        state = dict(shapes=[dict(kind='blur', rect=[340, 20, 260, 120])])
+
+        def save(ctx, name, size, pixels):
+            path = ctx.out / 'compared' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture')
+
+        with patch.object(held, 'observe_cursor', side_effect=samples), \
+                patch.multiple(editor, _tool=Mock(), _point=Mock(return_value=DRAG[0]), _frame=Mock(),
+                               _inspect=Mock(return_value=state), _pointer_picture=save):
+            editor._checks_cursor(ctx, 'op')
+        return proof.read(ctx.out)
+
+    def test_cursor_proof_requires_drawing_then_restoration_and_keeps_the_miss(self):
+        self.assertEqual(self.exercise()['shown'][0]['name'], 'editor.key-ctrl-cursor')
+        result = self.exercise(red=True)
+        self.assertEqual(result['missed'][0]['file'], 'compared/pointer-without-ctrl.png')
+        self.assertEqual(result['shown'][0]['file'], 'compared/pointer-with-ctrl.png')
+        self.assertEqual(result['missed'][0]['shown_by'], result['shown'][0]['shown_by'])
+        self.assertRaises(RecipeFailed, self.exercise, wrong=True)
+        self.assertRaises(RecipeFailed, self.exercise, stuck=True)
+        self.assertRaises(RecipeBlocked, self.exercise, red=True, false_control=True)

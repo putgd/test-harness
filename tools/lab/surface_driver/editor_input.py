@@ -15,18 +15,20 @@ from .critical import armed, critical, entry
 from .fixtures.checks_keyring import check_profile, guard_job, require
 
 RECIPE = 'editor.held_modifiers'
+CURSOR = 'editor.ctrl_cursor'
+RECIPES = (RECIPE, CURSOR)
 DESKTOP = 'mint-cinnamon-x11'
 _KEYS = {'Ctrl': (b'Control_L', 4), 'Shift': (b'Shift_L', 1), 'Space': (b'space', 0)}
 _WHEEL, _LEFT = 4, 1
 
 
-def guard(run, target):
+def guard(run, target, recipe=RECIPE):
     """Check the read-only, single-recipe pod settings before startup and before input."""
-    require(run.desktop == DESKTOP and not getattr(run, 'guest', None) and not getattr(run, 'boat_id', None)
+    require(recipe in RECIPES and run.desktop == DESKTOP and not getattr(run, 'guest', None) and not getattr(run, 'boat_id', None)
             and not getattr(run, 'profiles', None) and not getattr(run, '_live_admitted', False)
             and callable(getattr(target, '_verify_endpoints', None)),
             'held editor input requires the stock Mint checks job')
-    guard_job(run, target, RECIPE)
+    guard_job(run, target, recipe)
     require(os.environ.get('XDG_SESSION_TYPE') == 'x11' and not os.environ.get('WAYLAND_DISPLAY')
             and os.environ.get('XDG_CURRENT_DESKTOP') in ('X-Cinnamon', 'Cinnamon')
             and os.environ.get('DISPLAY') in (':0', ':0.0')
@@ -35,11 +37,11 @@ def guard(run, target):
     target._verify_endpoints()
 
 
-def _session(ctx):
-    guard(ctx, ctx.target)
+def _session(ctx, recipe=RECIPE):
+    guard(ctx, ctx.target, recipe)
     identity = ctx.environment.get('target', {})
     release = identity.get('os', {})
-    require(ctx.recipe.name == RECIPE and ctx.recipe.needs == ('image',)
+    require(ctx.recipe.name == recipe and ctx.recipe.needs == ('image',)
             and ctx.recipe.destinations == ('local',) and ctx.target._created_root
             and ctx.profile.get('desktop') == DESKTOP and not ctx.profile.get('guest')
             and ctx.profile.get('session') == identity.get('session_type') == 'x11'
@@ -57,14 +59,14 @@ def _session(ctx):
             'expected the isolated editor and its synthetic image')
 
 
-def prepare(ctx):
-    _session(ctx)
+def prepare(ctx, recipe=RECIPE):
+    _session(ctx, recipe)
     with _display() as device:
         device.check()
     ctx.environment['placement_details']['editor_gesture_backend'] = 'XTEST'
 
 
-def _canvas(ctx, path, space):
+def _canvas(ctx, path, keyboard):
     require(ctx._current_window == 'editor' and ctx._input_head == 0, 'expected the editor on the only display')
     window = ctx.geometry('editor')
     require(window.get('states', {}).get('active') is True and not window.get('override_redirect')
@@ -75,8 +77,8 @@ def _canvas(ctx, path, space):
     require(canvas.get('owned') is True and canvas.get('pid') == window['pid']
             and canvas.get('window') == window['name'] and not canvas.get('popup')
             and canvas.get('coordinate_space') == 'desktop'
-            and (not space or canvas.get('states', {}).get('focused') is True),
-            'expected the owned canvas and, for Space, its keyboard focus')
+            and (not keyboard or canvas.get('states', {}).get('focused') is True),
+            'expected the owned canvas and, for a keyboard gesture, its focus')
     x, y, width, height = canvas['rect']
     w, h = ctx._dimensions(0)
     for a, b in path:
@@ -171,6 +173,17 @@ class _Display(desktop_input.X11):
             require(self.focus is None or focus.value == self.focus, 'the editor lost X keyboard focus')
         require(point is None or ((px.value, py.value) == point and child.value == self.frame),
                 'the pointer did not reach the editor frame')
+
+    def watch_focus(self):
+        require(self.focus and self.x11.XSelectInput(self.display, c.c_ulong(self.focus), 1 << 21),
+                'could not observe editor focus changes')
+
+    def stationary(self, point, key):
+        self.check(point, key)
+        # Also reject a focus loss and return between two state queries.
+        event = (c.c_long * 24)()
+        require(not self.x11.XCheckWindowEvent(self.display, c.c_ulong(self.focus), 1 << 21, event),
+                'editor focus changed during cursor observation')
 
     def cursor(self):
         """Compare shapes on this connection, independent of theme names and cursor IDs."""
@@ -287,12 +300,36 @@ def _release(ctx, device, pending):
     ctx.note('XTEST editor buttons, keys and modifiers released')
 
 
-def _perform(ctx, device, key, path, modified=True):
+def _stable_cursor(device, point, key=None):
+    # Sample twice with the same delay for the real key and its omission.
+    # No motion, callback or second input transport while Ctrl is held.
+    samples = []
+    for delay in (.5, 1):
+        time.sleep(delay)
+        device.stationary(point, key)
+        shape = device.cursor()
+        device.stationary(point, key)
+        width, height, xhot, yhot, pixels = shape
+        require(xhot < width and yhot < height and any(pixel >> 24 for pixel in pixels),
+                'the editor cursor is invisible or has an invalid hotspot')
+        samples.append(shape)
+    require(samples[0] == samples[1], 'the editor cursor did not settle')
+    return samples[0]
+
+
+def _perform(ctx, device, key, path, modified=True, *, cursor=False):
     pending = []
     with armed(ctx.review):
         ctx._input_poisoned = True
         try:
-            observation = _stroke(device, pending, key, path, modified)
+            if cursor:
+                device.stationary(path[0], None)
+                if modified:
+                    _press(device, pending, 'Ctrl')
+                    device.stationary(path[0], 'Ctrl')
+                observed = _stable_cursor(device, path[0], 'Ctrl' if modified else None)
+            else:
+                observation = _stroke(device, pending, key, path, modified)
         except BaseException as primary:
             try:
                 _release(ctx, device, pending)
@@ -307,6 +344,10 @@ def _perform(ctx, device, key, path, modified=True):
         else:
             _release(ctx, device, pending)
         device.check(path[-1])
+        if cursor:
+            device.stationary(path[0], None)
+            ctx._input_poisoned = False
+            return observed
         if observation:
             ctx.note(observation)
         ctx._input_poisoned = False
@@ -346,3 +387,43 @@ def deliver(ctx, op, key, path, modified):
         raise
     action = 'two button 4 notches' if len(path) == 1 else 'left button and 12 motions'
     ctx.note(f'XTEST {label} verified focus, key state, {action} and final position')
+
+
+def observe_cursor(ctx, op, point, tool, *, modified=None):
+    """Move to the reference point or observe Ctrl there without moving again."""
+    _session(ctx, CURSOR)
+    on_mark = tool == 'mark'
+    require(op and op == ctx._editor == ctx._ids.get('editor')
+            and ((modified is None and tool in ('select', 'blur', 'mark'))
+                 or (on_mark and (modified is True or (modified is False and ctx.red is True)))),
+            'unexpected cursor observation')
+    path = (point,)
+    owner = _canvas(ctx, path, on_mark)
+    _, wid, rect = owner
+    state = ctx.call('editor.inspect', {'id': op})
+    require(state['phase'] == 'editing' and state['view']['canvasSize'] == rect[2:]
+            and state['view']['tool'] == ('blur' if on_mark else tool)
+            and [shape['kind'] for shape in state['shapes']] == (['blur'] if on_mark else []),
+            'unexpected editor tool or marks for the cursor')
+    try:
+        with _display() as device:
+            device.editor(wid)
+            device.watch_focus()
+            device.check()
+            if modified is None:
+                device.move(point)
+            device.stationary(point, None)
+            require(_canvas(ctx, path, on_mark) == owner, 'the canvas changed before reading the cursor')
+            if modified is None:
+                result = _stable_cursor(device, point)
+            else:
+                before = _stable_cursor(device, point)
+                during = _perform(ctx, device, 'Ctrl', path, modified, cursor=True)
+                result = before, during, _stable_cursor(device, point)
+            require(_canvas(ctx, path, on_mark) == owner, 'the canvas changed while reading the cursor')
+            device.stationary(point, None)
+        ctx.note(f'XTEST verified editor focus and neutral input at {point}, cursor={tool}, Ctrl={modified}')
+        return result
+    except BaseException:
+        ctx._input_poisoned = True
+        raise
