@@ -137,6 +137,41 @@ class Secrets(unittest.TestCase):
         opaque.remember(forged, opaque=True)
         self.assertNotIn(SESSION, opaque.text('failure: '+forged))
 
+    def test_tray_update_feed_preserves_the_appimage_package_in_audited_receipts(self):
+        from tools.lab.surface_driver.recipes import tray_rows
+        from tools.lab.surface_driver.run import finish_evidence
+
+        env = dict(self.env, desktop='aurora-kde-wayland', package='appimage',
+                   host='container', placement='native', guest=None)
+        ctx = DriverContext(MemoryTarget(), env, self.ctx.profile, self.catalog, self.out)
+        feed = {}
+
+        def cli(method, params, **kwargs):
+            self.assertIn(method, ('update.status', 'update.check'))
+            status = {'channel': 'stable'}
+            if feed:
+                release = feed['release']
+                asset = release['assets'].get('appimage', {})
+                download = asset.get('url', 'https://app.put.gd/dl/stable/appimage')
+                status['result'] = {'latest': release['version'], 'downloadUrl': download}
+            return dict(returncode=0, stdout=json.dumps(dict(ok=True, result=status)), stderr='')
+
+        ctx.target.cli = cli
+        with patch.object(ctx, 'fixture') as fixture, patch.object(tray_rows.tray, '_patch'), \
+                patch.object(tray_rows.tray, '_opens_updates') as opened:
+            fixture.return_value.publish.side_effect = feed.update
+            tray_rows.update_row(ctx)
+        self.assertEqual(feed['channel'], 'stable')
+        opened.assert_called_once_with(ctx, feed['release']['version'])
+        self.assertIn(feed['release']['assets']['appimage']['url'], ctx.evidence.redactor.audit_literals)
+        row = ReceiptRow('tray.menu-update-available', ctx.desktop, ctx.package, 'passed', recipe='tray_rows.update_row')
+        coverage = self.out/'coverage.json'
+        self.assertTrue(finish_evidence(ctx.evidence, self.out, env, [row], 'safe', coverage)['passed'])
+        receipt = json.loads((self.out/'receipt.json').read_text())
+        self.assertEqual(receipt['environment']['package'], 'appimage')
+        self.assertEqual(receipt['interactions'][0]['package'], 'appimage')
+        self.assertEqual(json.loads(coverage.read_text())['entries'], receipt['interactions'])
+
     def test_escaped_errors_and_symlink_directories_fail_closed(self):
         redactor = Redactor()
         value = SESSION+'\nsecond line'

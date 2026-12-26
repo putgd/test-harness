@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from map_export import export
 from tools.lab.map_suite.api import recipe_version, utc
-from tools.lab.surface_driver import collect
+from tools.lab.surface_driver import collect, redact
 from tools.lab.surface_map import automated, evidence_results, proven
 
 
@@ -105,6 +105,22 @@ class MapExportTests(unittest.TestCase):
         other_index.write_text(json.dumps(dict(frames={'frames/after.png': marker})))
         with self.assertRaises(automated.ResultError):
             export([other], self.output)
+
+    def test_a_redacted_package_refuses_the_batch_even_with_matching_coverage(self):
+        run = self.run_folder()
+        out = run / 'recipes/review.trim'
+        redactor = redact.Redactor()
+        redactor.remember({'downloadUrl': 'https://fixture.invalid/download/appimage'})
+        for name in ('receipt.json', 'coverage.json'):
+            path = out / name
+            path.write_text(json.dumps(redactor.safe(json.loads(path.read_bytes()))))
+        receipt = json.loads((out / 'receipt.json').read_bytes())
+        for entry in [receipt['environment'], *receipt['interactions']]:
+            self.assertEqual(entry['package'], '[redacted]')
+        collect.mark_terminal(out, 0)
+        with self.assertRaisesRegex(automated.ResultError, 'driver receipt disagrees with the run'):
+            export([run, self.run_folder('other')], self.output)
+        self.assertFalse(self.output.exists())
 
     def test_terminal_proof_and_verdict_are_required_even_with_a_clean_summary(self):
         for name in ('missing', 'changed', 'frame', 'swapped', 'live', 'exit', 'dirty', 'wrong-build', 'wrong-place', 'failed'):
