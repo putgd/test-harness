@@ -1,5 +1,6 @@
 """Input and observation regressions; fake desktops are never live evidence."""
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -566,6 +567,13 @@ class ShellNotificationCover(unittest.TestCase):
             with self.assertRaisesRegex(RecipeFailed,"Upload failed"):
                 ctx.click_at(1580,70)
         ctx.target.pointer.assert_not_called()
+
+
+class GnomeWitness(unittest.TestCase):
+    def test_signal_lifecycle_and_selector_and_tray_ownership(self):
+        script = Path(__file__).with_name('surface_gnome_witness.mjs')
+        output = subprocess.check_output(['node', str(script)], text=True, timeout=10)
+        self.assertIn('GNOME tray ownership and occlusion refusals passed', output.splitlines())
 
 
 class StageOverlay(unittest.TestCase):
