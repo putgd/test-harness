@@ -1,4 +1,4 @@
-"""Links lane. Synthetic uploads in disposable guests only.
+"""Links lane. Synthetic uploads in disposable guests or individually verified local checks jobs.
 
 The upload fixture supplies history_id, name, link (memory only) and optionally
 expect={kind,name,preview,url_host,text}. ``notification_upload`` must be a fresh
@@ -8,10 +8,13 @@ All desktop-specific selectors belong in profile fragments.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
+import re
 import time
 
 from ..api import recipe
 from ..browser import default_browser, open_and_verify, private_window
+from ..fixtures import checks_links
 from ..probe import hyprland_pick
 from ..target import input_release, qcodes
 from . import history, in_turn
@@ -74,7 +77,7 @@ def _firefox_forward(ctx):
         time.sleep(1.5)
         return
     # NixOS's Hyprland has no key for the next window, so the paste went to put.gd's window and Firefox stayed blank (2026-12-23).
-    # open_and_verify has just asked Firefox to fill the screen again, but the keyboard is still put.gd's: a person clicks into Firefox.
+    # The keyboard is still put.gd's. A person clicks into Firefox.
     from .outcomes import _head_scale
     shown = lambda: ctx._probe('compositor_windows', {'compositor': ctx.profile['compositor']})['windows']
     windows = lambda rows: [w for w in rows if private_window(ctx, w) and not w.get('minimized')]
@@ -110,22 +113,91 @@ def _paste(ctx, behind=False):
         time.sleep(.3)
 
 
-@recipe('notification.open-in-browser', needs=('notification_upload',), timeout=480,
+@contextmanager
+def _browser_turns(ctx, browser):
+    """Keep the guest session. In containers enter a fresh transaction for each attempt.
+
+    Omitting a click can leave History in front or the kiosk minimized. Each
+    repair must start from its own focused blank, without helping the dispatch.
+    """
+    if getattr(ctx, 'host', None) == 'container':
+        yield browser
+    else:
+        with browser:
+            yield nullcontext()
+
+
+def _uploaded_page(ctx, trigger, expected, what=PAGE):
+    """For local jobs check the screen as well as Firefox's document and exact URL."""
+    if getattr(ctx, 'host', None) != 'container':
+        return open_and_verify(ctx, trigger, expected)
+
+    def publish():
+        trigger()  # The notification only knows its object after the upload.
+        ctx.expect(expected.get('synthetic_image') is True and expected.get('url_digest'),
+                   'the upload requires both Firefox image proof and the exact receipt address')
+
+    return open_and_verify(ctx, publish, expected, what)
+
+
+def _container_notification(ctx, names):
+    """Publish once after making room for the banner. Match the click to that operation's own object."""
+    from . import outcomes, tray, update_browser
+    from ..fixtures.uploads import track
+    checks_links.prepare(ctx, 'links.notification_open')
+    server = checks_links.publication(ctx)
+    source = ctx.fixture('image')
+    scope = ctx._fixture_manager.scope
+    outcomes._show_banners(ctx, scope)
+    clicking = [True]
+
+    def opens():
+        tray._earlier_banners_away(ctx)
+        with default_browser(ctx, 'firefox', comes_forward=True, restrict_to=server.endpoint):
+            expected = dict(kind='s3', name='pending.png', preview=True)
+
+            def trigger():
+                update_browser._uncovered(ctx)
+                known = {n['id'] for n in ctx.notifications()}
+                sent = ctx.call('upload.files', {'paths': [source.path], 'profileId': server.profile_id})
+                identity = sent.get('operationId') or sent['id']
+                track(scope, 'operation.cancel', identity)
+                notice = tray._notice(ctx, 'Upload complete', exclude=known, timeout=30)
+                rows = [r for r in ctx.call('history.list', {'limit': 100})['records'] if r.get('operationId') == identity]
+                ctx.expect(len(rows) == 1, 'this notification has exactly one new upload')
+                row = rows[0]
+                receipt = row.get('receipt')
+                link = receipt.get('directUrl') if isinstance(receipt, dict) else None
+                expected.update(checks_links.image(server, link, row.get('name')))
+                if clicking:
+                    tray._action(ctx, notice, 'default')
+
+            _uploaded_page(ctx, trigger, expected)
+
+    in_turn.look(ctx, clicking.clear, opens, lambda: clicking.append(True), shows=PAGE,
+                 names=names, kept='browser-content')
+    in_turn.end(ctx)
+
+
+@recipe('notification.open-in-browser', timeout=480,
         destinations=_DESTINATIONS, desktop_drawn=True, checks=('notification.open-browser',), red=in_turn.red)
 @in_turn.check
 def notification_open(ctx):
     """A click on the banner of an upload shows the uploaded picture in the desktop's own browser."""
     from . import outcomes, tray
     from ..fixtures.uploads import submit
-    scope = ctx._fixture_manager.scope
     names = ['notification.open-in-browser', 'notification.open-browser']
+    if getattr(ctx, 'host', None) == 'container':
+        return _container_notification(ctx, names)
+    _guest(ctx)
+    ctx.fixture('notification_upload')  # lazy descriptor, previously resolved by needs
+    scope = ctx._fixture_manager.scope
     outcomes._show_banners(ctx, scope)
     if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl':
         _upload_fixture(ctx, 'notification_upload')
         tray.banner_opens_browser(ctx, names)
         in_turn.end(ctx)
         return
-    _guest(ctx)
     with default_browser(ctx, 'firefox', comes_forward=True):
         clicking, known = [True], set()
 
@@ -170,14 +242,29 @@ def notification_copy_result(ctx):
         open_and_verify(ctx, lambda: _paste(ctx), _expect(ctx, upload))
 
 
-@recipe('history.link-field', needs=('upload',), destinations=_DESTINATIONS, desktop_drawn=True, timeout=480, red=in_turn.red)
+def _history_browser(ctx, recipe_name):
+    if getattr(ctx, 'host', None) == 'container':
+        checks_links.prepare(ctx, recipe_name)
+        server = checks_links.publication(ctx)
+        upload = _upload_fixture(ctx, 'upload')
+        expected = checks_links.image(server, upload.link, upload.name)
+        return upload, expected, default_browser(ctx, 'firefox', restrict_to=server.endpoint, comes_forward=True)
+    _guest(ctx)
+    upload = _upload_fixture(ctx, 'upload')
+    return upload, _expect(ctx, upload), default_browser(ctx, 'firefox')
+
+
+@recipe('history.link-field', destinations=_DESTINATIONS, desktop_drawn=True, timeout=480, red=in_turn.red)
 @in_turn.check
 def history_link_field(ctx):
     """The link in an upload's details can be selected and copied by hand, and it opens the uploaded file."""
-    _guest(ctx)
-    upload, copying = _upload_fixture(ctx, 'upload'), [True]
+    upload, expected, browser = _history_browser(ctx, 'links.history_link_field')
+    container = getattr(ctx, 'host', None) == 'container'
+    if container:
+        ctx.note('The selectable link and its content are checked. This public loopback link has no expiry.')
+    copying = [True]
     link = _value(upload, 'link')
-    with default_browser(ctx, 'firefox'):
+    with _browser_turns(ctx, browser) as turn:
         def copy():
             write_clipboard(ctx, 'about:blank')
             _history(ctx, upload)
@@ -192,11 +279,22 @@ def history_link_field(ctx):
             finally:
                 in_turn.found(ctx, the_clipboard_has='the link' if ctx.clipboard_text() == link else 'the text from before')
 
-        def opens():
+        def select_link():
             copy()
             if copying:
                 same()
-            open_and_verify(ctx, lambda: _paste(ctx, behind=True), _expect(ctx, upload))
+
+        def opens():
+            def paste():
+                # The restricted blank must have real focus before we raise History.
+                if container:
+                    select_link()
+                _paste(ctx, behind=True)
+
+            with turn:
+                if not container:
+                    select_link()
+                _uploaded_page(ctx, paste, expected)
         # Red, both times: the field is clicked, but nobody copies what is in it.
         again = lambda: copying.append(True)
         in_turn.look(ctx, copying.clear, lambda: (copy(), same()), again, shows='the clipboard has exactly the link of this upload')
@@ -215,14 +313,15 @@ def history_copy_link(ctx):
         open_and_verify(ctx, lambda: _paste(ctx, behind=True), _expect(ctx, upload))
 
 
-@recipe('history.open-link', needs=('upload',), destinations=_DESTINATIONS,
+@recipe('history.open-link', destinations=_DESTINATIONS,
         desktop_drawn=True, timeout=600, red=in_turn.red)
 @in_turn.check
 def history_open_link(ctx):
     """Open in the details of an upload, Open in browser in its row's menu, and an agent's request each show the uploaded file."""
-    _guest(ctx)
-    upload, opening = _upload_fixture(ctx, 'upload'), [True]
-    with default_browser(ctx, 'firefox'):
+    upload, expected, browser = _history_browser(ctx, 'links.history_open_link')
+    container = getattr(ctx, 'host', None) == 'container'
+    opening = [True]
+    with _browser_turns(ctx, browser) as turn:
         def details():
             _history(ctx, upload)
             if opening:
@@ -241,22 +340,64 @@ def history_open_link(ctx):
 
         def agent():
             if opening:
-                ctx.mcp('open_history_link', {'id': _value(upload, 'history_id')})
+                reply = ctx.mcp('open_history_link', {'id': _value(upload, 'history_id')})
+                if container:
+                    from .agents import _answer
+                    ctx.expect(_answer(ctx, reply).get('opened') is True, 'MCP reports opening the link')
         # Red, each time: everything but the last step, the one that opens the link.
         for way, opens in (('Open in the details', details), ('Open in browser in the menu of the row', row_menu), ('open_history_link', agent)):
-            in_turn.look(ctx, opening.clear, lambda: open_and_verify(ctx, opens, _expect(ctx, upload)), lambda: opening.append(True),
-                         shows=PAGE, kept='browser-content')
+            shows = way + ' shows this upload in private Firefox' if container else PAGE
+
+            def see():
+                with turn:
+                    _uploaded_page(ctx, opens, expected, shows)
+
+            # On a miss in_turn saves its own missed-N frame. Never cite the
+            # previous repair's browser-content as proof of the next omission.
+            kept = None if container and ctx.red else 'browser-content'
+            in_turn.look(ctx, opening.clear, see, lambda: opening.append(True), shows=shows, kept=kept)
             ctx.note(way + ' shows the page of this upload')
     in_turn.end(ctx)
 
 
-@recipe('shell.version-link', needs=('release',), destinations=('local',), desktop_drawn=True, timeout=300, red=in_turn.red)
+def _release_browser(ctx):
+    if getattr(ctx, 'host', None) != 'container':
+        _guest(ctx)
+        return _value(ctx.fixture('release'), 'expect'), default_browser(ctx, 'firefox')
+    from . import update_browser
+    checks_links.prepare(ctx, 'links.shell_version_link')
+    feed = ctx.fixture('settings-update-feed')
+    origin = checks_links.origin(feed)
+    if feed.url != origin + '/' or feed.root != ctx.target.root + '/state/feed-' + ctx._fixture_manager.scope.token[:8]:
+        ctx.blocked('expected this job’s private release server')
+    build = ctx.call('update.status')['build']
+    snapshot = ctx.call('ui.snapshot')
+    version = build.get('version')
+    if (build.get('supported') is not True or not isinstance(version, str)
+            or not re.fullmatch(r'[2-9][0-9]\.[1-9][0-9]{2,3}\.[1-9][0-9]{0,8}(-nightly)?', version)
+            or snapshot['build'].get('dirty') is not False or snapshot['build'].get('version') != version):
+        ctx.blocked('the menu needs an identified, clean, tagged package')
+    address = update_browser.notes(version)
+    source = update_browser.GITHUB + address
+    for descriptor in (build.get('releaseLink'), snapshot.get('diagnostics', {}).get('release')):
+        if descriptor is not None and (not isinstance(descriptor, dict) or descriptor.get('url') != source
+                                       or descriptor.get('version', version) != version):
+            ctx.blocked('the release address disagrees with the running version')
+    expected = update_browser.page(version, address)
+    destination = origin + expected['url_path']
+    expected.update(text='The release notes of put.gd ' + version, url_digest=checks_links.digest(destination))
+    update_browser._write_page(ctx, feed, version, address, 'The release notes of put.gd ')
+    ctx.note('Version link dispatch to a synthetic release page only. Browser failure and Copy release link were not exercised.')
+    return expected, default_browser(ctx, 'firefox', comes_forward=True, restrict_to=origin, stand_in={source: destination})
+
+
+@recipe('shell.version-link', destinations=('local',), desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def shell_version_link(ctx):
     """The version in put.gd's menu opens the page of that release."""
-    _guest(ctx)
-    release, opening = ctx.fixture('release'), [True]
-    with default_browser(ctx, 'firefox'):
+    expected, browser = _release_browser(ctx)
+    opening = [True]
+    with _browser_turns(ctx, browser) as turn:
         def trigger():
             ctx.view('ui.show', {'view': 'history'})
             ctx.click('applicationMenu', window='history')
@@ -267,6 +408,11 @@ def shell_version_link(ctx):
             else:
                 ctx.keys('Escape')
         # Red: the menu is opened, and closed again without a click on the version.
-        in_turn.look(ctx, opening.clear, lambda: open_and_verify(ctx, trigger, _value(release, 'expect')), lambda: opening.append(True),
-                     shows=PAGE, kept='browser-content')
+        shows = 'the version opens its exact release address through loopback' if getattr(ctx, 'host', None) == 'container' else PAGE
+
+        def see():
+            with turn:
+                open_and_verify(ctx, trigger, expected, shows)
+
+        in_turn.look(ctx, opening.clear, see, lambda: opening.append(True), shows=shows, kept='browser-content')
     in_turn.end(ctx)

@@ -4,8 +4,9 @@ from __future__ import annotations
 import shlex
 import time
 
-from ..api import recipe
+from ..api import Recipe, recipe
 from ..browser import default_browser, open_and_verify
+from ..fixtures import checks_links
 from . import in_turn, settings
 from .breaks import write_clipboard
 from .settings_effects import _script
@@ -58,25 +59,50 @@ def _nothing_opens_links(ctx):
     return again
 
 
-@recipe('about.website', needs=('app-profile',), timeout=420, red=in_turn.red)
+def _click_website(ctx):
+    if ctx.environment['desktop'].startswith(('ubuntu-gnome', 'fedora-gnome', 'debian-kde', 'fedora-budgie', 'nixos-hyprland')):
+        ctx.focus('settings', raise_window=True)
+    settings.about_open(ctx)
+    ctx.click('putgdWebsite', window='about')
+
+
+def _omit_click(ctx):
+    ctx._omit_website_click = True
+
+
+def website_page(ctx):
+    """Exact private trial. No reachability probe, portal changes, failure or clipboard claim."""
+    checks_links.prepare(ctx, checks_links.ABOUT)
+    ctx.note('About page load only. Browser failure feedback and Copy link were not exercised.')
+    settings.about_open(ctx)
+    with default_browser(ctx, 'firefox', comes_forward=True, restrict_to=ADDRESS):
+        ctx._omit_website_click = False
+        ctx.break_here()
+        open_and_verify(ctx, lambda: None if ctx._omit_website_click else _click_website(ctx),
+                        dict(kind='local', name='put.gd', preview=False, url_host='put.gd', url_path='/',
+                             url_digest=checks_links.digest(ADDRESS + '/')),
+                        'the About button loads the public put.gd homepage')
+
+
+# Private like scroll_pane.TRIALS. The full about.website action also promises failure feedback.
+PAGE_TRIAL = Recipe((), website_page, desktop_drawn=True, timeout=300, red=_omit_click)
+
+
+@recipe('about.website', timeout=420, red=in_turn.red)
 @in_turn.check
 def website(ctx):
     """The button opens put.gd's website in the person's browser. Where nothing can open it, About says so and offers the link to copy."""
-    if ctx.placement != 'guest':
+    if ctx.placement != 'guest' or getattr(ctx, 'host', None) == 'container':
         ctx.blocked('this stops the desktop\'s own portal for a moment, so it needs a virtual machine')
+    ctx.fixture('app-profile')
     if ctx.shell('python3 -c ' + shlex.quote(ONLINE), timeout=30)['stdout'].strip() != '200':
         ctx.blocked('put.gd\'s website can\'t be reached from this machine')
     settings.about_open(ctx)
     clicking = [True]
 
-    def click():
-        if ctx.environment['desktop'].startswith(('ubuntu-gnome', 'fedora-gnome', 'debian-kde', 'fedora-budgie', 'nixos-hyprland')):
-            ctx.focus('settings', raise_window=True)    # Ubuntu, Budgie, NixOS and Debian's Plasma leave it behind the check's Firefox, so a person goes back to it first
-        settings.about_open(ctx)
-        ctx.click('putgdWebsite', window='about')
     with default_browser(ctx, 'firefox'):
         # Red: nobody presses the button.
-        in_turn.look(ctx, clicking.clear, lambda: open_and_verify(ctx, lambda: clicking and click(), {
+        in_turn.look(ctx, clicking.clear, lambda: open_and_verify(ctx, lambda: clicking and _click_website(ctx), {
             'kind': 'local', 'name': 'put.gd', 'preview': False, 'url_host': 'put.gd'}), lambda: clicking.append(True),
             shows='default Firefox loaded the expected page content', kept='browser-content')
 

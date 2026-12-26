@@ -73,8 +73,17 @@ def check_seed(folder):
 
 def guard(run, target, *, history=False):
     """Before driver startup and again before the fixture, independent of a caller's host label."""
+    guard_job(run, target, RECIPE, history=history)
+    try:
+        check_seed(HOME / '.local/share/keyrings')
+    except (OSError, ValueError, IndexError):
+        raise RecipeBlocked('cannot verify the unused GNOME login keyring') from None
+
+
+def guard_job(run, target, recipe, *, history=False):
+    """Require the read-only job settings to identify the requested check."""
     reason = ('expected a tokenless local History checks job' if history else
-              'expected a tokenless lab checks job for the locked keyring alone')
+              'expected a tokenless lab checks job for ' + recipe + ' alone')
     require(getattr(run, 'host', None) == 'container' and run.placement == target.placement == 'native'
             and run.destination == 'local' and target.physical and getattr(target, '_verify_endpoints', None)
             and desktop_lock.in_container() and not os.path.lexists(target.run / 'qmp.sock'), reason)
@@ -105,8 +114,12 @@ def guard(run, target, *, history=False):
                             and ('live' not in re.split('[._]', name) or name == 'selectors.region_mode_live')
                             for name in names), reason)
         else:
-            require(settings.keys() <= allowed and settings['recipes'] == RECIPE, reason)
-        check_seed(HOME / '.local/share/keyrings')
+            # Published checks include the controller's bounded transfer deadline.
+            if recipe != RECIPE and 'collectionSeconds' in settings:
+                seconds = settings['collectionSeconds']
+                require(type(seconds) is int and 0 < seconds <= 1320 and 'privateSource' not in settings, reason)
+                allowed.add('collectionSeconds')
+            require(settings.keys() <= allowed and settings['recipes'] == recipe, reason)
     except (OSError, ValueError, IndexError):
         raise RecipeBlocked(reason) from None
 

@@ -117,15 +117,19 @@ class default_browser:
     (``restore_abandoned``).
     """
 
-    def __init__(self, ctx, browser='firefox', comes_forward=False, on_click=False, stand_in=None):
+    def __init__(self, ctx, browser='firefox', comes_forward=False, on_click=False, stand_in=None, restrict_to=None):
         """COMES_FORWARD: the check hides Firefox, and what it opens must bring the window back (see _prepare's preferences).
         ON_CLICK: it isn't started here. The first link starts it, in an ordinary window, and nothing reads its page.
         STAND_IN: {'https://site/': 'http://127.0.0.1:port/folder/'}, for links whose site put.gd itself fixes. This Firefox asks our
-        server for them, with the rest of the address as it was, and it finds no other computer at all."""
+        server for them, with the rest of the address as it was, and it finds no other computer at all.
+        RESTRICT_TO limits the named container jobs to a single origin and treats STAND_IN keys as exact addresses."""
         if browser != 'firefox':
             raise ValueError('Only Firefox content verification is implemented')
         if on_click and stand_in:
             raise ValueError('a stand-in needs the Firefox that is started here')
+        if restrict_to and (on_click or getattr(ctx, 'host', None) != 'container' or ctx.destination != 'local'):
+            raise ValueError('restricted navigation needs a running local container Firefox')
+        self.restrict_to = restrict_to
         self.ctx, self.comes_forward, self.on_click, self.stand_in = ctx, comes_forward, on_click, stand_in
 
     def __enter__(self):
@@ -137,6 +141,10 @@ class default_browser:
             options.pop('command', None)
             options.pop('profile_root', None)
         options.pop('live_downloads', None)
+        options.pop('restrict_to', None)
+        if self.restrict_to:
+            # No profile-supplied redirects, command, or delayed Firefox startup.
+            options = {'restrict_to': self.restrict_to, 'timeouts': options.get('timeouts')}
         if self.comes_forward:
             options['comes_forward'] = True
         if self.on_click:
@@ -279,7 +287,8 @@ def open_and_verify(ctx, trigger, expect, what='default Firefox loaded the expec
     """
     if id(ctx) not in _ACTIVE:
         raise RuntimeError('open_and_verify requires default_browser')
-    if _ACTIVE[id(ctx)]['manager'].on_click:
+    manager = _ACTIVE[id(ctx)]['manager']
+    if manager.on_click:
         raise RuntimeError('open_and_verify cannot read the page of a Firefox with on_click')
     if (expect.get('kind') not in ('s3', 'proton', 'local') or
             not isinstance(expect.get('name'), str) or not expect['name'] or
@@ -292,6 +301,10 @@ def open_and_verify(ctx, trigger, expect, what='default Firefox loaded the expec
         ready = _remote(ctx, 'blank', state, timeout=timeouts['helper'])
         ctx.expect(ready.get('safe'), 'private blank Firefox kiosk owns the foreground before input')
         trigger()
+        if manager.restrict_to and not expect.get('url_digest'):
+            raise ValueError('Restricted Firefox needs the exact destination after dispatch')
+        if not manager.restrict_to and (expect.get('url_digest') or expect.get('synthetic_image')):
+            raise ValueError('Exact page checks need a restricted Firefox transaction')
         pending = []
         def observe():
             result = _remote(ctx, 'observe', {**state, 'expect': expect}, timeout=timeouts['helper'])
@@ -313,10 +326,18 @@ def open_and_verify(ctx, trigger, expect, what='default Firefox loaded the expec
                    'external dispatch reached the private Marionette Firefox, '
                    'not a Firefox started outside its profile')
         ctx.expect(result.get('matched'), 'real Firefox URL, title and page content match')
-        frames.append(asdict(ctx.frame('browser-content', window=None)))
         receipt = {key: result[key] for key in ('url_host', 'title', 'matched')}
+        ctx.note(json.dumps(receipt))
+        if manager.restrict_to:
+            from .fixtures.checks_links import browser_frame
+            frame = browser_frame(ctx, state['pid'], result.get('viewport'), picture=bool(expect.get('synthetic_image')))
+            # A compositor reports the PID, but cannot rule out reuse during capture.
+            owner = _remote(ctx, 'owner', state, timeout=timeouts['helper'])
+            ctx.expect(owner.get('original') is True, 'the original private Firefox survived capture')
+        else:
+            frame = ctx.frame('browser-content', window=None)
+        frames.append(asdict(frame))
         receipt['frames'] = frames
-        ctx.note(json.dumps({key: receipt[key] for key in ('url_host', 'title', 'matched')}))
         return receipt
     except Exception:
         # KeyboardInterrupt and SystemExit skip the failure frame; restoration
@@ -549,16 +570,29 @@ const content = e.kind==='proton' ? text.includes(e.name) || protonMedia :
                 (media || text.trim().length>0);
 const hostOK = e.url_host ? u.hostname===e.url_host :
                e.kind==='proton' ? /(^|\.)proton\.(me|ch)$/.test(u.hostname) : true;
+// Only the private fixture's native PNG viewer. Bind the desktop comparison
+// to the actual layout in the matched tab before returning its viewport.
+const picture = im => {
+  const r = im.getBoundingClientRect();
+  return visible(im) && im.complete && im.naturalWidth===640 && im.naturalHeight===320 &&
+    r.width===640 && r.height===320 && Math.abs(r.left-(innerWidth-640)/2)<=1 &&
+    Math.abs(r.top-(innerHeight-320)/2)<=1;
+};
 const matched = ['http:','https:'].includes(u.protocol) && hostOK && (named || (e.kind==='proton' && protonMedia)) &&
   title.length>0 && document.visibilityState==='visible' && document.hasFocus() &&
   innerWidth>=screen.width && innerHeight>=screen.height &&
   document.readyState==='complete' && status<400 && !error &&
+  (!e.url_digest || (status===200 && document.documentURI===location.href &&
+    innerWidth===screen.width && innerHeight===screen.height)) &&
+  (!e.synthetic_image || (document.contentType==='image/png' && document.images.length===1 &&
+    picture(document.images[0]))) &&
   (!e.url_path || u.pathname===e.url_path && !u.search && !u.hash) &&
   content && (!e.preview || e.kind==='proton' || media || text.trim().length>0) &&
   (!e.text || text.includes(e.text));
 // Keep only a title we can prove contains no URL path, fragment, or arbitrary
 // page-supplied token: the filename, when it is present in the actual title.
 return {matched, url_host: matched ? u.hostname : '',
+  viewport: matched && e.url_digest ? [innerWidth, innerHeight, devicePixelRatio] : null,
   title: matched ? (title.includes(e.name) ? e.name : '[page title verified; redacted]') : '',
   diagnostic: matched ? null : {named,media,hostOK,status,content,complete:document.readyState==='complete',
     focused:document.hasFocus(),fullscreen:innerWidth>=screen.width&&innerHeight>=screen.height,
@@ -909,13 +943,39 @@ def _name(directory):
     return Path(directory).name.replace('-', '')
 
 
-def _stand_in(folder, sites):
+def _stand_in(folder, sites, restrict_to=None):
     """An add-on for the private Firefox alone: an address that begins with one of SITES goes to what stands for it there."""
     folder.mkdir(mode=0o700)
+    permissions = ['<all_urls>'] if restrict_to else [site + '*' for site in sites]
     (folder / 'manifest.json').write_text(json.dumps({
         'manifest_version': 2, 'name': 'put.gd test pages', 'version': '1', 'background': {'scripts': ['pages.js']},
-        'permissions': ['webRequest', 'webRequestBlocking', *(site + '*' for site in sites)],
+        'permissions': ['webRequest', 'webRequestBlocking', *permissions],
         'browser_specific_settings': {'gecko': {'id': 'pages@surface.putgd'}}}))
+    if restrict_to:
+        # Only an explicit top-level GET. No subresources, telemetry, favicons,
+        # arbitrary redirects or live GitHub request, even on a wrong click.
+        (folder / 'pages.js').write_text('''const allowed = %s, sites = %s;
+const redirects = new Map();
+let loadedHome = false;
+browser.webRequest.onBeforeRequest.addListener(({url, type, method, tabId}) => {
+  if (type !== 'main_frame' || method !== 'GET') return {cancel:true};
+  if (Object.hasOwn(sites, url)) {
+    redirects.set(tabId, sites[url]);
+    return {redirectUrl:sites[url]};
+  }
+  if (allowed === 'https://put.gd') {
+    if (loadedHome || url !== allowed + '/') return {cancel:true};
+    loadedHome = true;
+    return {cancel:false};
+  }
+  // A direct visit to the synthetic page cannot prove GitHub dispatch.
+  const ok = new URL(url).origin === allowed && url.startsWith(allowed + '/') &&
+    (!Object.keys(sites).length || redirects.get(tabId) === url);
+  redirects.delete(tabId);
+  return {cancel:!ok};
+}, {urls:['<all_urls>']}, ['blocking']);
+''' % (json.dumps(restrict_to), json.dumps(sites)))
+        return
     (folder / 'pages.js').write_text('''const sites = %s;
 browser.webRequest.onBeforeRequest.addListener(({url}) => {
   const site = Object.keys(sites).find(s => url.startsWith(s));
@@ -924,8 +984,32 @@ browser.webRequest.onBeforeRequest.addListener(({url}) => {
 ''' % json.dumps(sites))
 
 
+def _restrict(preferences, folder, origin, sites):
+    public = origin == 'https://put.gd'
+    port = re.fullmatch(r'http://127\.0\.0\.1:([0-9]{4,5})', origin)
+    if not public and not (port and 1024 <= int(port[1]) <= 65535):
+        raise ValueError('expected a loopback listener or the put.gd homepage')
+    for source, destination in sites.items():
+        if (public or not re.fullmatch(r'https://github\.com/putgd/put\.gd-desktop/releases/tag/v[0-9]+\.[0-9]+\.[0-9]+(?:-nightly)?', source)
+                or destination != origin + '/' + source.removeprefix('https://')):
+            raise ValueError('only an exact release-to-loopback redirect is allowed')
+    # Suppress background traffic even during startup before the add-on is installed.
+    preferences.update({'network.proxy.type': 1, 'network.proxy.http': '127.0.0.1', 'network.proxy.http_port': 1,
+                        'network.proxy.ssl': '127.0.0.1', 'network.proxy.ssl_port': 1,
+                        'network.proxy.no_proxies_on': 'put.gd' if public else '127.0.0.1',
+                        'network.proxy.failover_direct': False, 'network.trr.mode': 5,
+                        'network.dns.disablePrefetch': True, 'network.prefetch-next': False,
+                        'network.http.speculative-parallel-limit': 0, 'network.captive-portal-service.enabled': False,
+                        'network.connectivity-service.enabled': False, 'media.peerconnection.enabled': False})
+    if not public:
+        preferences['network.dns.forceResolve'] = '127.0.0.1'
+    _stand_in(folder, sites, origin)
+
+
 def _prepare(options):
     config, data, root, profiles = _locations(options)
+    if options.get('restrict_to') and _firefox_mains():
+        raise _TargetError('Restricted browser checks require a fresh Firefox session')
     timeouts = _timeouts(options)
     command = options.get('command', ['firefox'])
     if not isinstance(command, list) or not command or not all(isinstance(x, str) for x in command):
@@ -955,7 +1039,8 @@ def _prepare(options):
     state = {'directory': str(directory), 'desktops': [str(p) for p in desktops], 'created': created,
              'browser_created': browser_created,
              'backups': backups, 'pid': None, 'since': _uptime_ticks(), 'boot': _boot_id(), 'foreign': [],
-             'helper': [os.getpid(), _start_ticks(os.getpid())], 'timeouts': timeouts}
+             'helper': [os.getpid(), _start_ticks(os.getpid())], 'timeouts': timeouts,
+             'restricted': bool(options.get('restrict_to'))}
     try:
         # Recorded before anything else changes, so recovery can undo any step.
         _write_transaction(state)
@@ -984,12 +1069,14 @@ def _prepare(options):
                             'browser.helperApps.neverAsk.saveToDisk': 'image/png,application/octet-stream,application/zip',
                             'browser.cache.disk.enable': False, 'browser.cache.memory.enable': False,
                             'network.http.use-cache': False})
-        if options.get('comes_forward'):
+        if options.get('comes_forward') or state['restricted']:
             # Under remote control Firefox only pretends to raise its windows (focusmanager.testmode is one of Marionette's own
             # settings), so a hidden one stayed hidden whatever was clicked, and its page still said that it had the focus
             # (Fedora and Kubuntu, 2026-12-23). A value in user.js goes before that setting.
             preferences['focusmanager.testmode'] = False
-        if options.get('stand_in'):
+        if options.get('restrict_to'):
+            _restrict(preferences, directory / 'stand-in', options['restrict_to'], options.get('stand_in', {}))
+        elif options.get('stand_in'):
             preferences['network.dns.forceResolve'] = '127.0.0.1'      # nothing goes out, also where the add-on missed an address
             preferences['network.trr.mode'] = 5     # and no name is asked for over HTTPS
             _stand_in(directory / 'stand-in', options['stand_in'])
@@ -1028,7 +1115,8 @@ def _prepare(options):
         env['MOZ_APP_REMOTINGNAME'] = token
         # The handler forwards to the running instance through profile-keyed
         # remoting. If that instance has gone, the handler starts one on the
-        # same profile and Marionette port, so observation still attaches.
+        # same profile and Marionette port. Restricted checks reject that
+        # replacement even though Marionette would still answer.
         argv = command + ['--profile', str(directory)] + ([] if options.get('on_click') else ['--kiosk'])
         if options.get('live_downloads'):
             argv += ['--remote-allow-system-access']  # Older release Firefox.
@@ -1057,7 +1145,7 @@ def _prepare(options):
                 try:
                     client = _Marionette(state['port'], timeouts['protocol'])
                     try:
-                        if options.get('stand_in'):
+                        if options.get('stand_in') or options.get('restrict_to'):
                             client.call('Addon:Install', {'path': str(directory / 'stand-in'), 'temporary': True, 'allowPrivateBrowsing': True})
                     finally:
                         client.close()
@@ -1076,7 +1164,8 @@ def _prepare(options):
                                        env=mime_env, capture_output=True, text=True, check=True, timeout=10)
                 if check.stdout.strip() != desktop.name:
                     raise _TargetError('Real or isolated MIME handler verification failed')
-        return {'directory': str(directory), 'port': state['port'], 'pid': state['pid'], **recovered}
+        return {'directory': str(directory), 'port': state['port'], 'pid': state['pid'],
+                'pid_start': state.get('pid_start'), **recovered}
     except BaseException:
         _restore(state)
         raise
@@ -1174,7 +1263,7 @@ def _restore(state, scan=True):
     return {'restored': True, 'foreign': len(foreign), **({'dropped': dropped} if dropped else {})}
 
 
-def _blank(client, timeout):
+def _blank(client, timeout, *, restricted=False):
     """Leave one tab, on about:blank, selected; True when that is proven."""
     handles = client.call('WebDriver:GetWindowHandles')
     if not handles:
@@ -1195,7 +1284,7 @@ def _blank(client, timeout):
             raise
         # A slow (software-rendered) load; the page itself is checked below.
     deadline = time.monotonic() + timeout
-    if not client.script("return innerWidth>=screen.width && innerHeight>=screen.height;"):
+    if not restricted and not client.script("return innerWidth>=screen.width && innerHeight>=screen.height;"):
         # Hyprland ends a kiosk's fullscreen when another window opens over it; ask Firefox for it back.
         try:
             client.call('WebDriver:FullscreenWindow')
@@ -1221,8 +1310,8 @@ def _observe(client, expect):
     """The matching, painted page; {} when none yet; {'pending': reason} on a timeout."""
     # Every top-level browsing context (tab) of the private instance.
     # blank navigated the earlier one, so only a dispatched page matches.
-    # focus=False: inspecting a tab must not select it, so visibility
-    # and focus prove the dispatched page itself is in the foreground.
+    # focus=False: inspecting a tab must not select it. Document focus
+    # alone cannot prove the desktop is showing this window.
     try:
         handles = client.call('WebDriver:GetWindowHandles')
     except _TargetError as error:
@@ -1235,13 +1324,18 @@ def _observe(client, expect):
             if not (isinstance(result, dict) and result.get('matched')):
                 if isinstance(result, dict) and result.get('diagnostic'):
                     reason = 'Recipient readiness: '+json.dumps(result['diagnostic'], sort_keys=True)
-                    if _only_beside(result['diagnostic']):
+                    if not expect.get('url_digest') and _only_beside(result['diagnostic']):
                         # Hyprland ended the fullscreen for put.gd's window, and the page stands in a tile beside it. The next
                         # look needs it over the whole screen as everywhere else.
                         client.call('WebDriver:FullscreenWindow')
                 continue
             if client.script(_PAINTED, asynchronous=True) is not True:
                 continue
+            if expect.get('url_digest'):
+                # Never send the address to the controller, even for a mismatch.
+                address = client.script('return location.href;')
+                if not isinstance(address, str) or hashlib.sha256(address.encode()).hexdigest() != expect['url_digest']:
+                    continue
         except _TargetError as error:
             if client.broken:
                 return {'pending': str(error)}  # The next poll reconnects.
@@ -1458,6 +1552,14 @@ return nodes.length===1?nodes[0]:null;
         client.call('WebDriver:SwitchToWindow',{'handle':handle,'focus':True})
 
 
+def _original(transaction, values):
+    """A relaunch on the same profile and port cannot stand in for our kiosk."""
+    identity = transaction['pid'], transaction['pid_start']
+    if (identity != (values.get('pid'), values.get('pid_start')) or values.get('port') != transaction['port']
+            or not _alive(identity)):
+        raise _TargetError('The original private Firefox process is gone')
+
+
 def _target(action, values):
     if action in ('prepare', 'recover'):
         if action == 'prepare':
@@ -1467,6 +1569,15 @@ def _target(action, values):
         return _restore(values)
     stored = Path(values['directory']) / 'transaction.json'
     transaction = json.loads(stored.read_text())
+    restricted = transaction.get('restricted', False)
+    if not restricted and action == 'observe' and values['expect'].get('url_digest'):
+        raise _TargetError('Missing restricted Firefox transaction')
+    if restricted:
+        _original(transaction, values)
+        if action == 'owner':
+            return {'original': not _foreign(transaction)}
+        if action == 'observe' and not values['expect'].get('url_digest'):
+            raise _TargetError('Missing restricted Firefox destination')
     timeout = transaction.get('timeouts', _TIMEOUTS)['protocol']
     try:
         client = _Marionette(values['port'], timeout)
@@ -1476,7 +1587,9 @@ def _target(action, values):
         client, result = None, {'pending': str(error)}
     try:
         if action == 'blank':
-            safe = _blank(client, timeout)
+            safe = _blank(client, timeout, restricted=restricted)
+            if restricted:
+                _original(transaction, values)
             # Another Firefox's window may show a token-bearing URL.
             return {'blank': True, 'safe': safe and not _foreign(transaction)}
         if action == 'observe':
@@ -1490,6 +1603,8 @@ def _target(action, values):
                 transaction['foreign'] = [item for item in transaction.get('foreign', []) if item not in foreign] + foreign
                 _write_transaction(transaction)
                 return {'matched': False, 'foreign': len(foreign)}
+            if restricted:
+                _original(transaction, values)
             return result  # falsy until ctx.wait's deadline
         if action == 'download-digest':
             directory = Path(transaction['directory'])/'downloads'
