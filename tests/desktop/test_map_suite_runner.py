@@ -789,6 +789,35 @@ class LeftNotifications(unittest.TestCase):
 
 
 class DesktopEntries(unittest.TestCase):
+    def test_appimage_uses_the_discovered_cache_tool_even_when_the_wrapper_is_first_on_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            host, session = home / 'system profile/bin', home / 's/1234'
+            data = session / 'data'
+            for directory in (host, data / 'applications', home / 'builds/tag' / (suite.APPIMAGE + '.bin/image/squashfs-root')):
+                directory.mkdir(parents=True)
+            (data / 'applications/putgd-new.desktop').write_text('entry')
+            cache = host / 'kbuildsycoca6'
+            cache.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit "${STATUS:-0}"\n')
+            cache.chmod(0o755)
+            runner = host / 'systemd-run'
+            runner.write_text('#!/bin/sh\nshift 4\n[ "$1" = "$HOME/system profile/bin/kbuildsycoca6" ] || exit 127\nexec "$@"\n')
+            runner.chmod(0o755)
+            path = str(host) + ':' + os.environ['PATH']
+            with (mock.patch.dict(os.environ, PATH=path),
+                  mock.patch.multiple(suite, BASE=home, HOME=home, found=lambda _: True, keyring=dict, media_programs=dict,
+                                      whole_ffmpeg=lambda: 'ffmpeg', clear_clipboard=lambda: None, path_units=set)):
+                tools, _ = suite.programs('tag', suite.APPIMAGE, home / 'test.AppImage', helper=False)
+                env = dict(HOME=str(home), PATH=str(tools) + ':' + path, XDG_DATA_HOME=str(data))
+                command = ['kbuildsycoca6', '--noincremental']
+                self.assertEqual(subprocess.check_output(command, env=env, text=True, timeout=5), '--noincremental\n')
+                self.assertEqual(subprocess.run(command, env=dict(env, STATUS='7'), capture_output=True, timeout=5).returncode, 7)
+                env['XDG_DATA_HOME'] = str(home / '.local/share')
+                self.assertEqual(subprocess.check_output(['kbuildsycoca6', '--help'], env=env, text=True, timeout=5), '--help\n')
+                with mock.patch.object(suite.subprocess, 'run') as refresh:
+                    suite.sweep(session, {'units': []})
+                self.assertEqual(refresh.call_args.args[0][-2:], [str(cache), '--noincremental'])
+
     def test_a_machines_own_entry_is_neither_replaced_nor_removed(self):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home).resolve()
@@ -801,15 +830,15 @@ class DesktopEntries(unittest.TestCase):
                 (private / name).write_text('copy')
             (tools / 'systemd-run').write_text('#!/bin/sh\n')
             (tools / 'systemd-run').chmod(0o755)
-            wrapper = suite.KWIN_ENTRIES.replace('SESSIONS', str(sessions))
-            environment = dict(HOME=str(home), XDG_DATA_HOME=str(private.parent), PATH='%s:/usr/bin:/bin' % tools)
+            wrapper = suite.KWIN_ENTRIES.replace('SESSIONS', str(sessions)).replace('CACHE_TOOL', 'unused')
+            environment = dict(HOME=str(home), XDG_DATA_HOME=str(private.parent), PATH='%s:%s' % (tools, os.environ['PATH']))
             for _ in range(2):   # the app may ask again
                 subprocess.run(['sh', '-c', wrapper], env=environment, check=True)
             self.assertEqual((applications / 'putgd-own.desktop').read_text(), 'own')
             self.assertEqual((applications / 'putgd-new.desktop').read_text(), 'copy')
             self.assertTrue((sessions / '1234.refused').exists())
             with (mock.patch.multiple(suite, BASE=home / 'work/map-suite', HOME=home, clear_clipboard=lambda: None, path_units=set),
-                  mock.patch.object(suite.subprocess, 'run')):
+                  mock.patch.object(suite.shutil, 'which', return_value='unused'), mock.patch.object(suite.subprocess, 'run')):
                 suite.sweep(sessions / '1234', {'units': []})
             self.assertEqual([p.name for p in applications.iterdir()], ['putgd-own.desktop'])
             self.assertEqual(list(sessions.iterdir()), [])

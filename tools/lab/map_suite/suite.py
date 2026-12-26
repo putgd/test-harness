@@ -275,7 +275,8 @@ def mcp_libraries(version=None):
 # cache with the session's settings. A copy is written down first, beside the private folder, because only what is
 # listed there is removed again. A file that is already there belongs to this machine and stays.
 KWIN_ENTRIES = '''#!/bin/sh
-case "$XDG_DATA_HOME" in SESSIONS/*) ;; *) exec /usr/bin/kbuildsycoca6 "$@" ;; esac
+cache=CACHE_TOOL
+case "$XDG_DATA_HOME" in SESSIONS/*) ;; *) exec "$cache" "$@" ;; esac
 session=${XDG_DATA_HOME#SESSIONS/}   # a fixture's own data folder is deeper inside it
 root=SESSIONS/${session%%/*}
 mkdir -p "$HOME/.local/share/applications"
@@ -291,7 +292,7 @@ for entry in "$XDG_DATA_HOME"/applications/putgd-*.desktop; do
   (set -C; cat -- "$entry" > "$copy")
 done
 exec env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH XDG_RUNTIME_DIR="/run/user/$(id -u)" \\
-  systemd-run --user --wait --collect --quiet /usr/bin/kbuildsycoca6 --noincremental
+  systemd-run --user --wait --collect --quiet "$cache" --noincremental
 '''
 
 
@@ -435,8 +436,9 @@ def programs(tag, asset, package, *, helper=True):
     shims.update(keyring())
     shims.update(media_programs())
     shims['ffmpeg-full'] = '#!/bin/sh\nexec %s "$@"\n' % shlex.quote(str(whole_ffmpeg()))
-    if shims and shutil.which('kbuildsycoca6'):
-        shims['kbuildsycoca6'] = KWIN_ENTRIES.replace('SESSIONS', shlex.quote(str(BASE / 's')))
+    # Find Plasma's tool before the wrapper takes its name on PATH. NixOS has it outside /usr/bin.
+    if shims and (cache := shutil.which('kbuildsycoca6')):
+        shims['kbuildsycoca6'] = KWIN_ENTRIES.replace('CACHE_TOOL', shlex.quote(cache)).replace('SESSIONS', shlex.quote(str(BASE / 's')))
     if helper:
         try:
             path = shlex.quote('%s:%s' % (mcp_libraries(), ROOT / 'tools/mcp'))
@@ -622,7 +624,10 @@ def sweep(session_root, before):
         for name in copied.read_text().splitlines():
             if re.fullmatch(r'putgd-[\w.-]+\.desktop', name):
                 (HOME / '.local/share/applications' / name).unlink(missing_ok=True)
-        subprocess.run(['systemd-run', '--user', '--wait', '--collect', '--quiet', '/usr/bin/kbuildsycoca6', '--noincremental'],
+        cache = shutil.which('kbuildsycoca6')
+        if not cache:
+            raise CouldntRun('cannot refresh the Plasma cache after cleanup: kbuildsycoca6 is missing')
+        subprocess.run(['systemd-run', '--user', '--wait', '--collect', '--quiet', cache, '--noincremental'],
                        capture_output=True, timeout=60)
         copied.unlink()
     beside(root, 'refused').unlink(missing_ok=True)
