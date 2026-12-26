@@ -305,10 +305,11 @@ class DisplayAdmission(unittest.TestCase):
                              (self.binary, dict(st_mode=stat.S_IFLNK))):
             with patch.dict(vars(item), change):
                 self.refused()
-        with patch.object(self.command, 'return_value', b'/tmp/kwin_wayland\0'):
+        with patch.object(Path, 'read_bytes', return_value=b'/tmp/kwin_wayland\0'):
             self.refused()
-        with patch.object(Path, 'readlink', side_effect=PermissionError):
+        with patch.object(Path, 'readlink', autospec=True, side_effect=PermissionError) as hidden:
             self.refused()
+            hidden.assert_any_call(Path('/proc/41/exe'))
 
     def test_changed_reservation_blocks_before_observer(self):
         self.baseline()
