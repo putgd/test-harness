@@ -12,8 +12,6 @@ import time
 
 from tools.lab.map_suite.proof import proves
 from tools.lab.surface_driver.api import recipe, RecipeBlocked, RecipeFailed
-from tools.lab.surface_driver.probe import normalize_role, settings_choices, settings_rows
-from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import in_turn
 from .breaks import mend_settings, settings_not_saved, write_clipboard
 from .settings_input import (click as live_click, enter_text, observe as input_witness,
@@ -314,53 +312,8 @@ def _rail(ctx, nodes):
                   key=lambda n: n['rect'][1])
 
 
-def _spoken_page(ctx):
-    """Read the rail, heading and page control independently, in one measured client."""
-    box = ctx.geometry('settings')
-    if type(box.get('pid')) is not int or box['pid'] <= 0 or not box.get('window_id'):
-        ctx.blocked('Settings navigation has no verified window owner')
-    rows = ctx.accessible({'owned': True, 'visible': True, 'showing': True, 'pid': box['pid']})
-    if any(row.get('objectName') for row in rows):
-        ctx.blocked('Settings object names changed during navigation')
-    here, verified = settings_rows(dict(pid=box['pid'], title=r'put\.gd',
-                                        settings_rect=[box[k] for k in ('x', 'y', 'width', 'height')]), rows)
-    try:
-        # As in _rail, include *every* entry left of the heading, even unknown ones.
-        headings = [verified(n) for n in here if n['role'] == 'label' and n['name'] in HEADINGS.values()]
-        if len(headings) != 1:
-            raise RuntimeError('Settings heading is missing or ambiguous')
-        left = headings[0]['rect'][0]
-        rail = sorted((verified(n) for n in here if n['role'] == 'list item' and (not n.get('rect') or n['rect'][0] < left)),
-                      key=lambda n: n['rect'][1])
-        if not rail or any(n['rect'][0] + n['rect'][2] > left or
-                           type(n.get('states', {}).get('selected')) is not bool for n in rail):
-            raise RuntimeError('Settings rail bounds or selection unavailable')
-        seen = []
-        for key, control in OWN_CONTROLS.items():
-            spec = ctx.profile['settings_page_controls'][control]
-            controls = [n for n in here if normalize_role(n['role']) == spec['role']]
-            if spec.get('label'):
-                matches = settings_choices(here, verified, controls, spec)
-            else:
-                matches = [n for n in controls if n['name'] in spec['names']]
-            if len(matches) > 1:
-                raise RuntimeError('Settings page control is ambiguous')
-            for match in matches:
-                if verified(match)['rect'][0] < left:
-                    raise RuntimeError('Settings control is outside the page')
-                seen.append(key)
-        if not seen:
-            raise RuntimeError('No page-specific Settings control could be verified')
-    except RuntimeError as error:
-        raise RecipeBlocked(str(error)) from error
-    return box, rail, [n['name'] for n in headings], seen
-
-
-def _shown_page(ctx, spoken=False):
+def _shown_page(ctx):
     """(marked entries of the rail, headings, pages whose own control shows) of what a person sees."""
-    if spoken:
-        _, rail, headings, controls = _spoken_page(ctx)
-        return ([n['name'] for n in rail if n['states']['selected']], headings, controls)
     nodes = _settings_nodes(ctx)
     names = {node.get('objectName') for node in nodes}
     return ([n['name'] for n in _rail(ctx, nodes) if n['states'].get('selected')],
@@ -376,17 +329,14 @@ def _settings_nodes(ctx):
 @in_turn.check
 def navigation(ctx):
     """Each of the eight entries of the rail opens its own page: its heading, a control only that page has, and that entry alone is marked."""
-    from .history import _click_window_node, _node_point
+    from .history import _click_window_node
     opened(ctx, 0)
-    spoken = not any(n.get('objectName') for n in _settings_nodes(ctx))
-    if spoken and not (ctx.profile.get('session') == 'x11' and ctx.profile.get('settings_page_controls')
-                       and allow_missing_object_names(ctx)):
+    if not any(n.get('objectName') for n in _settings_nodes(ctx)):
         ctx.blocked("this desktop does not pass on the names of put.gd's controls, so the check cannot tell the pages apart")
     listed, right = [], 'the rail has these eight entries and no other'
 
     def eight():
-        rail = _spoken_page(ctx)[1] if spoken else _rail(ctx, _settings_nodes(ctx))
-        listed[:] = [n['name'] for n in rail]
+        listed[:] = [n['name'] for n in _rail(ctx, _settings_nodes(ctx))]
         return listed == list(HEADINGS.values())
     try:
         # They were on the screen, and the desktop's tree had none of them yet (Debian's virtual machine, 2026-12-23).
@@ -398,21 +348,11 @@ def navigation(ctx):
     finally:
         in_turn.found(ctx, entries_from_top_to_bottom=listed)
     order = [*list(HEADINGS)[1:], 'General']
-
-    def press(key):
-        if not spoken:
-            return _click_window_node(ctx, 'settings', {'name': HEADINGS[key], 'role': 'list item'})
-        ctx.focus('settings', raise_window=False)
-        box, rail, _, _ = _spoken_page(ctx)
-        if [n['name'] for n in rail] != list(HEADINGS.values()):
-            ctx.blocked('Settings navigation changed before input')
-        entry = next(n for n in rail if n['name'] == HEADINGS[key])
-        ctx.click_at(*_node_point(ctx, box, entry), head=box.get('head', 0))
-
+    press = lambda key: _click_window_node(ctx, 'settings', {'name': HEADINGS[key], 'role': 'list item'})
     for before, key in zip(('General', *order), order):
         name = HEADINGS[key]
-        shown = lambda: dict(zip(('marked entry', 'heading', 'control of the page'), _shown_page(ctx, spoken)))
-        right = lambda: _shown_page(ctx, spoken) == ([name], [name], [key])
+        shown = lambda: dict(zip(('marked entry', 'heading', 'control of the page'), _shown_page(ctx)))
+        right = lambda: _shown_page(ctx) == ([name], [name], [key])
 
         def opens():
             try:

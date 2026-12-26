@@ -1,14 +1,4 @@
 {
-  "settings_page_controls": {
-    "notifications": {"role": "check box", "names": ["Show desktop notifications"]},
-    "mainCaptureAction": {"role": "combo box", "label": "Default action"},
-    "archiveRoot": {"role": "text", "names": ["Save to"]},
-    "shortenerAdd": {"role": "push button", "names": ["Add shortener"]},
-    "textRecognitionEngine": {"role": "combo box", "label": "Recognition engine"},
-    "recordRegionShortcut": {"role": "push button", "names": ["Capture region hotkey: Not set", "Capture region hotkey: Ctrl+Shift+1"]},
-    "recentActivityLimit": {"role": "text", "names": ["Items in recent list"]},
-    "errorLogSearch": {"role": "text", "names": ["Search the error log"]}
-  },
   "settings_aliases": {
     "settings_pages.sensitive_kinds": {
       "sensitiveTextKind_card": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",

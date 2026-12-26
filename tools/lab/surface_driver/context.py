@@ -370,6 +370,8 @@ class DriverContext(Context):
             raise RecipeBlocked(name+' probe returned an invalid response')
         if not result['ok']:
             error = RecipeBlocked(name+': '+result['error'])
+            if name == 'control' and result.get('settings_section'):
+                error.settings_section = result['settings_section']
             if history_display and result.get('window_picture'):
                 error.pictures = result['window_picture'], display
             raise error
@@ -722,6 +724,9 @@ class DriverContext(Context):
                 raise RecipeBlocked('Settings control has no verified window owner')
             query.update(settings_alias=alias, candidates=[],
                          settings_rect=[geometry[k] for k in ('x', 'y', 'width', 'height')])
+            if alias.get('under'):
+                query.update(settings_window=geometry['window_id'],
+                             settings_section=getattr(self, '_settings_section', None))
         elif live is not None:
             # A control no catalog exports (a view's row): exact live name and role.
             if not (isinstance(live, dict) and isinstance(live.get('name'), str) and live['name']

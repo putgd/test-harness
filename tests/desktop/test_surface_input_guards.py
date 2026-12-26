@@ -144,7 +144,8 @@ class SettingsWithoutIds(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.ctx.environment['target'] = {'session_type': 'x11', 'os': {'ID': 'ubuntu', 'VERSION_ID': '24.04'}}
         self.ctx.recipe = SimpleNamespace(name='everyday.retry_local_copy')
-        self.frame = dict(role='frame', pid=50, name='put.gd', rect=[10, 20, 100, 80])
+        self.frame = dict(role='frame', pid=50, name='put.gd', rect=[10, 20, 100, 80],
+                          a11y_bus=':1.50', a11y_path='/frame')
         self.page = self.node('Error log', 'list item', rect=[11, 21, 20, 10], states={'selected': True})
         self.retry = self.node('Retry local copy')
         self.ctx._guard = Mock()
@@ -163,7 +164,9 @@ class SettingsWithoutIds(unittest.TestCase):
                 except RuntimeError as error:
                     raise RecipeBlocked(str(error)) from error
                 finally:
-                    read.assert_called_once_with(dict(owned=True, pid=50, visible=True, showing=True), detail=False)
+                    options = {'parent_ids': True} if query['settings_alias'].get('label') else {}
+                    read.assert_called_once_with(dict(owned=True, pid=50, visible=True, showing=True),
+                                                 detail=False, **options)
         self.ctx._probe = observe
         self.ctx.click(control, window='settings')
 
@@ -205,11 +208,31 @@ class SettingsWithoutIds(unittest.TestCase):
         self.page['states']['selected'] = False
         self.refused(control, self.retry)
 
+    def form(self, caption, *, title='Sensitive text', value='Warn', left=32, width=72, top=30, y=40, h=10):
+        # PreferenceRows::card has a heading and a surface. boxPreferenceRows
+        # gives every row separate caption and value containers.
+        def parent(path, rect):
+            return dict(role='filler', pid=50, name='', rect=rect, a11y_bus=':1.50', a11y_path=path)
+
+        path = '/section' + str(left)
+        parents = [self.frame, parent('/viewport', [32, 30, 76, 70])]
+        section = parent(path, [left, top, width, 100])
+        live = self.node('', 'filler', ancestors=parents) | section
+        heading = self.node(title, 'label', rect=[left, top, width, 8], ancestors=[*parents, section])
+        card = parent(path + '/card', [left, top+8, width, 92])
+        row = parent(path + '/' + str(y), [left, y, width, h])
+        branch = [*parents, section, card, row]
+        label = [left, y, 20 if width > 40 else 10, h]
+        combo = [left+28, y, 30, h] if width > 40 else [left+12, y, 20, h]
+        return (live, heading,
+                self.node(caption, 'label', rect=label,
+                          ancestors=[*branch, parent('/caption', label), parent('/label', label)]),
+                self.node(value, 'combo box', rect=combo, ancestors=[*branch, parent('/value', combo)]))
+
     def test_format_requires_the_caption_and_only_one_combo_beside_it(self):
         self.ctx.recipe = SimpleNamespace(name='settings_effects.capture_link_format')
         self.page['name'] = 'Save & share'
-        label = self.node('Link format', 'label', rect=[32, 40, 20, 10])
-        combo = self.node('Markdown', 'combo box')
+        _, _, label, combo = self.form('Link format', title='Capture output', value='Markdown')
         for name in ('Link format', 'Plain link', 'Markdown', 'HTML'):
             self.click('linkFormat', label, dict(combo, name=name))
         self.refused('linkFormat', combo)
@@ -218,17 +241,24 @@ class SettingsWithoutIds(unittest.TestCase):
         self.refused('linkFormat', label, dict(combo, rect=[60, 51, 30, 10]))
         self.refused('linkFormat', label, dict(combo, role='push button'))
         self.refused('linkFormat', label, dict(combo, name='Other'))
+        _, _, left, real = self.form('Link format', value='Markdown', width=34)
+        other = self.form('Other', value='Markdown', left=72, width=34)[-1]
+        self.refused('linkFormat', left, other)
+        self.refused('linkFormat', left, real, other)
+        self.click('linkFormat', left, real, dict(other, name='Other'))
+
+    def sensitive(self):
+        self.ctx.recipe.name = 'settings_pages.sensitive_kinds'
+        self.page['name'] = 'Text & redaction'
 
     def test_seven_repeated_choices_are_identified_by_the_row_in_sensitive_text(self):
         from tools.lab.surface_driver.recipes.albums import LABELS
-        self.ctx.recipe.name = 'settings_pages.sensitive_kinds'
-        self.page['name'] = 'Text & redaction'
-        section = self.node('Sensitive text', 'label', rect=[32, 30, 40, 8])
+        self.sensitive()
+        section = self.form('Card numbers')[1]
         title = self.node('My redaction list', 'label', rect=[32, 20, 40, 8])
         rows = [title, section]
         for i, label in enumerate(LABELS.values()):
-            rows += [self.node(label, 'label', rect=[32, 40 + 8*i, 20, 6]),
-                     self.node('Warn', 'combo box', rect=[60, 40 + 8*i, 30, 6])]
+            rows.extend(self.form(label, y=40 + 8*i, h=6)[2:])
         for i, (kind, label) in enumerate(LABELS.items()):
             for name in ('Off', 'Warn', 'Redact automatically', label):
                 rows[3 + i*2]['name'] = name
@@ -237,12 +267,9 @@ class SettingsWithoutIds(unittest.TestCase):
             rows[3 + i*2]['name'] = 'Warn'
 
     def test_sensitive_choice_requires_one_verified_row_even_if_values_differ(self):
-        self.ctx.recipe.name = 'settings_pages.sensitive_kinds'
-        self.page['name'] = 'Text & redaction'
+        self.sensitive()
         control = 'sensitiveTextKind_card'
-        section = self.node('Sensitive text', 'label', rect=[32, 30, 40, 8])
-        label = self.node('Card numbers', 'label', rect=[32, 40, 20, 10])
-        choice = self.node('Warn', 'combo box')
+        _, section, label, choice = self.form('Card numbers')
         for bad in (dict(owned=False), dict(pid=51), dict(enabled=False), dict(popup={'pid': 50}),
                     dict(showing=False), dict(visible=False), dict(objectName='sensitiveTextKind_key'),
                     dict(ancestors=[self.frame, dict(role='filler', pid=50, rect=[60, 40, 29, 10])])):
@@ -250,7 +277,7 @@ class SettingsWithoutIds(unittest.TestCase):
                 rows = [section, label, choice]
                 rows[index] = rows[index] | bad
                 self.refused(control, *rows)
-        for extra in (label, section, dict(choice, name='Other')):
+        for extra in (label, section, dict(choice, name='Other'), dict(choice, rect=None)):
             self.refused(control, section, label, choice, extra)
         self.refused(control, label, choice)
         self.refused(control, section, label, dict(choice, name='Other'))
@@ -258,48 +285,175 @@ class SettingsWithoutIds(unittest.TestCase):
         self.page['states']['selected'] = False
         self.refused(control, section, label, choice)
 
-    def test_navigation_keeps_all_eight_page_controls_independent_of_the_rail_and_heading(self):
-        from tools.lab.surface_driver.recipes import settings
-        rail = [self.node(name, 'list item', rect=[11, 21 + 8*i, 20, 7], states={'selected': i == 0})
-                for i, name in enumerate(settings.HEADINGS.values())]
-        heading = self.node('Capture', 'label', rect=[32, 21, 30, 8])
-        caption = lambda text: self.node(text, 'label', rect=[32, 40, 20, 10])
-        for key, controls in {
-                'General': [self.node('Show desktop notifications', 'check box')],
-                'Capture': [caption('Default action'), self.node('Capture region', 'combo box')],
-                'Output': [self.node('Save to', 'text')],
-                'Shorteners': [self.node('Add shortener', 'button')],
-                'Text': [caption('Recognition engine'), self.node('PaddleOCR (default)', 'combo box')],
-                'Shortcuts': [self.node('Capture region hotkey: Not set')],
-                'Advanced': [self.node('Items in recent list', 'text')],
-                'Errors': [self.node('Search the error log', 'text')]}.items():
-            self.ctx.accessible = Mock(return_value=[*reversed(rail), heading, *controls])
-            self.assertEqual(settings._shown_page(self.ctx, True), (['General'], ['Capture'], [key]))
-            self.ctx.accessible.assert_called_once_with(dict(owned=True, visible=True, showing=True, pid=50))
-        extra = self.node('Extra', 'list item', rect=[11, 89, 20, 7], states={'selected': True})
-        self.ctx.accessible.return_value.append(extra)
-        self.assertEqual(settings._shown_page(self.ctx, True)[0], ['General', 'Extra'])
-        self.assertEqual(settings._spoken_page(self.ctx)[1], [*rail, extra])
+    def test_two_columns_cannot_supply_each_others_caption_or_choice(self):
+        self.sensitive()
+        control = 'sensitiveTextKind_list'
+        _, title, left, wrong = self.form('My redaction list', title='My redaction list', width=34, top=40, y=50)
+        _, heading, label, choice = self.form('My redaction list', left=72, width=34)
+        # Left section title and right row have the same y and text.
+        self.click(control, title, heading, label, choice)
+        self.ctx._pointer_click.assert_called_once_with(94, 45, 'left', 0, guarded=True)
+        self.refused(control, title, heading, choice)
+        self.refused(control, heading, left, wrong)
+        self.refused(control, title, heading, label, wrong)
+        with patch.dict(self.page, ancestors=[dict(self.frame, a11y_path='/anotherFrame')]):
+            self.refused(control, heading, label, choice)
+        # Same bounds, but different AT-SPI section, card, or row.
+        for index in (2, 3, 4):
+            for path in ('/replacement', None):
+                branch = list(choice['ancestors'])
+                branch[index] = dict(branch[index], a11y_path=path)
+                self.refused(control, heading, label, dict(choice, ancestors=branch))
+        self.refused(control, heading, label, choice, dict(choice, name='Other', ancestors=[self.frame]))
 
-    def test_navigation_withholds_input_without_a_complete_measured_page(self):
-        from tools.lab.surface_driver.recipes import settings
-        heading = self.node('Hotkeys', 'label', rect=[32, 21, 30, 8])
-        button = self.node('Capture region hotkey: Not set')
-        self.page['name'] = 'Hotkeys'
-        for bad in (dict(pid=51), dict(owned=False), dict(showing=False), dict(visible=False),
-                    dict(enabled=False), dict(objectName='other'), dict(ancestors=[]),
-                    dict(window='History'), dict(popup={'pid': 50}), dict(rect=[90, 40, 30, 10])):
-            for index in range(3):
-                rows = [self.page, heading, button]
-                rows[index] = rows[index] | bad
-                self.ctx.accessible = Mock(return_value=rows)
-                with self.assertRaises(RecipeBlocked):
-                    settings._spoken_page(self.ctx)
-        for rows in ([], [button, button], [self.node('Not set')], [self.node('Capture window hotkey: Not set')]):
-            self.ctx.accessible = Mock(return_value=[self.page, heading, *rows])
+    def test_walk_keeps_distinct_row_identities_even_for_identical_bounds(self):
+        sys.path.insert(0, str(Path(__file__).parent))
+        from test_surface_driver_desktop import FakeNode
+        self.sensitive()
+        self.ctx._probe = lambda kind, query: probe.control_geometry(query)
+        api = SimpleNamespace(DESKTOP_COORDS=0, STATE_VISIBLE='visible', STATE_SHOWING='showing',
+                              STATE_ENABLED='enabled', STATE_SELECTED='selected')
+
+        class Node(FakeNode):
+            bus = ':1.50'
+
+        rail = Node(self.page['name'], 'list item', self.page['rect'])
+        rail.getState = lambda: SimpleNamespace(contains=lambda state: True)
+        caption = Node('Card numbers', 'label', [32, 40, 20, 10])
+        choice = Node('Warn', 'combo box', [60, 40, 30, 10])
+        holder = Node('', 'filler', caption.rect, children=[Node('', 'filler', caption.rect, children=[caption])])
+        value = Node('', 'filler', choice.rect, children=[choice])
+        row = Node('', 'filler', [32, 40, 72, 10], children=[holder, value])
+        card = Node('', 'filler', [32, 38, 72, 60], children=[row])
+        title = Node('Sensitive text', 'label', [32, 30, 72, 8])
+        section = Node('', 'filler', [32, 30, 72, 68], children=[title, card])
+        frame = Node('put.gd', 'frame', self.frame['rect'], children=[rail, section])
+        app = Node('putgd-ui', 'application', None, children=[frame])
+        root = Node('Desktop', 'desktop frame', None, children=[app])
+        with patch.dict(sys.modules, pyatspi=api), patch.dict(probe.os.environ, XDG_SESSION_TYPE='x11'), \
+                patch.object(probe, 'owned', return_value=True), patch.object(probe, 'popup_roots', return_value=[]), \
+                patch.object(probe, 'desktop_root', return_value=root):
+            self.ctx.click('sensitiveTextKind_card', window='settings')
+            self.ctx._pointer_click.assert_called_once_with(75, 45, 'left', 0, guarded=True)
+            card.append(Node('', 'filler', row.rect, children=[row.pop()]))
+            with self.assertRaisesRegex(RuntimeError, 'different row'):
+                self.ctx.click('sensitiveTextKind_card', window='settings')
+            self.ctx._pointer_click.assert_called_once()
+
+    def test_only_the_section_title_can_be_above_the_viewport(self):
+        self.sensitive()
+        control = 'sensitiveTextKind_name'
+        for top in (26, 10):
+            _, heading, label, choice = self.form('My username and name', top=top, y=70)
+            self.click(control, heading, label, choice)
+            self.ctx._pointer_click.assert_called_with(75, 75, 'left', 0, guarded=True)
+            self.refused(control, dict(heading, rect=[31, top, 72, 8]), label, choice)
+            self.refused(control, dict(heading, showing=False), label, choice)
+            self.refused(control, heading, dict(label, rect=[32, 29, 20, 10]), choice)
+            self.refused(control, heading, label, dict(choice, rect=[60, 70, 30, 31]))
+        self.refused(control, *self.form('My username and name', top=10, y=26)[1:])
+        self.refused(control, *self.form('My username and name', top=30, y=95)[1:])
+
+    def search(self, *walks):
+        from tools.lab.surface_driver.recipes import settings_input
+
+        def reply(kind, query, source, timeout):
+            self.assertEqual(kind, 'control')
+            try:
+                return dict(ok=True, result=probe.control_geometry(query))
+            except RuntimeError as error:
+                return dict(ok=False, error=str(error), **getattr(error, 'probe_reply', dict)())
+
+        self.ctx.target.probe = reply
+        with patch.object(probe, 'accessible', side_effect=[[self.page, *walk] for walk in walks]), \
+                patch.object(settings_input, 'native_wheel') as wheel:
+            settings_input.click(self.ctx, 'sensitiveTextKind_name')
+        return [turn.args[2] for turn in wheel.call_args_list]
+
+    def test_wheel_search_rechecks_the_same_section_and_fresh_lower_row(self):
+        self.sensitive()
+        title_only = self.form('My username and name', top=65)[:2]
+        first = self.form('My username and name', top=40, y=105)
+        section, _, label, choice = self.form('My username and name', top=15, y=80)
+        # Qt omitted the heading after the wheel. Nothing from the first
+        # target's refused rectangle may be used for the eventual press.
+        self.assertEqual(self.search([], title_only, first, [section, label, choice]), [60, -3, -3])
+        self.ctx._guard.assert_called_once_with(window='settings', point=(75, 85),
+                                                geometry=self.ctx.geometry('settings'), popup=None)
+        self.ctx._pointer_click.assert_called_once_with(75, 85, 'left', 0, guarded=True)
+        self.assertFalse(hasattr(self.ctx, '_settings_section'))
+        self.refused('sensitiveTextKind_name', section, label, choice)
+
+    def test_wheel_search_refuses_a_replaced_or_unexplained_missing_heading(self):
+        self.sensitive()
+        first = self.form('My username and name', top=40, y=105)
+        section, heading, label, choice = self.form('My username and name', top=15, y=80)
+        inside, _, next_label, next_choice = self.form('My username and name', top=30, y=95)
+        for last in ([inside, next_label, next_choice], [dict(section, a11y_path='/other'), label, choice],
+                     [dict(section, a11y_bus=':1.99'), label, choice], [section, section, label, choice],
+                     [section, dict(heading, name='Another heading'), label, choice],
+                     [dict(section, role='list'), label, choice],
+                     [dict(section, rect=[32, 15, 71, 100]), label, choice],
+                     [dict(section, enabled=False), label, choice], [dict(section, pid=51), label, choice]):
             with self.assertRaises(RecipeBlocked):
-                settings._shown_page(self.ctx, True)
+                self.search([], first, last)
+            self.assertFalse(hasattr(self.ctx, '_settings_section'))
         self.ctx._pointer_click.assert_not_called()
+
+    def test_wheel_search_without_section_proof_stops_without_pressing(self):
+        self.sensitive()
+        section, _, label, choice = self.form('My username and name', top=15, y=80)
+        with self.assertRaisesRegex(RecipeBlocked, 'bounded wheel search'):
+            self.search(*([[section, label, choice]] * 20))
+        self.ctx._pointer_click.assert_not_called()
+        self.ctx._guard.assert_not_called()
+
+    def test_navigation_still_needs_exported_ids_before_pressing_the_rail(self):
+        from tools.lab.surface_driver.recipes import settings
+        self.ctx.recipe.name = 'settings.navigation'
+        self.ctx.accessible = Mock(return_value=[
+            self.node('General', 'label'), self.node('Show desktop notifications', 'check box'),
+            *[self.node(text, 'list item', states={'selected': key == 'General'})
+              for key, text in settings.HEADINGS.items()]])
+        with patch.object(settings, 'opened'), patch.object(self.ctx, 'click_at') as click, \
+                self.assertRaisesRegex(RecipeBlocked, 'cannot tell the pages apart'):
+            settings.navigation(self.ctx)
+        click.assert_not_called()
+        self.ctx._pointer_click.assert_not_called()
+
+    def test_navigation_observes_only_page_controls_with_their_own_ids(self):
+        from tools.lab.surface_driver.recipes import settings
+        # A combo with an unexpected name, next to a matching caption, proves neither page.
+        rows = [self.node('Default action', 'label'), self.node('Recognition engine', 'label'),
+                self.node('Unexpected', 'combo box')]
+        self.ctx.accessible = Mock(return_value=rows)
+        self.assertEqual(settings._shown_page(self.ctx)[2], [])
+        rows.append(self.node('Items in recent list', 'text', objectName='recentActivityLimit',
+                              rect=[60, 105, 30, 10]))
+        self.assertEqual(settings._shown_page(self.ctx)[2], ['Advanced'])
+        self.ctx._pointer_click.assert_not_called()
+
+    def test_navigation_polls_an_empty_frame_and_keeps_the_failed_page_verdict(self):
+        from tools.lab.surface_driver.recipes import history, settings
+        rail = [self.node('Settings', 'list', objectName='settingsNavigation', rect=[10, 20, 22, 80]),
+                *[self.node(text, 'list item', rect=[11, 21 + 8*i, 20, 7], states={'selected': i == 1})
+                  for i, text in enumerate(settings.HEADINGS.values())]]
+        heading = self.node('Capture', 'label', objectName='settingsPageHeadingCapture')
+        control = self.node('Capture region', 'combo box', objectName='mainCaptureAction')
+        self.ctx.accessible = Mock(side_effect=[rail, [], rail, [], [*rail, heading, control], [], []])
+
+        def poll(predicate, what, **kwargs):
+            self.assertFalse(predicate())
+            self.assertTrue(predicate())
+
+        self.ctx.wait = poll
+        with patch.object(settings, 'opened'), patch.object(history, '_click_window_node') as press, \
+                patch.object(settings.in_turn, 'found') as found, patch.object(settings.in_turn.time, 'sleep'), \
+                patch.object(settings.in_turn, 'look', lambda ctx, undo, see, repair, **kw: see()), \
+                self.assertRaisesRegex(RecipeFailed, 'Capture opens the page Capture'):
+            settings.navigation(self.ctx)
+        press.assert_called_once()
+        self.assertEqual(found.call_args.kwargs['heading'], [])
 
     def test_alias_scope(self):
         ctx = self.ctx
