@@ -1,6 +1,8 @@
 [
  {"recipe": "core_demo.*", "reason": "the first examples of the driver; editor.text_entry, editor.undo, editor.redo and editor.redact check the same controls and compare the saved picture"},
  {"recipe": "events.*", "modes": ["physical"], "reason": "the check changes the system it runs on, so it only starts in a virtual machine"},
+ {"recipe": "shell_window.button_layout", "modes": ["physical"], "reason": "changing the desktop's window buttons needs a disposable guest or a dedicated checks pod"},
+ {"recipe": "shell_window.in_app_notices", "modes": ["physical"], "reason": "pausing the resident needs a disposable guest or a dedicated checks pod"},
  {"recipe": "history.launcher_background", "modes": ["physical", "guest"], "reason": "both background launches require a disposable Mint Cinnamon X11 container"},
  {"recipe": "update_buttons.open_updater", "modes": ["physical"], "reason": "the check needs put.gd's package source and opens the system's updater, so it only starts in a virtual machine"},
  {"recipe": "update_browser.*", "modes": ["physical"], "reason": "the check opens a real browser, so it only starts in a virtual machine"},

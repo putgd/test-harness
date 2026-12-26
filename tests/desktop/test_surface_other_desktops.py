@@ -180,7 +180,7 @@ class TheScreenAfterAReload(unittest.TestCase):
 
 class ButtonsOnBudgie(unittest.TestCase):
     """Budgie keeps the place of the window buttons in GNOME's key. A layout that nobody chose is nobody's choice afterwards either."""
-    def run_it(self, chosen, follows=True):
+    def run_it(self, chosen, follows=True, *, stale=None, desktop='fedora-budgie-wayland', guest=False):
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
             (home / 'gi').mkdir()
@@ -188,13 +188,17 @@ class ButtonsOnBudgie(unittest.TestCase):
             (home / 'gi/repository.py').write_text(GI)
             (home / 'gsettings').write_text('#!/bin/sh\nshift_to="$HOME/chosen"\ntest "$2 $3" = "org.gnome.desktop.wm.preferences button-layout" || exit 1\n'
                                             'case "$1" in get) if test -e "$shift_to"; then echo "\'$(cat "$shift_to")\'"; else echo "\'appmenu:close\'"; fi;;\n'
-                                            'set) printf %s "$4" > "$shift_to";; reset) rm -f "$shift_to";; esac\n')
+                                            'set) printf %s "$4" > "$shift_to";; reset) rm -- "$shift_to";; esac\n')
             (home / 'gsettings').chmod(0o755)
-            if chosen:
+            if chosen is not None:
                 (home / 'chosen').write_text(chosen)
-            cleanup, self.seen = [], []
+            cleanup, self.seen, self.frames, self.observed = [], [], [], []
 
             def shell(script, **_):
+                if stale and (home / 'chosen').exists() and (home / 'chosen').read_text() == ':minimize':
+                    prefix = shell_window.NATIVE if stale == 'desktop' else 'gsettings '
+                    if script.startswith(prefix + 'get '):
+                        return {'returncode': 0, 'stdout': "'appmenu:close'\n"}
                 done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=20, env={
                     'HOME': str(home), 'PATH': '%s:%s' % (home, os.environ['PATH']), 'PYTHONPATH': str(home), 'PIPEWIRE_RUNTIME_DIR': '/run/user/1', 'XDG_CONFIG_HOME': '/private'})
                 return {'returncode': done.returncode, 'stdout': done.stdout}
@@ -210,33 +214,61 @@ class ButtonsOnBudgie(unittest.TestCase):
                 return [[names[word] for word in side.split(',') if word in names] for side in (home / 'chosen').read_text().split(':')]
 
             @contextlib.contextmanager
-            def guest(_ctx):
+            def isolated(_ctx, name):
+                self.assertEqual(name, 'shell_window.button_layout')
                 try:
                     yield SimpleNamespace(defer=lambda what, do, **_: cleanup.append(do))
                 finally:
                     for undo in cleanup:
                         undo()
-            ctx = SimpleNamespace(desktop='fedora-budgie-wayland', shell=shell, expect=expect, wait=lambda ready, words, **_: expect(ready(), words),
+            ctx = SimpleNamespace(desktop=desktop, host='f44' if guest else 'container', destination='local',
+                                  placement='guest' if guest else 'native', profile={'guest': guest}, target=SimpleNamespace(physical=not guest),
+                                  shell=shell, expect=expect, wait=lambda ready, words, **_: expect(ready(), words),
+                                  frame=lambda label: self.frames.append((label, (home / 'chosen').read_text())),
                                   view=lambda *_: None, blocked=lambda words: (_ for _ in ()).throw(RecipeBlocked(words)))
-            with patch.multiple(shell_window, _guest=guest, _session_settings=lambda *_: contextlib.nullcontext(), _new_window=lambda _: None, _buttons=buttons), \
+            with patch.object(shell_window.shell_checks, 'isolated', side_effect=isolated) as pod, \
+                    patch.object(shell_window, '_scope', side_effect=lambda ctx: isolated(ctx, 'shell_window.button_layout')) as remote, \
+                    patch.object(shell_window, '_session_settings', return_value=contextlib.nullcontext()) as session, \
+                    patch.object(shell_window, '_pod_settings', return_value=contextlib.nullcontext()) as private, \
+                    patch.multiple(shell_window, _new_window=lambda _: None, _buttons=buttons), \
                     patch.multiple(shell_window.history, _click_history_node=lambda *_: None, _main_windows=lambda _: []), \
-                    patch.multiple(in_turn, act=lambda ctx, do, seen, shows, **_: (do(), seen(), self.seen.append(shows)), found=lambda *_, **__: None, end=lambda _: None):
+                    patch.multiple(in_turn, act=lambda ctx, do, seen, shows, **_: (do(), seen(), self.seen.append(shows)),
+                                   found=lambda ctx, **what: self.observed.append(what), end=lambda _: None):
                 try:
                     shell_window.button_layout.__wrapped__(ctx)
                 finally:
                     self.after = (home / 'chosen').read_text() if (home / 'chosen').exists() else None
+                self.assertEqual((remote.called, session.called, pod.called, private.called), (guest, guest, not guest, not guest))
+
+    def test_guest_keeps_its_session_settings_and_restores_the_choice(self):
+        self.run_it('appmenu:close', guest=True)
+        self.assertEqual((len(self.seen), self.after), (3, 'appmenu:close'))
 
     def test_all_three_places_are_looked_at_and_the_choice_is_back(self):
-        for chosen in (None, 'close,minimize,maximize:appmenu'):
+        for chosen in (None, '', 'close,minimize,maximize:appmenu'):
             with self.subTest(chosen):
                 self.run_it(chosen)
                 self.assertEqual((len(self.seen), self.after), (3, chosen))
 
     def test_a_window_that_ignores_budgies_setting_fails_and_the_choice_is_back(self):
-        for chosen in (None, 'close,minimize,maximize:appmenu'):
+        for chosen in (None, '', 'close,minimize,maximize:appmenu'):
             with self.subTest(chosen), self.assertRaisesRegex(RecipeFailed, 'one button on the right'):
                 self.run_it(chosen, follows=False)
             self.assertEqual(self.after, chosen)
+
+    def test_gnome_requires_both_readers_to_see_the_write(self):
+        for stale in ('desktop', 'private profile'):
+            with self.subTest(stale), self.assertRaisesRegex(RecipeBlocked, stale + ' did not read back'):
+                self.run_it(None, stale=stale, desktop='fedora-gnome-wayland')
+            self.assertIsNone(self.after)
+            self.assertEqual(self.seen, [])
+
+    def test_gnome_keeps_the_failed_observation_before_restoring_the_setting(self):
+        with self.assertRaisesRegex(RecipeFailed, 'one button on the right'):
+            self.run_it(None, follows=False, desktop='fedora-gnome-wayland')
+        self.assertEqual(self.frames, [('initial-buttons', ':minimize')])
+        self.assertEqual(self.observed[0]['on_the_left_and_on_the_right'], [[], ['Minimize', 'Maximize', 'Close window']])
+        self.assertIsNone(self.after)
 
     def test_hyprland_still_has_no_such_setting(self):
         for desktop in ('omarchy-hyprland-wayland', 'nixos-hyprland-wayland'):

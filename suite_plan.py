@@ -130,6 +130,10 @@ def classify(recipe, desktop):
         return 'gated', 'Needs a release, browser, update service or desktop wallet fixture.'
     if {lane, name} & GATED:
         return 'gated', 'Needs a browser, external site or update service.'
+    if name in {'shell_window.button_layout', 'shell_window.in_app_notices'}:
+        if name == 'shell_window.button_layout' and '-hyprland-' in desktop:
+            return 'unported', 'This desktop has no supported window button layout setting.'
+        return 'gated', 'Needs a fresh checks pod for this exact recipe alone.'
     if {lane, name} & UNSAFE:
         return 'unsafe', 'Session changes, fault injection or resource stress need separate isolation.'
     if lane == 'text' and action not in {'three_ways', 'copy_image', 'x11_hotkey'}:
