@@ -287,8 +287,17 @@ class SuitePlanTests(unittest.TestCase):
             self.assertNotIn(name, planner._pool(desktop))
             self.assertTrue(planner.suite.parked(name, desktop, 'physical'))
 
+    def test_ctrl_cursor_is_a_separate_dedicated_mint_check(self):
+        recipe, = run.discover('editor.ctrl_cursor')
+        self.assertEqual(recipe.interactions, ('editor.key-ctrl-cursor',))
+        self.assertNotEqual(planner.classify(replace(recipe, needs=()), MINT)[0], 'local')
+        for desktop in planner.desktops():
+            self.assertEqual(planner.classify(recipe, desktop)[0] == 'local', desktop == MINT)
+            self.assertNotIn(recipe.name, planner._pool(desktop))
+            self.assertTrue(planner.suite.parked(recipe.name, desktop, 'physical'))
+
     def test_rotation_is_bounded_repeatable_and_complete(self):
-        rotating = self.local - {'editor.held_modifiers'}
+        rotating = self.local - {'editor.held_modifiers', 'editor.ctrl_cursor'}
         self.assertEqual(set(planner._pool(MINT)), rotating)
         self.assertEqual(set(planner.LIMITS), {'pr', 'commit', 'nightly', 'weekly', 'stable'})
         for tier, limit in planner.LIMITS.items():

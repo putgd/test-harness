@@ -79,7 +79,7 @@ UNSAFE = {
     'tray.keyboard_layout_change', 'tray.in_flight_limit', 'tray.locked_session',
     'settings.shortcut_refresh', 'scroll.fractional',
     'scroll.memory', 'text.redact_runaway', 'text.failures', 'text.nothing_on_disk',
-    'editor.ctrl_cursor', 'text.redact_own', 'albums.check_settings',
+    'text.redact_own', 'albums.check_settings',
     'outcomes.file_manager_upload',
     'settings_effects.shortcut_chord', 'settings_effects.launch_at_login',
     'settings_effects.package_names', 'settings_effects.package_save',
@@ -136,7 +136,7 @@ def classify(recipe, desktop):
         return 'gated', 'Needs a fresh checks pod for this exact recipe alone.'
     if {lane, name} & UNSAFE:
         return 'unsafe', 'Session changes, fault injection or resource stress need separate isolation.'
-    if name == editor_input.RECIPE and (desktop != editor_input.DESKTOP or recipe.needs != ('image',)):
+    if name in editor_input.RECIPES and (desktop != editor_input.DESKTOP or recipe.needs != ('image',)):
         return 'unsafe', 'Held editor gestures require the synthetic image on a dedicated Mint X11 desktop.'
     if lane == 'text' and action not in {'three_ways', 'copy_image', 'x11_hotkey'}:
         return 'gated', 'Requires a separate review of recognition fixtures and external corpus files.'
@@ -168,7 +168,7 @@ def classify(recipe, desktop):
     made_for = getattr(recipe.function, 'made_for', None)
     if made_for and not made_for(desktop, None):
         return 'gated', 'Requires another desktop or a specific package not fixed by this plan.'
-    if name == editor_input.RECIPE:
+    if name in editor_input.RECIPES:
         return 'local', 'Exact name only in a dedicated Mint X11 checks job, excluded from rotation.'
     return 'local', 'Ordinary run using private fixtures on one disposable desktop.'
 
@@ -198,7 +198,7 @@ def _rank(desktop, value):
 @cache
 def _pool(desktop):
     local = [name for name, (kind, _) in _classified(desktop).items()
-             if kind == 'local' and name != editor_input.RECIPE]
+             if kind == 'local' and name not in editor_input.RECIPES]
     return sorted(local, key=lambda name: _rank(desktop, name))
 
 
