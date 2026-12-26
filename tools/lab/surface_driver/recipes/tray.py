@@ -1377,8 +1377,26 @@ def activate(ctx):
         ctx.double_click_accessible(_profile(ctx)['icon'])
     else:
         _icon_input(ctx)
-    state = ctx.call('ui.history', {'action': 'inspect'})
-    ctx.expect(isinstance(state, dict) and bool(state), 'History inspector answers after tray activation')
+
+    # Activation starts the UI asynchronously. Ask again without clicking again.
+    closed = False
+    expected = 'History inspector answers after tray activation'
+
+    def inspected():
+        nonlocal closed
+        try:
+            state = ctx.call('ui.history', {'action': 'inspect'})
+        except DriverFailed as error:
+            if isinstance(error, Stopped) or str(error) != 'resident ui.history: ui_view_closed':
+                raise
+            if not closed:
+                ctx.note('ui.history returned ui_view_closed after tray activation')
+                closed = True
+            return False
+        ctx.expect(isinstance(state, dict) and bool(state), expected)
+        return True
+
+    ctx.wait(inspected, expected)
     ctx.break_here()
     _page(ctx, 'History')
     _frame(ctx, 'after')
