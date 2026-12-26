@@ -3,6 +3,9 @@ from contextlib import nullcontext
 from dataclasses import replace
 import json
 import os
+from pathlib import Path
+import stat
+import struct
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -10,7 +13,7 @@ from unittest.mock import Mock, call, patch
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 import suite_plan
 from tools.lab.surface_driver.api import REGISTRY, RecipeBlocked, RecipeFailed
-from tools.lab.surface_driver.fixtures import shell_checks, virtual_outputs as virtual
+from tools.lab.surface_driver.fixtures import shell_checks, virtual_display as display, virtual_outputs as virtual
 from tools.lab.surface_driver.fixtures.base import Fixture, Scope
 from tools.lab.surface_driver.recipes import monitors
 from tools.lab.surface_driver.target import Target
@@ -49,8 +52,9 @@ class Admission(unittest.TestCase):
         run = SimpleNamespace(desktop=virtual.DESKTOP, package='deb', recipes=r.name, red=False, profiles=None)
         target = SimpleNamespace(_lock=None, physical=SimpleNamespace(endpoint='local'))
         settings = dict(profile=virtual.DESKTOP, recipes=r.name, collectionSeconds=1320, red=False, resultsId='id')
-        env = dict(XDG_CURRENT_DESKTOP='KDE', XDG_SESSION_TYPE='wayland', WAYLAND_DISPLAY='wayland-1')
+        env = dict(XDG_CURRENT_DESKTOP='KDE', XDG_SESSION_TYPE='wayland')
         with patch.dict(os.environ, env, clear=True), patch.object(shell_checks, 'checks_job', return_value=settings), \
+                patch.object(display, 'service_display', return_value='wayland-0'), \
                 patch.object(shell_checks, '_desktop', side_effect=RecipeBlocked('at desktop')) as desktop:
             for red in (False, True):
                 run.red = settings['red'] = red
@@ -78,6 +82,284 @@ class Admission(unittest.TestCase):
         with patch.object(virtual, 'command') as command:
             self.assertRaises(RecipeBlocked, virtual.start, SimpleNamespace(ctx=ctx))
             command.assert_not_called()
+
+
+class DisplayAdmission(unittest.TestCase):
+    """Exercise reserve through enable with synthetic service, kernel and user bus replies."""
+
+    def setUp(self):
+        r = recipe('monitors.tab_between')
+        root = '/home/lab/work/map-suite/s/12345678'
+        self.target = SimpleNamespace(root=root, socket=root + '/runtime/putgd/session.sock', _lock=None,
+                                      physical=SimpleNamespace(endpoint='local'), _verify_endpoints=Mock(),
+                                      started=False, _created_root=False, start=Mock(), _virtual_outputs=None)
+        self.settings = dict(profile=virtual.DESKTOP, recipes=r.name, collectionSeconds=1320, red=False, resultsId='id')
+        actions = {name: dict(destination='local') for name in ('region', 'window', 'desktop', 'clipboard', 'edit')}
+        config = dict(document=dict(actions=actions, profiles=[]), metadata=dict(path=root + '/config/putgd/config.json'))
+        observed = dict(os=dict(ID='debian', VERSION_ID='13'), hostname=os.uname().nodename,
+                        desktop='KDE', session_type='wayland')
+        self.ctx = SimpleNamespace(desktop=virtual.DESKTOP, package='deb', recipe=r, recipes=r.name, red=False,
+                                   profiles=None, host='container', target=self.target, _input_poisoned=False,
+                                   _press_open=False, _held_codes=[], _popup=None, shell=Mock(return_value={'returncode': 0}),
+                                   profile=dict(session='wayland', desktop=virtual.DESKTOP, compositor=dict(kind='kwin-script')),
+                                   environment=dict(target=observed, placement_details={}), call=Mock(return_value=config))
+        self.scope = Mock(ctx=self.ctx)
+        self.plasma = self.enterContext(patch('tools.lab.record_run.session_environment'))
+        self.enterContext(patch.dict(os.environ, dict(XDG_SESSION_TYPE='wayland', XDG_CURRENT_DESKTOP='KDE',
+                                                     XDG_RUNTIME_DIR=str(shell_checks.RUNTIME)), clear=True))
+        self.enterContext(patch.object(shell_checks, 'checks_job', return_value=self.settings))
+        self.bus = self.enterContext(patch.object(shell_checks, 'local_bus'))
+        self.enterContext(patch.object(os, 'getuid', return_value=1000))
+        self.enterContext(patch.object(os.path, 'lexists', return_value=False))
+        self.mkdir = self.enterContext(patch.object(Path, 'mkdir'))
+        self.enterContext(patch.object(Path, 'resolve', lambda p, **kw: p))
+        self.enterContext(patch.object(Path, 'is_file', return_value=True))
+        self.enterContext(patch.object(Path, 'is_socket', return_value=True))
+        self.enterContext(patch.object(Path, 'is_symlink', return_value=False))
+        self.enterContext(patch.object(Path, 'stat', return_value=SimpleNamespace(st_uid=1000, st_nlink=1)))
+        self.directory = SimpleNamespace(st_uid=1000, st_mode=stat.S_IFDIR | 0o700)
+        self.sock = SimpleNamespace(st_uid=1000, st_mode=stat.S_IFSOCK, st_dev=3, st_ino=7)
+        self.enterContext(patch.object(Path, 'lstat', lambda p: self.sock if p.name.startswith('wayland-') else self.directory))
+        self.enterContext(patch.object(os, 'open'))
+        self.file = self.enterContext(patch.object(os, 'fdopen')).return_value.__enter__.return_value
+        self.info = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644)
+        self.enterContext(patch.object(os, 'fstat', return_value=self.info))
+        self.resident = self.enterContext(patch.object(shell_checks, '_verify_resident'))
+        self.enterContext(patch.object(virtual, 'identity', return_value=dict(pid=50, start='67')))
+        self.enterContext(patch.object(Path, 'glob', return_value=[Path('/putgd/putgd-26.1.1-debian13-x86_64.deb')]))
+        self.enterContext(patch.object(os.path, 'samefile', return_value=True))
+        self.enterContext(patch.object(Path, 'samefile', return_value=True))
+        self.peer = self.enterContext(patch.object(shell_checks.socket, 'socket')).return_value.__enter__.return_value
+        self.peer.getsockopt.return_value = struct.pack('3i', 42, 1000, 1000)
+        self.files = {'/run/systemd/container': 'kubernetes', '/proc/self/mountinfo': ''}
+        self.programs = {41: Path(display.WRAPPER), 42: Path('/usr/bin/kwin_wayland')}
+        for pid in self.programs:
+            self.files[f'/proc/{pid}/status'] = 'Uid:\t1000\t1000\t1000\t1000\n'
+            self.files[f'/proc/{pid}/stat'] = self.process(pid, parent=1 if pid == 41 else 41)
+        self.enterContext(patch.object(Path, 'read_text', lambda p: self.files[str(p)]))
+        self.enterContext(patch.object(Path, 'readlink', lambda p: self.programs[int(p.parent.name)]))
+        self.replies = {'org.kde.KWin': 42, 'org.kde.KWin.ScreenShot2': 42, display.UNIT: '/unit',
+                        'MainPID': 41, 'ExecStart': [(display.WRAPPER, display.START)], 41: '/unit', 42: '/unit'}
+        self.enterContext(patch.object(display, '_kwin', side_effect=lambda pid: display._owners(self.ask, pid)))
+        self.select('wayland-0')
+
+    @staticmethod
+    def process(pid, parent=41, ticks=123):
+        return f'{pid} (name) S {parent} ' + '0 ' * 17 + str(ticks)
+
+    def ask(self, dest, path, interface, method, signature, *args):
+        return self.replies[args[-1]]
+
+    def service(self, data):
+        self.file.read.return_value = data.encode()
+        self.info.st_size = len(data.encode())
+
+    def select(self, name):
+        self.service('# Checks service\nWAYLAND_DISPLAY=' + name + '\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=KDE\nXDG_SESSION_TYPE=wayland\n')
+        os.environ['WAYLAND_DISPLAY'] = name
+        self.path = shell_checks.RUNTIME / name
+        self.plasma.return_value = ({'WAYLAND_DISPLAY': str(self.path)}, 'plasmashell')
+        self.resident.return_value = [b'WAYLAND_DISPLAY=' + os.fsencode(self.path)]
+
+    def reserve(self):
+        shell_checks.reserve(self.ctx, self.target, [self.ctx.recipe])
+
+    def refused(self):
+        self.assertRaises(RecipeBlocked, self.reserve)
+        self.mkdir.assert_not_called()
+        self.assertFalse(hasattr(self.target, 'shell_reservation'))
+        self.target.start.assert_not_called()
+
+    def baseline(self):
+        self.reserve()
+        self.target.started = self.target._created_root = True
+        shell_checks.before_fixtures(self.ctx)
+
+    def test_service_and_listener_agree_in_both_modes(self):
+        self.check_listeners()
+
+    def check_listeners(self):
+        for red in (False, True):
+            self.ctx.red = self.settings['red'] = red
+            for name in ('wayland-0', 'wayland-17'):
+                self.select(name)
+                for pid in (41, 42):
+                    with self.subTest(red=red, name=name, pid=pid):
+                        self.peer.getsockopt.return_value = struct.pack('3i', pid, 1000, 1000)
+                        self.baseline()
+                        peer = virtual.private_session(self.scope)
+                        virtual._before_enable(self.scope, peer)
+                        self.bus.assert_called_with(shell_checks.RUNTIME / 'bus', 1000)
+                        self.peer.connect.assert_called_with(str(self.path))
+                        self.peer.settimeout.assert_called_with(2)
+                        self.assertEqual(self.target.shell_reservation[-1],
+                                         display.Display(self.path, 3, 7, pid, (42, 123), (41, 123)))
+                        self.target.started = self.target._created_root = False
+                        del self.target.shell_baseline, self.target.shell_reservation
+
+    def test_no_display_guessing_or_fd_override(self):
+        del os.environ['WAYLAND_DISPLAY']
+        self.refused()
+        for value in ('', 'wayland-17', '/run/user/1000/wayland-0', '../wayland-0', 'wayland-0/', 'wayland-0 ',
+                      'wayland-３', 'wayland-' + '9' * 100):
+            with self.subTest(value=value):
+                os.environ['WAYLAND_DISPLAY'] = value
+                self.refused()
+                if value != 'wayland-17':
+                    self.select(value)
+                    self.refused()
+                self.select('wayland-0')
+        for override in ('', '3'):
+            with patch.dict(os.environ, WAYLAND_SOCKET=override):
+                self.refused()
+        for path in ('wayland-0', '/run/user/1000/wayland-17', ''):
+            self.plasma.return_value = ({'WAYLAND_DISPLAY': path}, 'plasmashell')
+            self.refused()
+        self.peer.connect.assert_not_called()
+
+    def test_only_one_plain_assignment_from_the_image(self):
+        value = 'WAYLAND_DISPLAY=wayland-0'
+        for data in ('', '#' + value, value + '\n' + value, value + '\nWAYLAND_DISPLAY =wayland-0',
+                     'export ' + value, 'WAYLAND_DISPLAY="wayland-0"', value + '\nWAYLAND_SOCKET=4'):
+            self.service(data)
+            self.refused()
+        self.service(value)
+        for change in (dict(st_uid=1000), dict(st_mode=stat.S_IFREG | 0o664), dict(st_mode=stat.S_IFIFO)):
+            with patch.dict(vars(self.info), change):
+                self.refused()
+        with patch.object(Path, 'resolve', return_value=Path('/other')):
+            self.refused()
+        self.peer.connect.assert_not_called()
+
+    def test_runtime_socket_mounts_and_bus(self):
+        for change in (dict(st_uid=0), dict(st_mode=stat.S_IFDIR | 0o755), dict(st_mode=stat.S_IFLNK)):
+            with patch.dict(vars(self.directory), change):
+                self.refused()
+        for change in (dict(st_uid=0), dict(st_mode=stat.S_IFREG), dict(st_mode=stat.S_IFLNK)):
+            with patch.dict(vars(self.sock), change):
+                self.refused()
+        with patch.object(Path, 'lstat', side_effect=[self.directory, FileNotFoundError()]):
+            self.refused()
+        for path in (self.path, display.SESSION, display.SESSION.parent):
+            with patch.dict(self.files, {'/proc/self/mountinfo': f'1 2 3 /other {path} rw - tmpfs tmpfs rw'}):
+                self.refused()
+        self.bus.side_effect = RecipeBlocked('outside pod')
+        self.refused()
+        self.peer.connect.assert_not_called()
+
+    def test_unstable_foreign_and_unresponsive_listeners(self):
+        with patch.object(Path, 'lstat', side_effect=[self.directory, self.sock, SimpleNamespace(st_dev=3, st_ino=8)]):
+            self.refused()
+        for pid, uid in ((0, 1000), (42, 0), (44, 1000)):
+            self.peer.getsockopt.return_value = struct.pack('3i', pid, uid, 1000)
+            self.refused()
+        self.peer.getsockopt.return_value = struct.pack('3i', 42, 1000, 1000)
+        self.peer.connect.side_effect = TimeoutError
+        self.refused()
+
+    def test_both_listener_variants_need_the_exact_unit_parent_and_compositor(self):
+        for pid in (41, 42):
+            self.peer.getsockopt.return_value = struct.pack('3i', pid, 1000, 1000)
+            for change in ({'org.kde.KWin.ScreenShot2': 44}, {'MainPID': 40}, {'ExecStart': [(display.WRAPPER, [])]},
+                           {41: '/other'}, {42: '/other'}):
+                with patch.dict(self.replies, change):
+                    self.refused()
+            for process in (41, 42):
+                with patch.dict(self.programs, {process: Path('/other')}):
+                    self.refused()
+                with patch.dict(self.files, {f'/proc/{process}/status': 'Uid:\t1000\t0\t1000\t1000'}):
+                    self.refused()
+            with patch.dict(self.files, {'/proc/42/stat': self.process(42, parent=40)}):
+                self.refused()
+
+    def hidden_kwin(self):
+        def readlink(path):
+            if path == Path('/proc/42/exe'):
+                raise PermissionError
+            return self.programs[int(path.parent.name)]
+
+        self.link = SimpleNamespace(st_uid=0)
+        self.binary = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o755)
+        special = {Path('/proc/42/exe'): self.link, Path(display.KWIN): self.binary}
+        original = Path.lstat
+        self.enterContext(patch.object(Path, 'lstat', lambda p: special[p] if p in special else original(p)))
+        self.enterContext(patch.object(Path, 'readlink', readlink))
+        self.command = self.enterContext(patch.object(Path, 'read_bytes', return_value=b'/usr/bin/kwin_wayland\0'))
+        self.files['/proc/42/status'] += 'Name:\tkwin_wayland\nCapPrm:\t0000000000800000\n'
+
+    def test_hidden_priority_capable_kwin_can_serve_either_listener(self):
+        self.hidden_kwin()
+        self.check_listeners()
+        self.command.assert_called()
+
+    def test_hidden_executable_needs_kernel_and_image_identity(self):
+        self.hidden_kwin()
+        key = '/proc/42/status'
+        status = self.files[key]
+        for bad in (status.replace('800000', '000000'), status.replace('kwin_wayland', 'other'),
+                    status.replace('1000', '0'), status.partition('CapPrm:')[0]):
+            with patch.dict(self.files, {key: bad}):
+                self.refused()
+        for item, change in ((self.link, dict(st_uid=1000)), (self.binary, dict(st_uid=1000)),
+                             (self.binary, dict(st_mode=stat.S_IFREG | 0o775)),
+                             (self.binary, dict(st_mode=stat.S_IFLNK))):
+            with patch.dict(vars(item), change):
+                self.refused()
+        with patch.object(self.command, 'return_value', b'/tmp/kwin_wayland\0'):
+            self.refused()
+        with patch.object(Path, 'readlink', side_effect=PermissionError):
+            self.refused()
+
+    def test_changed_reservation_blocks_before_observer(self):
+        self.baseline()
+        with patch.object(virtual, 'observer') as observer, patch.object(virtual, 'command') as command:
+            for obj, change in ((vars(self.sock), dict(st_ino=8)), (self.files, {'/proc/42/stat': self.process(42, ticks=124)}),
+                                (self.files, {'/proc/41/stat': self.process(41, ticks=124)}),
+                                (self.replies, {'org.kde.KWin.ScreenShot2': 44})):
+                with patch.dict(obj, change):
+                    self.assertRaises(RecipeBlocked, virtual.start, self.scope)
+            observer.assert_not_called()
+            command.assert_not_called()
+            self.scope.initialize.assert_not_called()
+
+    def test_new_compositor_under_the_same_listener_fails_at_baseline(self):
+        self.peer.getsockopt.return_value = struct.pack('3i', 41, 1000, 1000)
+        self.reserve()
+        self.target.started = self.target._created_root = True
+        self.programs[43] = self.programs[42]
+        self.files['/proc/43/status'] = self.files['/proc/42/status']
+        self.files['/proc/43/stat'] = self.process(43)
+        self.replies.update({'org.kde.KWin': 43, 'org.kde.KWin.ScreenShot2': 43, 43: '/unit'})
+        self.assertRaises(RecipeBlocked, shell_checks.before_fixtures, self.ctx)
+        self.assertFalse(hasattr(self.target, 'shell_baseline'))
+
+    def test_change_after_observer_blocks_before_enable_panel_and_input(self):
+        self.baseline()
+        original = self.resident.return_value
+        for env in ([], [b'WAYLAND_DISPLAY=wayland-0'], [b'WAYLAND_DISPLAY=/run/user/1000/wayland-17'],
+                    original * 2, original + [b'WAYLAND_SOCKET=']):
+            with patch.object(self.resident, 'return_value', env):
+                self.assertRaises(RecipeBlocked, virtual._resident, self.scope, {'pid': 50, 'start': '67'})
+        for change in ('inode', 'resident'):
+            self.target.shell_baseline = self.ctx.recipe
+            self.sock.st_ino = 7
+            self.resident.return_value = original
+
+            def swap(scope):
+                if change == 'inode':
+                    self.sock.st_ino = 8
+                else:
+                    self.resident.return_value = [b'WAYLAND_DISPLAY=/run/user/1000/wayland-17']
+
+            with patch.object(virtual, 'observer', side_effect=swap) as observer, \
+                    patch.object(virtual.Outputs, 'confirm', return_value=[]), patch.object(virtual, 'command') as cmd, \
+                    patch.object(virtual, '_mouse') as mouse, patch.object(virtual, 'quiet_panel') as panel:
+                self.assertRaises(RecipeBlocked, virtual.start, self.scope)
+                observer.assert_called_once()
+                self.scope.defer.assert_not_called()
+                cmd.assert_not_called()
+                mouse.assert_not_called()
+                panel.assert_not_called()
 
 
 class Layout(unittest.TestCase):
@@ -113,23 +395,26 @@ class Layout(unittest.TestCase):
 
     def test_restore_is_armed_before_a_partial_enable(self):
         scope = Scope(self.ctx)
+        recheck = self.enterContext(patch.object(virtual, '_before_enable'))
         self.ctx.call.return_value = dict(source=source(1, 4))
         before = json.dumps(kscreen(False))
         with patch.object(virtual, 'command', side_effect=[before, RecipeBlocked('interrupted'), b'', before, before]) as cmd:
             with self.assertRaisesRegex(RecipeBlocked, 'interrupted'):
-                self.outputs.enable(scope)
+                self.outputs.enable(scope, 'peer')
+            recheck.assert_called_once_with(scope, 'peer')
             self.assertEqual(scope.close(), [])
             self.assertEqual(cmd.call_args_list[2], call('/usr/bin/kscreen-doctor', 'output.Virtual-1.disable'))
         self.assertTrue(self.outputs.report['restored'])
 
     def test_move_and_return_need_fresh_layout_and_resident_receipts(self):
         scope = Scope(self.ctx)
+        self.enterContext(patch.object(virtual, '_before_enable'))
         self.ctx.call.side_effect = [dict(source=source(n, epoch)) for n, epoch in [(1, 4), (2, 6), (2, 6), (2, 8), (1, 10)]]
         commands = [json.dumps(kscreen(False)), b'', json.dumps(kscreen()), json.dumps(kscreen()), b'',
                     json.dumps(kscreen(position=virtual.BELOW)), b'', b'', json.dumps(kscreen(False))]
         self.outputs.mouse = Mock(down={})
         with patch.object(virtual, 'command', side_effect=commands) as cmd, patch.object(virtual, '_mouse'):
-            self.assertEqual(self.outputs.enable(scope)[1]['x'], 1920)
+            self.assertEqual(self.outputs.enable(scope, 'peer')[1]['x'], 1920)
             self.assertRaises(RecipeBlocked, self.outputs.place, 'unexpected')
             self.assertEqual(self.outputs.place(virtual.VERTICAL)[1]['y'], 1080)
             self.assertEqual(scope.close(), [])

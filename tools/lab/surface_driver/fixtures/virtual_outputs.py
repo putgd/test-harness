@@ -11,6 +11,7 @@ from .. import kwin_observer
 from ..api import RecipeBlocked
 from ..catalog import image_modules
 from ..critical import critical
+from . import virtual_display
 from .checks_keyring import BUS, HOME, require
 from .resident import identity
 
@@ -30,11 +31,22 @@ def check_job(run, settings):
             and type(seconds) is int and 0 < seconds <= 1320
             and not getattr(run, '_live_admitted', False) and not getattr(run, 'boat_id', None)
             and os.environ.get('XDG_SESSION_TYPE') == 'wayland' and os.environ.get('XDG_CURRENT_DESKTOP') == 'KDE'
-            and os.environ.get('WAYLAND_DISPLAY') == 'wayland-1'
             and os.environ.get('QT_QPA_PLATFORM') in (None, '', 'wayland')
             and not any(value and (name.upper().startswith('AWS_') or name.upper() in
                         ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'KUBECONFIG')) for name, value in os.environ.items()),
             'two virtual outputs require a dedicated local Debian KDE Wayland job with the published DEB')
+    return virtual_display.service_display()
+
+
+def _resident(scope, peer):
+    from . import shell_checks
+    proc = Path('/proc') / str(peer['pid'])
+    env = shell_checks._verify_resident(scope, peer, proc, peer['start'])
+    display = scope.ctx.target.shell_reservation[-1]
+    require([v for v in env if v.startswith(b'WAYLAND_DISPLAY=')] == [b'WAYLAND_DISPLAY=' + os.fsencode(display.path)]
+            and not any(v.startswith(b'WAYLAND_SOCKET=') for v in env),
+            'expected the private resident on the reserved Wayland display')
+    return proc
 
 
 def private_session(scope):
@@ -55,12 +67,18 @@ def private_session(scope):
     # The suite verified the mounted release sums and installed executables.
     # Match the private socket peer to that installation receipt as well.
     peer = identity(scope)
-    proc = Path('/proc') / str(peer['pid'])
-    shell_checks._verify_resident(scope, peer, proc, peer['start'])
+    proc = _resident(scope, peer)
     packages = list(Path('/putgd').glob('putgd-*.deb'))
     require(len(packages) == 1 and packages[0].is_file() and not packages[0].is_symlink()
             and re.fullmatch(r'putgd-[0-9]+\.[0-9]+\.[0-9]+(-nightly)?-debian13-x86_64\.deb', packages[0].name)
             and os.path.samefile(proc / 'exe', '/usr/bin/putgd'), 'expected the installed Debian 13 release')
+    return peer
+
+
+def _before_enable(scope, peer):
+    from . import shell_checks
+    require(shell_checks._private(scope.ctx) == [], 'expected the original account-free virtual output session')
+    _resident(scope, peer)
 
 
 def command(*args):
@@ -214,8 +232,9 @@ class Outputs:
                 self.confirm(enabled=False, restoring=True)
         self.report['restored'] = True
 
-    def enable(self, scope):
+    def enable(self, scope, peer):
         self.confirm(enabled=False)
+        _before_enable(scope, peer)
         scope.defer('original KWin output layout', self.restore, priority=-100)
         command('/usr/bin/kscreen-doctor', 'output.Virtual-1.enable', 'output.Virtual-1.position.1920,0')
         return self.confirm()
@@ -313,11 +332,11 @@ class Outputs:
 
 
 def start(scope):
-    private_session(scope)
+    peer = private_session(scope)
     scope.initialize()
     outputs = Outputs(scope.ctx)
     outputs.reader = observer(scope)
-    screens = outputs.enable(scope)
+    screens = outputs.enable(scope, peer)
     scope.defer('virtual output input and frames', outputs.detach, priority=-50)
     outputs.mouse = _mouse()
     scope.ctx.target._virtual_outputs = outputs
