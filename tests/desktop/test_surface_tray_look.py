@@ -10,7 +10,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PIL import Image, ImageDraw
 
@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT))
 
 from tools.lab import record_run  # noqa: E402
 from tools.lab.surface_driver import probe, tray_pixels  # noqa: E402
+from tools.lab.surface_driver.api import Context  # noqa: E402
+from tools.lab.surface_driver.fixtures import recordings  # noqa: E402
 from tools.lab.surface_driver.context import DriverContext  # noqa: E402
 from tools.lab.surface_driver.fixtures import tray as tray_fixtures  # noqa: E402
 from tools.lab.surface_driver.recipes import history, monitors, outcomes, recording, selectors, tray, tray_rows  # noqa: E402
@@ -531,6 +533,183 @@ class WaybarsRowsAreReadOffTheScreen(unittest.TestCase):
             self.assertEqual(tray._row_read(ctx, 'Failed uploads*')['rect'], [1693, 20, 213, 25])
             self.assertEqual([said for _, said in tray._rows_said(ctx)], list(self.DRAWN))
             self.assertEqual(len(tray._old_rows(ctx, submenu=True)), 0)
+
+
+class RecordingStoppedBanner(unittest.TestCase):
+    """GNOME X11 queues a notice while even a covered window is full screen."""
+
+    @staticmethod
+    def wait(ready, words, timeout):
+        for _ in range(5):
+            if result := ready():
+                return result
+        raise RecipeFailed(words)
+
+    @staticmethod
+    def bars(offset):
+        screen = Image.new('RGB', (1200, 800), 'magenta')
+        for x in range(280, 920, 80):
+            screen.paste(((x + offset) % 255, 80, 12), (x, 240, x + 80, 560))
+        return screen
+
+    def setUp(self):
+        self.window = dict(pid=23, start='123', window_id='41', viewable=True, fullscreen=False,
+                           override_redirect=False, scale=1, x=150, y=100, width=900, height=600)
+        self.prepare = dict(target=dict(kind='region', rect=[280, 240, 640, 320]), format='mp4', audio={'system': False})
+        self.scene = SimpleNamespace(synthetic=True, screens=[[0, 0, 1200, 800]], rect=[280, 240, 640, 320],
+                                     player=dict(pid=23, start='123'), command=Mock(), prepare=self.prepare)
+        profile = dict(session='x11', notification_server='gnome-shell',
+                       notifications={'accessible': {'application': 'gnome-shell*'}, 'title_name_glob': '*{summary}*'})
+        self.ctx = ctx = Mock(host='container', placement='native', destination='local', profile=profile,
+                              wait=self.wait, expect=Context().expect)
+        ctx.recipe = SimpleNamespace(name='tray.recording_stopped', red=tray._banners_gone)
+        self.scope = ctx._fixture_manager.scope
+        self.scope.ctx = ctx
+        self.scope.values = {}
+        ctx.fixture.side_effect = {'destination': None, 'events.recording-source': self.scene}.__getitem__
+        ctx.windows.return_value = [self.window]
+        ctx.target.capture_image.side_effect = itertools.cycle([self.bars(0), self.bars(80)])
+        self.state = dict(state='reviewing', stopReason='budget', durationUs=6600000)
+        ctx.call.side_effect = lambda method, params: {'recording.prepare': {'recordingId': 'clip'},
+                                                      'recording.start': {}, 'recording.inspect': self.state}[method]
+        ctx.notifications.return_value = [dict(id=9, summary='Recording stopped', body='Raise Largest file')]
+        ctx.accessible.return_value = [dict(rect=[420, 36, 360, 120])]
+        ctx.shell.return_value = {'returncode': 0}
+        for obj, name in ((tray, '_banners_on'), (tray.in_turn, 'found'), (tray.in_turn, 'picture'),
+                          (recordings.consent, 'start'), (recordings.consent, 'await_ready'), (recordings, 'pointer_beside')):
+            self.enterContext(patch.object(obj, name))
+        self.working = self.enterContext(patch.object(recordings, 'actual_working', return_value='/private/clip/working.mkv'))
+
+    def test_wait_for_the_window_then_record_the_same_region_and_see_the_shell_banner(self):
+        ctx = self.ctx
+        ctx.windows.side_effect = [[dict(self.window, fullscreen=True)], [dict(self.window, x=1)],
+                                   [self.window], [self.window], [self.window]]
+        tray.recording_stopped(ctx)
+        self.assertEqual(self.scene.command.call_args_list, [call('small'), call('center'), call('raise')])
+        self.scope.patch.assert_called_once_with({'limits': {'maxFileBytes': 65 * 1024 ** 2}})
+        self.assertEqual(ctx.call.call_args_list, [
+            call('recording.prepare', dict(target={'kind': 'region', 'rect': [280, 240, 640, 320]},
+                                           format='mp4', audio={'system': False})),
+            call('recording.start', {'id': 'clip'}), call('recording.inspect', {'id': 'clip'}),
+            call('recording.inspect', {'id': 'clip'})])
+        self.assertEqual(self.scope.defer.call_args.args[0], 'owned recording.cancel')
+        ctx.accessible.assert_called_once_with(dict(application='gnome-shell*', name='*Recording stopped*',
+                                                    showing=True, visible=True))
+        ctx.break_here.assert_called_once_with()
+        ctx.frame.assert_called_once_with('after')
+        self.working.assert_called_once_with(self.scope, 'clip')
+        ctx.shell.assert_called_once_with('test -s /private/clip/working.mkv')
+
+    def test_staged_player_still_needs_the_first_screen_and_keeps_its_launch_identity(self):
+        scope = Mock(root='/private')
+        scope.ctx.wait = self.wait
+        scope.launch.return_value = self.scene.player
+        desktop = dict(logical=[dict(rect=self.scene.screens[0], names=['screen'])], record_helper='putgd-record')
+        def report(rect):
+            return {'stdout': json.dumps(dict(ok=True, state='covered', rect=rect)) + '\n' +
+                    json.dumps(dict(ok=True, state='playing'))}
+        with patch.object(recordings, 'desktop_contract', return_value=desktop), patch.object(recordings, 'media_preflight'):
+            scope.ctx.shell.return_value = report(self.scene.screens[0])
+            scene = recordings.pattern(scope)
+            self.assertEqual(scene.prepare, self.prepare)
+            self.assertEqual(scene.player, self.scene.player)
+            compile(scope.write.call_args.args[1], 'cover_player.py', 'exec')
+            scope.ctx.shell.return_value = report([1, 0, 1200, 800])
+            with self.assertRaisesRegex(RecipeBlocked, 'first logical head'):
+                recordings.pattern(scope)
+
+    def test_no_recording_of_an_unproven_window(self):
+        changed = [dict(pid=99), dict(start='124'), dict(fullscreen=True), dict(viewable=False),
+                   dict(scale=2), dict(x=149), dict(height=599), dict(override_redirect=True)]
+        for rows in [[], [self.window, self.window]] + [[dict(self.window, **change)] for change in changed]:
+            with self.subTest(rows=rows), self.assertRaises(RecipeBlocked):
+                self.ctx.windows.return_value = rows
+                tray.recording_stopped(self.ctx)
+        self.ctx.call.assert_not_called()
+
+    def test_x11_reports_the_players_lifetime_and_fullscreen_flag_only_on_request(self):
+        search = SimpleNamespace(stdout='41', stderr='')
+        def answer(tool, action, *args):
+            return {'getwindowpid': '23', 'getwindowname': 'putgd synthetic fixture'}.get(action, '')
+        with patch.object(probe.subprocess, 'run', return_value=search), patch.object(probe, 'run', answer), \
+                patch.object(probe, 'xwininfo', return_value=self.window), patch.object(probe, 'owned', return_value=True), \
+                patch.object(probe, 'process_start', return_value='123'), \
+                patch.object(probe, 'xprop', lambda wid, key: '_NET_WM_STATE_FULLSCREEN' if key == '_NET_WM_STATE' else ''):
+            self.assertNotIn('start', probe.x11_windows({})[0])
+            row, = probe.x11_windows({'placement_details': True})
+            self.assertEqual((row['pid'], row['start'], row['viewable'], row['fullscreen']), (23, '123', True, True))
+
+    def test_runner_stop_during_placement_is_not_a_fixture_gap(self):
+        self.ctx.windows.side_effect = Stopped('deadline')
+        with self.assertRaises(Stopped):
+            tray.recording_stopped(self.ctx)
+        self.ctx.call.assert_not_called()
+
+    def test_frozen_or_off_center_bars_cannot_start_a_recording(self):
+        off_center = [self.bars(0), self.bars(80)]
+        for image in off_center:
+            image.paste(image.crop((280, 240, 920, 560)), (281, 240))
+        for images in ([self.bars(0)], off_center, [Image.new('RGB', (640, 320))]):
+            self.ctx.target.capture_image.side_effect = itertools.cycle(images)
+            with self.assertRaises(RecipeBlocked):
+                tray.recording_stopped(self.ctx)
+        self.ctx.call.assert_not_called()
+
+    def test_replacement_during_prepare_leaves_cancellation_armed_without_starting(self):
+        self.ctx.windows.side_effect = [[self.window], [self.window], [dict(self.window, window_id='42')]]
+        with self.assertRaisesRegex(RecipeBlocked, 'changed during'):
+            tray.recording_stopped(self.ctx)
+        self.ctx.call.assert_called_once_with('recording.prepare', self.prepare)
+        self.assertEqual(self.scope.defer.call_args.args[0], 'owned recording.cancel')
+
+    def test_only_local_container_and_correct_target(self):
+        for changed in (dict(host='other'), dict(placement='guest'), dict(destination='s3')):
+            with patch.multiple(self.ctx, **changed), self.assertRaises(RecipeBlocked):
+                tray.recording_stopped(self.ctx)
+        self.ctx.fixture.assert_not_called()
+        with patch.object(self.scene, 'synthetic', False), self.assertRaises(RecipeBlocked):
+            tray.recording_stopped(self.ctx)
+        with patch.object(self.scene, 'screens', [[0, 0, 1200, 800], [1200, 0, 1200, 800]]), self.assertRaises(RecipeBlocked):
+            tray.recording_stopped(self.ctx)
+        self.prepare['target']['rect'][0] += 1
+        with self.assertRaises(RecipeBlocked):
+            tray.recording_stopped(self.ctx)
+        self.scene.command.assert_not_called()
+        self.ctx.call.assert_not_called()
+
+    def test_budget_and_bus_delivery_alone_cannot_pass(self):
+        for rows in ([], [dict(rect=None)], [dict(rect=[-1, 0, 20, 10])]):
+            self.ctx.accessible.return_value = rows
+            with self.assertRaisesRegex(RecipeFailed, 'drawn shell popup: Recording stopped'):
+                tray.recording_stopped(self.ctx)
+        self.ctx.frame.assert_not_called()
+
+    def test_a_different_notification_cannot_supply_the_banner(self):
+        for summary, body in [('Recording started', 'Largest file'), ('Recording stopped', 'other reason')]:
+            self.ctx.notifications.return_value = [dict(id=9, summary=summary, body=body)]
+            with self.assertRaisesRegex(RecipeFailed, 'desktop notification: Recording stopped'):
+                tray.recording_stopped(self.ctx)
+        self.ctx.accessible.assert_not_called()
+
+    def test_banner_cannot_replace_the_budget_reason_or_clip(self):
+        for key, bad in [('stopReason', 'user'), ('state', 'cancelled'), ('durationUs', 0)]:
+            with patch.dict(self.state, {key: bad}), self.assertRaises(RecipeFailed):
+                tray.recording_stopped(self.ctx)
+        self.ctx.shell.return_value = {'returncode': 1}
+        with self.assertRaisesRegex(RecipeFailed, 'nonempty working media'):
+            tray.recording_stopped(self.ctx)
+
+    def test_other_profiles_keep_their_own_placement(self):
+        for session, server, kind in [('wayland', 'gnome-shell', 'gnome-lab-witness'),
+                                      ('x11', 'cinnamon', None), ('wayland', 'mako', 'hyprctl')]:
+            with self.subTest(server=server), patch.object(tray, '_drawn_notice') as drawn:
+                self.ctx.profile.update(session=session, notification_server=server, compositor={'kind': kind})
+                self.scene.command.reset_mock()
+                tray.recording_stopped(self.ctx)
+                drawn.assert_called_once()
+                self.assertEqual(self.scene.command.call_args_list, [call('raise')] + ([call('small')] if kind == 'hyprctl' else []))
+        self.ctx.windows.assert_not_called()
+        self.working.assert_not_called()
 
 
 class PlasmasBannerIsReadOffTheScreen(unittest.TestCase):

@@ -2769,16 +2769,96 @@ def diagnostics_not_saved(ctx):
     _frame(ctx, 'show-in-folder-failed')
 
 
+def _windowed_stop_pattern(ctx, scene):
+    """GNOME queues ordinary banners behind a full-screen window, even under Review.
+
+    Keep the original capture rectangle. Only the player's private FIFO moves anything.
+    """
+    from .outcomes import pattern_visible
+
+    if scene.synthetic is not True or len(scene.screens) != 1:
+        raise RecipeBlocked('the stop banner needs one synthetic recording screen')
+    left, top, width, height = scene.screens[0]
+    x, y = (width - 640) // 2, (height - 320) // 2
+    rect = [x, y, 640, 320]
+    if (left or top or width <= 900 or height <= 600 or scene.rect != rect
+            or scene.prepare.get('target') != {'kind': 'region', 'rect': rect}):
+        raise RecipeBlocked('the windowed pattern must keep its original centered recording region')
+
+    def placed(*, center=False):
+        rows = ctx.windows({'owned': True, 'title': '^putgd synthetic fixture$', 'placement_details': True})
+        if not rows and center:
+            return None  # the window manager can unmap it while restoring the window
+        if len(rows) != 1:
+            raise RecipeBlocked('the owned pattern window is missing or ambiguous')
+        window = rows[0]
+        if (not window.get('pid') or not window.get('start') or window['pid'] != scene.player['pid']
+                or window['start'] != scene.player['start'] or window.get('viewable') is not True
+                or window.get('override_redirect') is not False or window.get('scale') != 1):
+            raise RecipeBlocked('the visible X11 window must belong to this pattern player')
+        if window.get('fullscreen') is not False:
+            return None
+        box = [window[key] for key in ('x', 'y', 'width', 'height')]
+        if box != [(width - 900) // 2, (height - 600) // 2, 900, 600]:
+            if center:
+                scene.command('center')
+            return None
+        return window['window_id']
+
+    previous = None
+
+    def moving():
+        nonlocal previous
+        wid = placed(center=True)
+        if not wid:
+            previous = None
+            return False
+        screen = ctx.target.capture_image(0)
+        # Check the magenta margin on every side and motion below the timestamp.
+        if screen.size != (width, height) or not pattern_visible(
+                screen.crop((x - 4, y - 4, x + 644, y + 324)), [4, 4, 640, 320]):
+            previous = None
+            return False
+        stripe = screen.crop((x, y + 160, x + 640, y + 161)).tobytes()
+        before, previous = previous, (wid, stripe)
+        if before and before[0] == wid and before[1] != stripe:
+            return wid
+
+    scene.command('small')
+    try:
+        placed_id = ctx.wait(moving, 'the windowed bars move in the recording region', timeout=10)
+    except DriverFailed:
+        raise
+    except RecipeFailed as error:
+        raise RecipeBlocked('the moving pattern did not settle in its window') from error
+
+    @contextmanager
+    def before_start(_identity):
+        # Prepare raises the window and can change placement. Never record a different area.
+        if placed() != placed_id:
+            raise RecipeBlocked('the pattern window changed during recording preparation')
+        yield
+
+    return before_start
+
+
 @recipe('notification.recording-stopped', desktop_drawn=True, timeout=240, red=_banners_gone)
 def recording_stopped(ctx):
     from tools.lab.surface_driver.fixtures import recordings
+    windowed = ctx.profile.get('session') == 'x11' and ctx.profile.get('notification_server') == 'gnome-shell'
+    if windowed and (ctx.host != 'container' or ctx.placement != 'native' or ctx.destination != 'local'
+                     or not _gnome_shell(ctx)):
+        raise RecipeBlocked('the windowed stop check needs a private local GNOME X11 container and shell selector')
     if _plasma(ctx):
         _earlier_banners_away(ctx)
     _banners_on(ctx)
     ctx.fixture('destination')      # remembers the settings, and puts them back
     scene, scope = ctx.fixture('events.recording-source'), ctx._fixture_manager.scope
     scope.patch({'limits': {'maxFileBytes': 65 * 1024 ** 2}})
-    recording = recordings.started(scope, scene)
+    if windowed:
+        recording = recordings.started(scope, scene, watched=_windowed_stop_pattern(ctx, scene))
+    else:
+        recording = recordings.started(scope, scene)
     if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl':
         # Hyprland gives the review the place of a full-screen window that it covers, and a full-screen window covers the banners.
         scene.command('small')
@@ -2789,6 +2869,10 @@ def recording_stopped(ctx):
     ctx.expect(state['state'] == 'reviewing' and state.get('stopReason') == 'budget',
                'budget stop retains the exact recording for private review')
     _frame(ctx, 'after')
+    if windowed:
+        clip = recordings.actual_working(scope, recording)
+        ctx.expect(state.get('durationUs', 0) > 0 and ctx.shell('test -s ' + shlex.quote(clip))['returncode'] == 0,
+                   'the budget-stopped clip has recorded time and nonempty working media')
 
 
 @recipe('notification.incomplete-uploads', desktop_drawn=True, timeout=300, red=_banners_gone)
