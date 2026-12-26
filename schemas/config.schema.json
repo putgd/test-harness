@@ -1,0 +1,3054 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "actions",
+    "profiles",
+    "archive",
+    "naming",
+    "limits",
+    "retention",
+    "preferences"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "actions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "region",
+        "window",
+        "desktop",
+        "clipboard"
+      ],
+      "properties": {
+        "region": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "destination",
+            "profileId",
+            "shortcut"
+          ],
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "destination",
+            "profileId",
+            "shortcut"
+          ],
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "desktop": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "destination",
+            "profileId",
+            "shortcut"
+          ],
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "clipboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "destination",
+            "profileId",
+            "shortcut"
+          ],
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "edit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "destination",
+            "profileId",
+            "shortcut"
+          ],
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ],
+          "description": "Edit & upload: native region selection, then the on-demand editor. Optional; when absent it inherits the region output route with no hotkey."
+        },
+        "scroll": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "destination",
+            "profileId",
+            "shortcut"
+          ],
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "record": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "shortcut"
+          ],
+          "dependentRequired": {
+            "destination": ["profileId"],
+            "profileId": ["destination"]
+          },
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ],
+          "description": "Edit & upload: native region selection, then the on-demand editor. Optional; when absent it inherits the region output route with no hotkey."
+        },
+        "monitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "destination",
+            "profileId",
+            "shortcut"
+          ],
+          "properties": {
+            "destination": {
+              "enum": [
+                "upload",
+                "local",
+                "default"
+              ]
+            },
+            "profileId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "publicationMode": {
+              "type": "string",
+              "enum": [
+                "default",
+                "share",
+                "private"
+              ],
+              "default": "default"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profileId": {
+                    "type": "null"
+                  },
+                  "publicationMode": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          ],
+          "description": "Capture monitor: the monitor under the pointer, at its native size. Optional; when absent it copies the desktop output route with no hotkey."
+        },
+        "repeat": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Repeat last region: a hotkey only. It captures the rectangle of the last region capture again, with the region action's output. Optional; when absent it has no hotkey."
+        },
+        "text": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Copy text from region: a hotkey only. It copies the text and QR codes in a selected region and stores nothing, so it has no destination, archive or naming. Optional; when absent it has no hotkey."
+        },
+        "copyimage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Copy image from region: a hotkey only. It copies a selected region's PNG to the clipboard and stores nothing, so it has no destination, archive or naming. Optional; when absent it has no hotkey."
+        },
+        "scrolledit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Capture scrolling region & edit: a hotkey only. It starts a scrolling capture that opens in the image editor, with the edit action's output. Optional; when absent it has no hotkey."
+        },
+        "regionencrypted": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Capture region (encrypted): a hotkey only. It captures a region with encryption enabled on the region route without falling back to unencrypted upload. Optional; when absent it has no hotkey."
+        },
+        "uploadfiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Upload files…: a hotkey only. It opens the file upload picker on the file-upload route. Optional; when absent it has no hotkey."
+        },
+        "uploadencrypted": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Upload encrypted files…: a hotkey only. It opens the encrypted file upload picker without falling back to unencrypted upload. Optional; when absent it has no hotkey."
+        },
+        "album": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Make an album: a hotkey only. It opens the album composer on the current draft. Optional; when absent it has no hotkey."
+        },
+        "shorten": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {"shortcut": {"type": "string", "maxLength": 128}},
+          "description": "Shorten one web address from the clipboard. Unbound by default."
+        },
+        "albumimages": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["shortcut"],
+          "properties": {
+            "shortcut": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "description": "Make an album from images…: a hotkey only. It opens the image picker to add images to an album. Optional; when absent it has no hotkey."
+        }
+      }
+    },
+    "clipboardShortener": {
+      "type": ["string", "null"],
+      "maxLength": 64,
+      "description": "Saved shortener ID for the clipboard action. Null clears the selection."
+    },
+    "shorteners": {
+      "type": "array",
+      "maxItems": 32,
+      "description": "Shared shorteners. Store API keys in the system keychain.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "service", "baseUrl"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+          "label": {"type": "string", "minLength": 1, "maxLength": 128},
+          "service": {"enum": ["isgd", "vgd", "bitly", "tinyurl", "shortio", "shlink", "yourls", "kutt"]},
+          "baseUrl": {"type": "string", "format": "uri", "maxLength": 2048},
+          "domain": {"type": "string", "minLength": 1, "maxLength": 253},
+          "group": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+        },
+        "allOf": [
+          {"if": {"properties": {"service": {"const": "shortio"}}}, "then": {"required": ["domain"]}},
+          {"if": {"required": ["group"]}, "then": {"properties": {"service": {"const": "bitly"}}}},
+          {"if": {"required": ["domain"]}, "then": {"properties": {"service": {"enum": ["bitly", "tinyurl", "shortio"]}}}}
+        ]
+      }
+    },
+    "profiles": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "provider",
+          "settings",
+          "credentials"
+        ],
+        "if": {
+          "properties": {
+            "provider": {
+              "enum": [
+                "proton-drive",
+                "nextcloud",
+                "google-drive",
+                "dropbox",
+                "uguu",
+                "catbox",
+                "litterbox",
+                "imgur"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "encrypt": {
+              "properties": {
+                "mode": {
+                  "const": "off"
+                }
+              }
+            }
+          }
+        },
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "settings": {
+            "type": "object"
+          },
+          "shortener": {
+            "description": "ID of the shortener to use for public links. Omit to keep original links.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "otherUploads": {
+            "description": "Other uploads go to: for a destination that takes only some files (an image host), the ID of another saved destination that takes the rest. Text, other files, video recordings, encrypted links and albums this destination can't take go there instead. That destination has no otherUploads of its own.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "encrypt": {
+            "description": "Encrypted links (#2079): this destination's default for new uploads. off (the default when absent), on, or passphrase, whose passphrase is kept under passphraseCredentials like any other secret.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "enum": [
+                  "off",
+                  "on",
+                  "passphrase"
+                ]
+              },
+              "passphraseCredentials": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mode",
+                  "reference"
+                ],
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "keychain",
+                      "session"
+                    ]
+                  },
+                  "reference": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 256
+                  }
+                },
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "keychain"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "reference": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "reference": {
+                      "type": "null"
+                    }
+                  }
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "passphrase"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "mode",
+                "passphraseCredentials"
+              ]
+            }
+          },
+          "credentials": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode",
+              "reference"
+            ],
+            "properties": {
+              "mode": {
+                "enum": [
+                  "keychain",
+                  "session"
+                ]
+              },
+              "reference": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 256
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "keychain"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "reference": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "reference": {
+                      "type": "null"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "s3"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/s3Settings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "proton-drive"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/protonSettings"
+                },
+                "credentials": {
+                  "properties": {
+                    "mode": {
+                      "const": "keychain"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "backblaze-b2"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/b2Settings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "cloudflare-r2"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/r2Settings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "custom-http"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/customHttpSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "sftp"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/sftpSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "gcs"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/gcsSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "google-drive"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/googleDriveSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "dropbox"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/dropboxSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "uguu"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/uguuSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "catbox"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/catboxSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "litterbox"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/litterboxSettings"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "const": "imgur"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "settings": {
+                  "$ref": "#/$defs/imgurSettings"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keepUploads",
+        "root",
+        "folders"
+      ],
+      "properties": {
+        "keepUploads": {
+          "description": "Save a local copy of new captures and imports, independently of upload routing. With no destination and this disabled, the action is rejected before acquisition.",
+          "type": "boolean"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?:/|[A-Za-z]:[\\\\/])"
+        },
+        "folders": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "images",
+            "videos",
+            "text",
+            "other"
+          ],
+          "properties": {
+            "images": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "^(?:/|[A-Za-z]:[\\\\/])"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "videos": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "^(?:/|[A-Za-z]:[\\\\/])"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "^(?:/|[A-Za-z]:[\\\\/])"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "other": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "^(?:/|[A-Za-z]:[\\\\/])"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "naming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "collisionPolicy"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "generated",
+            "original",
+            "template"
+          ]
+        },
+        "collisionPolicy": {
+          "enum": [
+            "rename",
+            "skip",
+            "overwrite"
+          ]
+        },
+        "randomStyle": {
+          "enum": [
+            "uuid",
+            "string"
+          ],
+          "description": "Random names: a UUID, or a random string of randomLength characters.",
+          "default": "uuid"
+        },
+        "randomLength": {
+          "type": "integer",
+          "minimum": 4,
+          "maximum": 64,
+          "description": "Characters in a random-string name, before the extension.",
+          "default": 12
+        },
+        "randomUppercase": {
+          "type": "boolean",
+          "description": "Random-string names may use capital letters as well as lowercase letters.",
+          "default": true
+        },
+        "randomDigits": {
+          "type": "boolean",
+          "description": "Random-string names may use the digits 0-9.",
+          "default": true
+        },
+        "fileTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?:[^{}\\\\/\\u0000-\\u001f\\u007f-\\u009f]|\\{(?:name|ext|yyyy|MM|dd|HH|mm|ss|uuid)\\})+(?![\\s\\S])",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "description": "Literal text and filename tokens only; SettingsService also validates each rendered filename. Time tokens use local action time.",
+          "default": "{name}.{ext}"
+        },
+        "captureTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?:[^{}\\\\/\\u0000-\\u001f\\u007f-\\u009f]|\\{(?:name|ext|yyyy|MM|dd|HH|mm|ss|uuid)\\})+(?![\\s\\S])",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "description": "Literal text and filename tokens only; SettingsService also validates each rendered filename. Time tokens use local action time.",
+          "default": "Screen-Capture-{yyyy}-{MM}-{dd}-{HH}-{mm}-{ss}.{ext}"
+        },
+        "imageTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?:[^{}\\\\/\\u0000-\\u001f\\u007f-\\u009f]|\\{(?:name|ext|yyyy|MM|dd|HH|mm|ss|uuid)\\})+(?![\\s\\S])",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "description": "Literal text and filename tokens only; SettingsService also validates each rendered filename. Time tokens use local action time.",
+          "default": "Image-{yyyy}-{MM}-{dd}-{HH}-{mm}-{ss}.{ext}"
+        },
+        "textTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?:[^{}\\\\/\\u0000-\\u001f\\u007f-\\u009f]|\\{(?:name|ext|yyyy|MM|dd|HH|mm|ss|uuid)\\})+(?![\\s\\S])",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "description": "Literal text and filename tokens only; SettingsService also validates each rendered filename. Time tokens use local action time.",
+          "default": "Text-{yyyy}-{MM}-{dd}-{HH}-{mm}-{ss}.{ext}"
+        },
+        "recordingTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?:[^{}\\\\/\\u0000-\\u001f\\u007f-\\u009f]|\\{(?:name|ext|yyyy|MM|dd|HH|mm|ss|uuid)\\})+(?![\\s\\S])",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "description": "Literal text and filename tokens only; SettingsService also validates each rendered filename. Time tokens use local action time.",
+          "default": "Screen-Recording-{yyyy}-{MM}-{dd}-{HH}-{mm}-{ss}.{ext}"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxFiles",
+        "pendingOperations",
+        "concurrentUploads",
+        "maxFileBytes",
+        "maxBatchBytes",
+        "pendingArtifactBytes",
+        "clipboardTextBytes",
+        "imagePixels",
+        "imageBytes"
+      ],
+      "properties": {
+        "maxFiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "pendingOperations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "concurrentUploads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "maxFileBytes": {
+          "oneOf": [
+            {"type": "integer", "minimum": 1, "maximum": 1099511627776},
+            {"const": "auto"},
+            {"type": "null"}
+          ],
+          "default": "auto",
+          "description": "Largest imported file. Bytes, \"auto\" (no byte limit of put.gd's own) or null for no limit. The destination's maximum object size and free disk space, less a system reserve of min(15% of the filesystem, 4 GiB) and at least 1 GiB, always apply. A saved 2147483648 (the former default) reads as \"auto\"."
+        },
+        "maxBatchBytes": {
+          "oneOf": [
+            {"type": "integer", "minimum": 1, "maximum": 1099511627776},
+            {"const": "auto"},
+            {"type": "null"}
+          ],
+          "default": "auto",
+          "description": "Largest combined batch. Bytes, \"auto\" (no byte limit of put.gd's own) or null for no limit. The destination's maximum object size and free disk space, less a system reserve of min(15% of the filesystem, 4 GiB) and at least 1 GiB, always apply. A saved 2147483648 (the former default) reads as \"auto\"."
+        },
+        "pendingArtifactBytes": {
+          "oneOf": [
+            {"type": "integer", "minimum": 1, "maximum": 1099511627776},
+            {"const": "auto"},
+            {"type": "null"}
+          ],
+          "default": "auto",
+          "description": "Most acquired content waiting on disk. Bytes, \"auto\" (no byte limit of put.gd's own) or null for no limit. The destination's maximum object size and free disk space, less a system reserve of min(15% of the filesystem, 4 GiB) and at least 1 GiB, always apply. A saved 2147483648 (the former default) reads as \"auto\"."
+        },
+        "clipboardTextBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1099511627776
+        },
+        "imagePixels": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "imageBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1099511627776
+        },
+        "pendingImageBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1099511627776,
+          "default": 67108864,
+          "description": "Total decoded image bytes admitted for queued/encoding jobs; released after persistence or cancellation. Does not bound total RSS."
+        },
+        "recordingAnimationSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "default": 60,
+          "description": "Retained duration allowed for animated GIF/WebP recording exports."
+        },
+        "recordingAnimationEdge": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 16384,
+          "default": 1280,
+          "description": "Output long edge allowed for animated GIF/WebP recording exports; set maxEdge on the recording to downscale explicitly."
+        }
+      }
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "failedArtifactDays",
+        "recentActivityLimit",
+        "previewCacheBytes",
+        "historyRetentionDays"
+      ],
+      "properties": {
+        "failedArtifactDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 36500
+        },
+        "recentActivityLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "keepHistoryThumbnails": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep thumbnails and video posters with History outside the rolling preview limit."
+        },
+        "unlimitedPreviews": {
+          "type": "boolean",
+          "default": false,
+          "description": "Lift the rolling limit while preserving the free disk reserve. Zero previewCacheBytes still disables writes."
+        },
+        "previewCacheBytes": {
+          "type": "integer",
+          "default": 1073741824,
+          "minimum": 0,
+          "maximum": 1099511627776
+        },
+        "historyRetentionDays": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 36500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "logDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "default": 14,
+          "description": "Days to keep persistent log files (docs/design/diagnostics.md). Omitted means 14."
+        },
+        "logBytes": {
+          "type": "integer",
+          "minimum": 1048576,
+          "maximum": 1073741824,
+          "default": 52428800,
+          "description": "Total bytes of persistent log files; the oldest files go first. Omitted means 50 MiB."
+        }
+      }
+    },
+    "preferences": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "notifications",
+        "launchAtLogin"
+      ],
+      "properties": {
+        "notifications": {
+          "type": "boolean"
+        },
+        "launchAtLogin": {
+          "type": "boolean"
+        },
+        "uploadClipboardBehavior": {
+          "enum": [
+            "each_link",
+            "list"
+          ],
+          "default": "each_link",
+          "description": "Copy every successful upload link individually as it becomes available, or one ordered list after overlapping uploads settle. Omitted legacy settings use each_link."
+        },
+        "linkFormat": {
+          "enum": [
+            "link",
+            "markdown",
+            "html"
+          ],
+          "default": "link",
+          "description": "How automatically copied links and Copy result are written: the bare link, Markdown (an image for pictures a browser shows, otherwise a named link) or HTML (<img> or <a>). Omitted settings use link."
+        },
+        "mainCaptureAction": {
+          "enum": ["region", "edit", "window", "monitor", "desktop", "scroll"],
+          "default": "region",
+          "description": "The main capture button in the Silver window header. Each action keeps its own output settings."
+        },
+        "regionSelectionMode": {
+          "enum": [
+            "live",
+            "screenshot_first"
+          ],
+          "default": "live",
+          "description": "How region capture shows the screen while you drag. live keeps the desktop updating (an open menu must close first); screenshot_first captures every monitor before the selector opens and cuts the region from that frozen frame, so open menus are included. Recording region selection is always live. Omitted means live."
+        },
+        "historyPreviewQuality": {
+          "enum": ["low", "high"],
+          "default": "high",
+          "description": "Long edge of new cached History image previews. Low uses 256 px and high allows up to 1280 px. Zero previewCacheBytes disables both."
+        },
+        "captureDelaySeconds": {
+          "enum": [0, 3, 5, 10],
+          "default": 0,
+          "description": "Seconds the tray and the dashboard wait before a region, window, monitor or desktop capture, a repeat of the last region, or Capture region & edit. A countdown shows meanwhile and can be cancelled. Hotkey captures are immediate unless captureDelayShortcuts is true, and session requests pass their own delaySeconds. Omitted means 0."
+        },
+        "captureDelayShortcuts": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether captures started by a hotkey also wait captureDelaySeconds. Omitted means false: hotkey captures are immediate."
+        },
+        "scrollCaptureMaxHeight": {"type": "integer", "minimum": 2000, "maximum": 60000, "default": 30000},
+        "scrollCaptureFromTop": {"type": "boolean", "default": false, "description": "Auto-scroll goes to the top of the page first, when it begins before anything has moved. Omitted means false."},
+        "scrollCaptureAutoScroll": {"type": "boolean", "default": false, "description": "A scrolling capture starts with auto-scroll on (put.gd turns the page). Omitted means false: the capture waits for you to scroll."},
+        "recordingFrameRate": {
+          "enum": [
+            30,
+            60
+          ],
+          "default": 30,
+          "description": "Frames per second for screen recordings that don't ask for a rate. 60 is smoother and takes about twice the conversion and encoding work; while a recording runs, put.gd lowers the rate (60 to 30, 30 to 15) when the computer can't keep up. Omitted means 30."
+        },
+        "recordingMicrophone": {
+          "type": "boolean",
+          "default": false,
+          "description": "The microphone toggle on the recording bar, remembered between recordings started from the tray, the dashboard or the hotkey. The microphone is opened only while the toggle is on and released when the recording stops. Omitted means off."
+        },
+        "recordingMicrophoneDevice": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+          "default": "",
+          "description": "The input device recordings narrate from, by its sound-server source name as recording.microphones lists it. Empty or omitted means the system default input. The monitor of an output is never used as a microphone."
+        },
+        "recordingClickHighlights": {
+          "type": "boolean",
+          "default": false,
+          "description": "Draw a ring at the pointer on each click in recordings, where the desktop offers the clicks (recording.capabilities reports it). Omitted means off."
+        },
+        "unhingedMode": {
+          "type": "boolean",
+          "default": false,
+          "description": "Unhinged mode: text recognition, recording encode, video posters and History previews use every CPU core instead of a share of them, at normal priority, so heavy work finishes sooner and other apps may slow down meanwhile. Memory limits stay, scaled to the memory available. Omitted means off."
+        },
+        "fileManagerFolders": {
+          "enum": [
+            "zip",
+            "files"
+          ],
+          "default": "zip",
+          "description": "How a folder chosen with Upload with put.gd in a file manager uploads: zip makes one <folder name>.zip and one link; files uploads every file in it (symlinks skipped). In files mode the file limit (limits.maxFiles, up to 10,000) counts the expanded files. Omitted means zip."
+        },
+        "fileManagerMenu": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the AppImage adds Upload with put.gd and Upload encrypted with put.gd to your file managers' right-click menus (per-user files it writes and removes). DEB and RPM installs add system-wide entries that are always on. Omitted means true."
+        },
+        "commandLineTools": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the AppImage manages putgd and putgd-cli command shims in ~/.local/bin. Backs off automatically if a native system install is present, and never overwrites non-managed or edited files. Omitted means true."
+        },
+        "unlockCredentialsAtStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read saved keychain credentials once when put.gd starts. A locked desktop keyring shows its own unlock prompt then; uploads and hotkeys never unlock. Omitted means true."
+        },
+        "annotationDefaults": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "photo": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "arrow": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "line": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "pen": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "rectangle": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "ellipse": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "step": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/annotationColor"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 16,
+                      "maximum": 256
+                    }
+                  }
+                },
+                "highlighter": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/annotationColor"
+                    }
+                  }
+                },
+                "text": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/annotationColor"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 8,
+                      "maximum": 200
+                    },
+                    "font": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100,
+                      "pattern": "\\S"
+                    }
+                  }
+                },
+                "blur": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "size": {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 64
+                    },
+                    "pixelate": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            },
+            "video": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "arrow": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "line": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "pen": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "rectangle": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "ellipse": {
+                  "$ref": "#/$defs/annotationStroke"
+                },
+                "step": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/annotationColor"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 16,
+                      "maximum": 256
+                    }
+                  }
+                },
+                "highlighter": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/annotationColor"
+                    }
+                  }
+                },
+                "text": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "color": {
+                      "$ref": "#/$defs/annotationColor"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 8,
+                      "maximum": 200
+                    }
+                  }
+                },
+                "blur": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "size": {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 64
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "editorRecentColors": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "pattern": "^#[0-9a-f]{6}$"
+          },
+          "description": "Custom colors recently picked in the editor, most recent first. Written by put.gd."
+        },
+        "textRecognitionEngine": {
+          "type": "string",
+          "enum": ["tesseract", "paddle"],
+          "default": "paddle",
+          "description": "Copy text, Quick redact and sensitive-text checks use bundled PaddleOCR by default. Only an omitted choice allows Tesseract fallback if PaddleOCR is unavailable."
+        },
+        "textRecognitionLanguages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "^[a-z]{3,4}(_[a-z0-9]+){0,2}$",
+            "not": {"enum": ["osd", "equ"]}
+          },
+          "description": "Languages Copy text reads, as Tesseract language identifiers (eng, deu, chi_sim), in order. A language whose data is not installed is skipped when another loads. Omitted means the desktop locale's language when its data is installed, then English."
+        },
+        "quickRedactTerms": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": {"pattern": "[\\r\\n\u2028\u2029]"}
+          },
+          "description": "Words or phrases Quick redact's My redaction list suggests covering, matched case-insensitively against recognized text. Never uploaded, logged or written to diagnostics bundles. Omitted means no list. Each entry: a word is 1 to 100 code points after trimming, on one line (no line feed, carriage return, U+2028 or U+2029), and has a letter or digit. The editor applies these rules and its answer is authoritative; the schema only keeps the line-break rule."
+        },
+        "quickRedactPatterns": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "not": {"pattern": "[\\r\\n\u2028\u2029]"}
+          },
+          "description": "Regular expressions (PCRE2 syntax, case as written) Quick redact's My redaction list suggests covering. A pattern is matched against each recognized line and against each pair of consecutive lines joined by a line feed, so ALPHA\\nBETA can match two lines. Never uploaded, logged or written to diagnostics bundles. Omitted means no patterns. Each entry: a pattern is 1 to 500 code points as written (never trimmed: its spaces can matter), on one line (no raw line feed, carriage return, U+2028 or U+2029; write \\n in the pattern to match a line break), compiles, and does not match empty text. The editor applies these rules and its answer is authoritative."
+        },
+        "sensitiveTextCheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "anyOf": [{"required": ["kinds"]}, {"required": ["categories"]}],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "kinds": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "email": {"enum": ["off", "warn", "redact"]},
+                "phone": {"enum": ["off", "warn", "redact"]},
+                "ip": {"enum": ["off", "warn", "redact"]},
+                "card": {"enum": ["off", "warn", "redact"]},
+                "key": {"enum": ["off", "warn", "redact"]},
+                "name": {"enum": ["off", "warn", "redact"]},
+                "list": {"enum": ["off", "warn", "redact"]}
+              }
+            },
+            "categories": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 7,
+              "uniqueItems": true,
+              "items": {"enum": ["email", "phone", "ip", "card", "key", "name", "list"]}
+            }
+          },
+          "description": "Check captures for sensitive text before uploading (#1804, #1820). With enabled true, an image capture going to a destination has its text recognized first, with Quick redact's rules. Each kind in kinds is off (not looked for), warn (put.gd asks before uploading: Redact and upload, Upload anyway, Cancel) or redact (what is found is covered and the capture uploads without asking). Redact covers only text put.gd detected; recognition can miss text. A prompt opens only for warn matches left, or when the check can't finish, whatever the kinds say; Upload anyway keeps the automatic covers. A kind not in kinds follows categories, #1804's older list, where each named kind is warn; without categories, card, key and list are warn and the rest off. Omitted means off. Recognized text is never stored, logged or written to diagnostics."
+        },
+        "captureStyle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "backdrop": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind"],
+              "properties": {
+                "kind": {"enum": ["color", "gradient", "picture", "none"]},
+                "color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
+                "colorEnd": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
+                "picture": {"type": "string", "minLength": 1, "maxLength": 4096}
+              }
+            },
+            "padding": {"enum": ["small", "medium", "large"], "default": "medium"},
+            "corners": {"type": "boolean", "default": true},
+            "shadow": {"type": "boolean", "default": true}
+          },
+          "description": "Capture style (#1893): with enabled true, still captures (region, window, monitor, desktop, Repeat last region and scrolling captures) are placed on a canvas with padding, a backdrop, rounded corners and a soft shadow before they upload or are saved locally. The captured pixels are not changed. backdrop.kind is color (color), gradient (color to colorEnd at 135 degrees), picture (an absolute path to a PNG or JPEG, scaled to cover) or none (transparent). padding is proportional to the capture's shorter edge. Omitted or enabled false means off: every output stays exactly as without this option."
+        },
+        "appearance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["theme"],
+          "description": "The settings and history windows' colours. Omitted means {\"theme\": \"system\"}.",
+          "properties": {
+            "theme": {
+              "enum": ["system", "dark", "light"],
+              "default": "system",
+              "description": "system follows the desktop's light or dark preference live; dark and light fix the scheme. The tray icon follows the panel's colour either way."
+            },
+            "accent": {
+              "type": "null",
+              "default": null,
+              "description": "Reserved for a custom accent colour (phase 2 of #60). null is the built-in accent."
+            },
+            "overrides": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["dark", "light"],
+              "description": "Reserved for per-colour overrides of each scheme (phase 2 of #60). Both stay empty until then.",
+              "properties": {
+                "dark": {"type": "object", "maxProperties": 0},
+                "light": {"type": "object", "maxProperties": 0}
+              }
+            }
+          }
+        },
+        "updates": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The daily check for a newer version (#293). It sends one request to app.put.gd with no identifying details and compares versions on this computer. Omitted means {\"check\": true, \"channel\": \"build\", \"versionCount\": true}.",
+          "properties": {
+            "check": {
+              "type": "boolean",
+              "default": true,
+              "description": "Check once a day. Stable builds notify once per new version; nightly builds only show it in Settings. Development and source builds never check."
+            },
+            "channel": {
+              "enum": ["build", "stable", "nightly"],
+              "default": "build",
+              "description": "build follows this installation's own channel (release candidates follow stable); stable or nightly choose one."
+            },
+            "versionCount": {
+              "type": "boolean",
+              "default": true,
+              "description": "Send app.put.gd an anonymous version count once a day: this version and five booleans (first this week, first this month, first ever, updated, counted last month), with no identifier and no system details; app.put.gd keeps no request or IP address. Development and source builds, sessions with PUTGD_VERSION_COUNT=0 and computers with /etc/putgd/version-count-off never send."
+            }
+          }
+        },
+        "diagnostics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["debugLogging"],
+          "properties": {
+            "debugLogging": {
+              "type": "boolean",
+              "default": false,
+              "description": "Keep debug records in the persistent log. put.gd turns this off again 24 hours after it was turned on. AWS SDK trace logging is never enabled."
+            },
+            "packageFolder": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "pattern": "^/",
+              "description": "The folder Settings → Create diagnostics package last saved to. Omitted or null means <archive root>/diagnostics. Written by put.gd."
+            }
+          }
+        }
+      }
+    },
+    "captureDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "destination",
+        "profileId",
+        "publicationMode"
+      ],
+      "properties": {
+        "destination": {
+          "enum": [
+            "upload",
+            "local"
+          ]
+        },
+        "profileId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publicationMode": {
+          "enum": [
+            "default",
+            "share",
+            "private"
+          ]
+        }
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://put.gd/schemas/config.schema.json",
+  "title": "put.gd non-secret configuration",
+  "$defs": {
+    "annotationColor": {
+      "type": "string",
+      "pattern": "^#[a-fA-F0-9]{6}$",
+      "maxLength": 7
+    },
+    "annotationStroke": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "color": {
+          "$ref": "#/$defs/annotationColor"
+        }
+      }
+    },
+    "s3Settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bucket",
+        "region",
+        "endpoint",
+        "objectPrefix",
+        "storageClass",
+        "aclMode",
+        "publicUrlBase",
+        "addressing",
+        "connectTimeoutMs",
+        "requestTimeoutMs",
+        "lowSpeedBytesPerSecond",
+        "lowSpeedTimeSeconds"
+      ],
+      "properties": {
+        "linkMode": {"enum": ["public", "presigned"], "default": "public"},
+        "linkValidityDays": {"type": "integer", "minimum": 1, "maximum": 7, "default": 7},
+        "bucket": {
+          "type": "string",
+          "maxLength": 63,
+          "minLength": 3
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "endpoint": {
+          "type": "string",
+          "pattern": "^(https://|http://(127\\.[0-9.]+|\\[::1\\]))"
+        },
+        "objectPrefix": {
+          "type": "string",
+          "maxLength": 1022,
+          "description": "UTF-8 byte length is limited to 1022; adapter enforces the final 1024-byte object key limit."
+        },
+        "storageClass": {
+          "enum": [
+            "STANDARD",
+            "REDUCED_REDUNDANCY",
+            "STANDARD_IA",
+            "ONEZONE_IA",
+            "INTELLIGENT_TIERING",
+            "GLACIER",
+            "DEEP_ARCHIVE",
+            "GLACIER_IR"
+          ]
+        },
+        "aclMode": {
+          "enum": [
+            "public-read",
+            "omit"
+          ]
+        },
+        "publicUrlBase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Absolute HTTPS URL without credentials/query/fragment, or literal-loopback HTTP. An encoded base path is preserved. Null derives from effective S3 addressing."
+        },
+        "addressing": {
+          "enum": [
+            "path",
+            "virtual",
+            "auto"
+          ],
+          "description": "auto uses virtual only for AWS hosts and undotted bucket names; path supports dotted buckets; virtual rejects dotted names and literal IP endpoints."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "lowSpeedBytesPerSecond": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "lowSpeedTimeSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      }
+    },
+    "b2Settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Backblaze B2 native API destination (#282). The provider validator is authoritative.",
+      "required": [
+        "apiUrl",
+        "bucket",
+        "objectPrefix",
+        "linkMode",
+        "linkValidityDays",
+        "publicUrlBase",
+        "connectTimeoutMs",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "apiUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "default": "https://api.backblazeb2.com",
+          "description": "B2 authorization endpoint: HTTPS, or literal-loopback HTTP for local fixtures."
+        },
+        "bucket": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{6,63}$",
+          "description": "Existing B2 bucket name; names starting with b2- are reserved."
+        },
+        "objectPrefix": {
+          "type": "string",
+          "maxLength": 900
+        },
+        "linkMode": {
+          "enum": [
+            "public",
+            "authorized"
+          ],
+          "default": "public",
+          "description": "public: the friendly URL of an allPublic bucket. authorized: a download-authorization token for exactly the file name."
+        },
+        "linkValidityDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7,
+          "default": 7
+        },
+        "publicUrlBase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "maxLength": 2048,
+          "description": "Optional link domain, for public buckets only."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "r2Settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Cloudflare R2 destination (#1678). Requests go to https://ACCOUNT[.eu|.fedramp].r2.cloudflarestorage.com with region auto and path addressing. The provider validator is authoritative.",
+      "required": [
+        "accountId",
+        "jurisdiction",
+        "bucket",
+        "objectPrefix",
+        "linkMode",
+        "linkValidityDays",
+        "publicUrlBase",
+        "connectTimeoutMs",
+        "requestTimeoutMs",
+        "lowSpeedBytesPerSecond",
+        "lowSpeedTimeSeconds"
+      ],
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}(?![\\s\\S])",
+          "description": "The account ID from R2 overview, Account details."
+        },
+        "jurisdiction": {
+          "enum": [
+            "default",
+            "eu",
+            "fedramp"
+          ],
+          "default": "default"
+        },
+        "bucket": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9](?![\\s\\S])"
+        },
+        "objectPrefix": {
+          "type": "string",
+          "maxLength": 1022
+        },
+        "linkMode": {
+          "enum": [
+            "public",
+            "presigned"
+          ],
+          "default": "presigned",
+          "description": "public needs the bucket's r2.dev address or a custom domain in publicUrlBase."
+        },
+        "linkValidityDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7,
+          "default": 7
+        },
+        "publicUrlBase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "maxLength": 2048
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lowSpeedBytesPerSecond": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lowSpeedTimeSeconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "customHttpRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "secret"
+      ],
+      "description": "A header, URL parameter or form field. A secret row carries its name only: its value is in the credential store.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "secret": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      },
+      "if": {
+        "properties": {
+          "secret": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "value"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "value"
+        ]
+      }
+    },
+    "customHttpSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Custom HTTP uploader destination (#1361): one request, described by hand or imported from a ShareX .sxcu file. The provider validator is authoritative.",
+      "required": [
+        "accepts",
+        "allowInsecureHttp",
+        "arguments",
+        "body",
+        "connectTimeoutMs",
+        "data",
+        "dataSecret",
+        "deletionUrl",
+        "errorMessage",
+        "fileFormName",
+        "headers",
+        "parameters",
+        "requestMethod",
+        "requestTimeoutMs",
+        "requestUrl",
+        "responseUrl",
+        "secrets",
+        "thumbnailUrl"
+      ],
+      "properties": {
+        "requestMethod": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH"
+          ],
+          "default": "POST"
+        },
+        "requestUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Where uploads are sent: HTTPS, or HTTP to a literal loopback host, without a query (use parameters). {filename} may fill part of the path. Empty until the destination is set up."
+        },
+        "allowInsecureHttp": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow plain HTTP to a host other than loopback. Files and credentials then travel unencrypted."
+        },
+        "accepts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "image",
+              "text",
+              "file"
+            ]
+          },
+          "description": "What the destination takes; file covers everything."
+        },
+        "body": {
+          "enum": [
+            "none",
+            "multipart",
+            "form",
+            "json",
+            "xml",
+            "binary"
+          ],
+          "default": "multipart"
+        },
+        "fileFormName": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "The multipart field that carries the file; empty sends form fields only."
+        },
+        "headers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/customHttpRow"
+          }
+        },
+        "parameters": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/customHttpRow"
+          }
+        },
+        "arguments": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/customHttpRow"
+          }
+        },
+        "secrets": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "Named stored values with no row of their own, used as {secret:secrets/name} in the request URL or the deletion URL. Names only.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "secret"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              "secret": {
+                "const": true
+              }
+            }
+          }
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "The JSON or XML body text; empty when dataSecret is true."
+        },
+        "dataSecret": {
+          "type": "boolean",
+          "default": false,
+          "description": "The body text is a secret kept in the credential store."
+        },
+        "responseUrl": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Where the reply holds the link, such as {json:files[0].url}; empty when the whole reply is the link."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Optional thumbnail link."
+        },
+        "deletionUrl": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Optional deletion URL; without one an upload cannot be deleted from History."
+        },
+        "errorMessage": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Optional text shown when the server refuses an upload."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "sftpSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "SFTP destination (#1871): the user's own OpenSSH client carries put.gd's SFTP client. The provider validator is authoritative.",
+      "required": [
+        "folder",
+        "hostKeyFingerprint",
+        "publicUrlBase",
+        "server",
+        "user"
+      ],
+      "properties": {
+        "server": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "host, host:port, [v6]:port or a Host alias from ~/.ssh/config; empty while it is being set up"
+        },
+        "user": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Empty: the user ssh would pick"
+        },
+        "folder": {
+          "type": "string",
+          "description": "The folder on the server; a relative path starts in the login folder"
+        },
+        "publicUrlBase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The HTTPS address the folder is served at, or null for uploads without links"
+        },
+        "hostKeyFingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z0-9-]{1,32} SHA256:[A-Za-z0-9+/]{43}$",
+          "description": "The host key trusted in put.gd's own known_hosts, as TYPE SHA256:…"
+        },
+        "keyFile": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096,
+          "description": "Optional (#1892): the private SSH key file passed to ssh with -i and IdentitiesOnly=yes, as an absolute path; absent or null uses the agent and ~/.ssh/config"
+        }
+      }
+    },
+    "gcsSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Google Cloud Storage JSON API v1 destination (#2339). The provider validator is authoritative.",
+      "required": [
+        "apiUrl",
+        "bucket",
+        "objectPrefix",
+        "linkMode",
+        "linkValidityDays",
+        "publicUrlBase",
+        "storageClass",
+        "connectTimeoutMs",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "apiUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "default": "https://storage.googleapis.com",
+          "description": "Official GCS JSON API endpoint (https://storage.googleapis.com), or literal-loopback HTTP for local fixtures."
+        },
+        "bucket": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 222,
+          "description": "Existing GCS bucket name (lowercase letters, digits, hyphens, underscores, or verified domain dots)."
+        },
+        "objectPrefix": {
+          "type": "string",
+          "maxLength": 900
+        },
+        "linkMode": {
+          "enum": [
+            "public",
+            "signed"
+          ],
+          "default": "public",
+          "description": "public: direct URL on storage.googleapis.com or Link domain. signed: V4 signed URL (GOOG4-RSA-SHA256) expiring in linkValidityDays."
+        },
+        "linkValidityDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7,
+          "default": 7
+        },
+        "publicUrlBase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "maxLength": 2048,
+          "description": "Optional link domain, applied when linkMode is public."
+        },
+        "storageClass": {
+          "enum": [
+            "DEFAULT",
+            "STANDARD",
+            "NEARLINE",
+            "COLDLINE",
+            "ARCHIVE"
+          ],
+          "default": "DEFAULT"
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "googleDriveSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiUrl",
+        "accountId",
+        "accountName",
+        "folderId",
+        "folderName",
+        "shareByDefault",
+        "connectTimeoutMs",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "apiUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "default": "https://www.googleapis.com",
+          "description": "Google Drive API origin. Production accepts only https://www.googleapis.com; tests may use a literal loopback HTTP fixture."
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^$|^[A-Za-z0-9._@+-]{1,256}$",
+          "description": "Stable Google Drive account identifier (about.user.permissionId) for account-change detection and credential binding."
+        },
+        "accountName": {
+          "type": "string",
+          "maxLength": 256,
+          "not": {
+            "pattern": "[\\u0000-\\u001F\\u007F]"
+          },
+          "description": "Display hint shown as Signed in as in Destinations; never a credential."
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^$|^[A-Za-z0-9_-]{1,256}$",
+          "description": "Google Drive target folder ID, 'root' for My Drive (root), or empty when not yet chosen."
+        },
+        "folderName": {
+          "type": "string",
+          "maxLength": 255,
+          "not": {
+            "pattern": "[\\u0000-\\u001F\\u007F]"
+          },
+          "description": "Display hint for folderId; uploads always target folderId."
+        },
+        "shareByDefault": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true, uploads create a public read-only share link; when false, uploads stay private unless overridden in Save & share."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "uguuSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "server",
+        "allowInsecureHttp",
+        "connectTimeoutMs",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "server": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Base address of a self-hosted nokonoko/Uguu install, such as https://files.example.com; uploads go to <server>/upload.php, the script Uguu's own upload page posts to. Empty until the user enters it. https://, or http:// only with allowInsecureHttp (or to a literal loopback test fixture); no username, query, fragment, trailing / or /upload."
+        },
+        "allowInsecureHttp": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow a plain http:// server address on another computer, as WebDAV and the custom uploader allow it."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "dropboxSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiUrl",
+        "accountId",
+        "accountName",
+        "folderPath",
+        "folderName",
+        "shareByDefault",
+        "connectTimeoutMs",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "apiUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "default": "https://api.dropboxapi.com",
+          "description": "Dropbox API origin. Production accepts only https://api.dropboxapi.com; tests may use a literal loopback HTTP fixture."
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^$|^[A-Za-z0-9:._@+-]{1,256}$",
+          "description": "Stable Dropbox account identifier (account_id, e.g. dbid:...) for account-change detection and credential binding."
+        },
+        "accountName": {
+          "type": "string",
+          "maxLength": 256,
+          "not": {
+            "pattern": "[\\u0000-\\u001F\\u007F]"
+          },
+          "description": "Display hint shown as Signed in as in Destinations; never a credential."
+        },
+        "folderPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "not": {
+            "pattern": "[\\u0000-\\u001F\\u007F\\\\]"
+          },
+          "description": "Dropbox subfolder path inside the App folder (/Apps/put.gd), such as /Screenshots, or empty for the App folder root."
+        },
+        "folderName": {
+          "type": "string",
+          "maxLength": 255,
+          "not": {
+            "pattern": "[\\u0000-\\u001F\\u007F]"
+          },
+          "description": "Display hint for folderPath; uploads always target folderPath."
+        },
+        "shareByDefault": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true, uploads create a public read-only Dropbox share link; when false, uploads stay private unless overridden in Save & share."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "catboxSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiUrl",
+        "useUserhash",
+        "connectTimeoutMs",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "apiUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "default": "https://catbox.moe/user/api.php",
+          "description": "Catbox API address. Production accepts only https://catbox.moe/user/api.php; tests may use a literal loopback HTTP fixture."
+        },
+        "useUserhash": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, uploads carry the userhash kept in the keychain (never in this file): files are permanent and History can delete them. When false, uploads are anonymous: kept until 2 years without views, and they can't be deleted."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "imgurSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "account",
+        "browser"
+      ],
+      "properties": {
+        "account": {
+          "type": "string",
+          "enum": [
+            "anonymous",
+            "signedIn"
+          ],
+          "default": "anonymous",
+          "description": "anonymous uploads without an account (Imgur may remove them); signedIn uploads to the Imgur account signed in to put.gd's own browser profile for this destination. That profile keeps Imgur's sign-in cookie on disk, private to you (0700), the one place put.gd keeps a sign-in outside the credential store."
+        },
+        "browser": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "chromium",
+            "firefox"
+          ],
+          "default": "auto",
+          "description": "Which installed browser uploads: auto prefers a Chromium-family browser (Chromium, Chrome, Brave, Edge, Vivaldi), then Firefox."
+        },
+        "browserPath": {
+          "type": "string",
+          "maxLength": 4096,
+          "default": "",
+          "description": "An absolute path to the browser's program, or empty for the one found on PATH."
+        },
+        "uploadUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "default": "https://imgur.com/upload",
+          "description": "Imgur's upload page. Production accepts only https://imgur.com/upload; tests may use a literal loopback HTTP fixture."
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 30000,
+          "maximum": 900000,
+          "default": 180000
+        }
+      }
+    },
+    "litterboxSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiUrl",
+        "expiry",
+        "connectTimeoutMs",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "apiUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 2048,
+          "default": "https://litterbox.catbox.moe/resources/internals/api.php",
+          "description": "Litterbox API address. Production accepts only https://litterbox.catbox.moe/resources/internals/api.php; tests may use a literal loopback HTTP fixture."
+        },
+        "expiry": {
+          "type": "string",
+          "enum": [
+            "1h",
+            "12h",
+            "24h",
+            "72h"
+          ],
+          "default": "24h",
+          "description": "How long Litterbox keeps each upload before it expires. Files can't be deleted earlier."
+        },
+        "connectTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 600000
+        }
+      }
+    },
+    "protonSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accountRootUid",
+        "folderUid",
+        "shareByDefault",
+        "linkExpirationDays",
+        "sharePasswordReference",
+        "requestTimeoutMs"
+      ],
+      "properties": {
+        "accountRootUid": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "folderUid": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "folderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "not": {
+            "pattern": "[\\u0000-\\u001F\\u007F]"
+          },
+          "description": "Optional display hint for folderUid, limited to 255 UTF-8 bytes by the provider validator. Uploads use folderUid."
+        },
+        "shareByDefault": {
+          "type": "boolean",
+          "default": true
+        },
+        "linkExpirationDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 365,
+          "default": 0
+        },
+        "sharePasswordReference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "requestTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 86400000,
+          "default": 120000
+        }
+      }
+    }
+  },
+  "description": "SettingsService is authoritative for profile references, uniqueness, hotkeys and registered provider validation.",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "region": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "captureDefaults"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "window": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "captureDefaults"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "desktop": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "captureDefaults"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "clipboard": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "captureDefaults"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "edit": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              }
+            },
+            "required": [
+              "edit"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "captureDefaults"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "monitor": {
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              }
+            },
+            "required": [
+              "monitor"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "captureDefaults"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "actions": {
+            "properties": {
+              "record": {
+                "required": [
+                  "destination"
+                ],
+                "properties": {
+                  "destination": {
+                    "const": "default"
+                  }
+                }
+              }
+            },
+            "required": [
+              "record"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "captureDefaults"
+        ]
+      }
+    }
+  ]
+}

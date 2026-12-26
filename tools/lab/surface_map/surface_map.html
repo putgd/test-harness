@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>put.gd surface map</title>
+<style>
+/* Dark, on put.gd's own dark palette (src/ui/Theme.cpp): bg, surface, raised, border, text, secondary, accent. */
+:root{color-scheme:dark;--bg:#121212;--card:#191919;--card2:#202020;--border:#2A2A2A;--text:#F0F0EC;--muted:#AAAAA6;--accent:#E8B66D;
+ --ok:#4FC98C;--warn:#E8B66D;--bad:#F0524F;--info:#6FA8FF;--blocked:#B48EF0;--none:#5E5E5A;--notrun:#93A7BC;--na:#2E2E2C;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--border);padding:10px 18px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+header h1{font-size:15px;margin:0 8px 0 0}
+header .gen{color:var(--muted);font-size:11px}
+header #label{color:var(--accent);font-family:var(--mono);font-size:11.5px}
+header #label:empty,header #label[hidden]{display:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--border);border-radius:999px;padding:2px 10px;color:var(--muted);font-size:11.5px;cursor:pointer;background:transparent}
+.chip.on{background:var(--accent);color:#24201A;border-color:var(--accent)}
+.counts{margin-left:auto;font-size:11.5px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap}
+.counts b{color:var(--text)}
+.views{display:flex;gap:2px;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.views button{border:0;background:transparent;color:var(--muted);padding:3px 10px;cursor:pointer;font-size:11.5px}
+.views button.on{background:var(--card2);color:var(--text)}
+main{display:grid;grid-template-columns:260px 1fr;gap:16px;padding:16px 18px;align-items:start}
+.col{position:sticky;top:var(--toolbar-height,0px);display:flex;flex-direction:column;gap:12px;max-height:calc(100vh - var(--toolbar-height,0px) - 12px);overflow:auto}
+@media (max-width:900px){main{grid-template-columns:minmax(0,1fr)}.col{position:static;max-height:none;overflow:visible;min-width:0}}
+.card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px 14px}
+.card h3{margin:0 0 8px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600;display:flex;gap:8px;align-items:center}
+.card h3 .n{margin-left:auto;font-weight:400;letter-spacing:0;text-transform:none}
+.row{display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid var(--border);font-size:12px}
+.row:first-of-type{border-top:0}
+.row .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row small{color:var(--muted);margin-left:4px}
+.row kbd,.k kbd{font-family:var(--mono);font-size:10.5px;background:var(--card2);border:1px solid var(--border);padding:0 4px;border-radius:3px}
+.d{display:inline-block;width:12px;height:12px;border-radius:50%;border:1px solid rgba(0,0,0,.6);flex:none;cursor:pointer;padding:0;font:inherit;appearance:none}
+button.d:focus-visible,button.h:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.surfaces{display:grid;grid-template-columns:repeat(auto-fill,minmax(480px,1fr));gap:14px}
+.shot img{cursor:zoom-in}
+.lb{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:40;display:flex;align-items:center;justify-content:center;cursor:zoom-out}
+.lb .shot{cursor:default}
+.surface .top{display:flex;gap:14px;align-items:flex-start}
+.shot{position:relative;flex:none;border:1px solid var(--border);border-radius:4px;background:#0c0c0c;overflow:visible}
+.shot img{display:block;border-radius:4px}
+.shot .ph{display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px;text-align:center;padding:12px}
+.h{position:absolute;padding:0;appearance:none;border:2px solid #000;border-radius:50%;width:12px;height:12px;transform:translate(-50%,-50%);box-shadow:0 0 0 1.5px rgba(255,255,255,.7);cursor:pointer}
+.h.box{border-radius:3px;transform:none;width:auto;height:auto;background:transparent!important;box-shadow:none;border-width:2px}
+.h.box::after{content:"";position:absolute;right:-7px;top:-7px;width:10px;height:10px;border-radius:50%;background:var(--c);border:1.5px solid #000}
+.side{flex:1;min-width:0}
+.sub{font-size:10.5px;color:var(--muted);margin:8px 0 2px;text-transform:uppercase;letter-spacing:.06em}
+.keys{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+.k{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:5px;padding:2px 7px;font-size:11px;background:var(--card2)}
+.bar{display:inline-block;height:5px;width:70px;background:var(--border);border-radius:3px;overflow:hidden;vertical-align:middle}
+.bar i{display:block;height:100%;background:var(--ok)}
+details{margin-top:8px;font-size:11.5px;color:var(--muted)}
+details summary{cursor:pointer}
+details li{margin:2px 0}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;color:var(--muted);align-items:center;padding:8px 18px 0}
+.legend .d{cursor:default;margin-right:4px;vertical-align:middle}
+.pop{position:absolute;z-index:50;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:11.5px;min-width:300px;max-width:440px;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.pop h4{margin:0 0 4px;font-size:12.5px}
+.pop .meta{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-bottom:6px;word-break:break-all}
+.pop table{border-collapse:collapse;width:100%}
+.pop td{padding:3px 4px;border-top:1px solid var(--border);vertical-align:top}
+.pop td:first-child{white-space:nowrap}
+.pop a{color:var(--accent)}
+.pop th{color:var(--muted)}
+.pop .x{position:absolute;right:8px;top:6px;cursor:pointer;color:var(--muted)}
+table.matrix{border-collapse:collapse;width:100%;font-size:11.5px}
+table.matrix th{position:sticky;top:var(--toolbar-height,0px);background:var(--bg);text-align:left;padding:6px 6px;border-bottom:1px solid var(--border);font-weight:600;color:var(--muted);font-size:11px}
+table.matrix td{padding:4px 6px;border-bottom:1px solid var(--border);white-space:nowrap}
+table.matrix td.c{text-align:center}
+table.matrix tr.s td{background:var(--card2);font-weight:600;color:var(--muted);text-transform:uppercase;font-size:10.5px;letter-spacing:.06em}
+.gaps h4{margin:12px 0 4px;font-size:12.5px}
+.gaps ul{margin:0;padding-left:18px}
+button.act{border:1px solid var(--border);background:var(--card2);color:var(--text);border-radius:6px;padding:4px 10px;cursor:pointer;font-size:11.5px}
+.hidden{display:none}
+table.matrix th{white-space:normal;min-width:155px}
+table.matrix th:nth-child(2),table.matrix th:nth-child(3){min-width:80px}
+table.matrix td:first-child{white-space:normal;min-width:270px;max-width:350px}
+.pop{max-width:min(850px,95vw);overflow:auto}
+.pop td:first-child{white-space:normal;min-width:160px}
+.about{padding:12px 18px 0;max-width:1100px;font-size:13px}
+.about p{margin:0 0 4px}
+.about p+p{color:var(--muted)}
+.about b{color:var(--text)}
+.about .d{cursor:default;vertical-align:-1px}
+.pop ul{margin:0;padding:0;list-style:none}
+.pop li{margin:0 0 3px}
+.pop .rest{margin-top:6px;color:var(--muted)}
+.checks table{border-collapse:collapse}
+.checks th,.checks td{text-align:left;vertical-align:top;padding:5px 14px 5px 0;border-top:1px solid var(--border)}
+.checks th{color:var(--muted);font-weight:600;border-top:0}
+.checks .totals td+td,.checks .totals th+th{text-align:right}
+.checks .list{width:100%;table-layout:fixed}
+.checks .list td:first-child{width:34%}
+.checks .list td:nth-child(2){width:38%}
+.checks .late{color:var(--muted);font-size:11.5px}
+.checks .res.auto{display:block}
+.checks .share{display:inline-block;width:220px;height:8px;border-radius:4px;overflow:hidden;background:var(--border);vertical-align:middle}
+.checks .share i{display:inline-block;height:100%;vertical-align:top}
+.checks ul.why{margin:4px 0 0;padding-left:18px}
+.checks ul.why li{margin:0 0 4px}
+.checks details ul.why{color:var(--text)}
+.d.cannot{background:repeating-linear-gradient(135deg,var(--notrun) 0 2px,var(--card) 2px 4px)}
+.checks .chips{margin:12px 0 0}
+.checks h4{margin:18px 0 4px;font-size:12.5px}
+.checks a{color:var(--accent)}
+.checks .on-map{font-size:11.5px;color:var(--muted)}
+.res{display:inline-block;margin:0 14px 3px 0}
+.res .d{cursor:default;vertical-align:-2px}
+</style>
+</head>
+<body>
+<header>
+ <h1>put.gd surface map</h1>
+ <span class="gen" id="label">__LABEL__</span>
+ <span class="gen">generated __GENERATED__</span>
+ <div class="chips" id="desktops"></div>
+ <div class="views" id="views"><button data-v="map" class="on">Map</button><button data-v="matrix">Matrix</button><button data-v="checks">Checks</button><button data-v="automation">Automation</button><button data-v="gaps">Gaps</button></div>
+ <div class="counts" id="counts"></div>
+</header>
+<div class="about" id="about"></div>
+<div class="legend" id="legend"></div>
+<main id="main"></main>
+<script type="application/json" id="data">/*__DATA__*/null</script>
+<script>
+(function(){
+const DATA = JSON.parse(document.getElementById('data').textContent);
+const F = {passed:'var(--ok)', elsewhere:'var(--info)', failed:'var(--bad)', 'not-run':'var(--notrun)', 'couldnt-run':'var(--notrun)', untested:'var(--none)', 'not-here':'var(--muted)'};
+const FL = {passed:'passed, and failed nowhere', elsewhere:'passed, with a test that was shown to catch the fault on another desktop', failed:'failed somewhere', 'couldnt-run':"tried by itself, but couldn't run", untested:'not tested yet', 'not-here':"doesn't apply on that desktop"};
+const REL = DATA.release, RUNS = DATA.automation;
+// How a check or an interaction is run. Only "automated" has a result from a run with nobody at the keyboard.
+const HOW = {automated:['Automated','var(--ok)'], script:['A script exists','var(--info)'], recipe:['Needs a script','var(--warn)'], lab:['The lab lacks something','var(--blocked)'], manual:['Needs a person','var(--muted)']};
+const WHERE = {native:'real machine', physical:'real machine', guest:'virtual machine', boat:'rented cloud machine'};
+let desktop = null, view = 'map';
+const byId = {}; DATA.interactions.forEach(i => byId[i.id] = i);
+const surfaceById = {}; DATA.surfaces.forEach(s => surfaceById[s.id] = s);
+const desktopLabel = {}; DATA.desktops.forEach(d => desktopLabel[d.id] = d.label);
+// Controls and counts wrap as the viewport, filters and font metrics change.
+const toolbar = document.querySelector('header');
+function syncToolbarHeight(){
+ document.documentElement.style.setProperty('--toolbar-height', toolbar.getBoundingClientRect().height + 'px');
+}
+new ResizeObserver(syncToolbarHeight).observe(toolbar);
+
+function on(i, id){ return (i.desktops[id] || {}).functional || ((i.notHere || {})[id] && !(id in (i.unexplained || {})) ? 'not-here' : 'untested'); }
+function status(i){ return desktop ? on(i, desktop) : i.functional; }
+// How it passed, if it did, with the rule of the front page: on a desktop where nothing of it failed.
+function passedAs(i){ const s = status(i); return desktop ? (s==='passed' || s==='elsewhere' ? s : '') : i.passed; }
+function word(state){ return {elsewhere:'passed, test shown on another desktop', 'not-run':'not run', 'couldnt-run':"couldn't run", untested:'not tested yet', 'not-here':"doesn't apply"}[state] || state; }
+function say(i, s){ return i.label + ' — ' + word(s); }
+function swatch(colour){ return '<span class="d" style="background:' + colour + ';cursor:default"></span> '; }
+function longDate(at){ return at ? new Date(at.slice(0,10) + 'T00:00:00Z').toLocaleDateString('en-GB', {day:'numeric', month:'long', year:'numeric', timeZone:'UTC'}) : 'date not recorded'; }
+function issueLink(n){ return '<a href="https://github.com/putgd/put.gd-desktop/issues/' + Number(n) + '" rel="noopener noreferrer">#' + Number(n) + '</a>'; }
+// Interactive marks are buttons, so Tab reaches them and Enter/Space open the popover.
+function markButton(cls, label){
+ const el = document.createElement('button'); el.type = 'button'; el.className = cls;
+ el.setAttribute('aria-label', label); el.title = label; return el;
+}
+function dot(i, cls){
+ const s = status(i);
+ const el = markButton('d', say(i, s));
+ el.className = 'd ' + (cls||'') + (s==='couldnt-run' ? ' cannot' : '');
+ if(s!=='couldnt-run') el.style.background = F[s];
+ el.addEventListener('click', e => { e.stopPropagation(); popover(i, el); });
+ return el;
+}
+function esc(t){ return String(t==null?'':t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function keysHtml(keys){ return (keys||[]).map(k => '<kbd>' + esc(k) + '</kbd>').join(' '); }
+
+const PKG = {appimage:'AppImage', arch:'Arch package', nix:'Nix'};
+function pkg(p){ return PKG[p] || p; }
+function lastTry(c){ return c.lastTry ? '<div class="late">' + mark('couldnt-run') + "The last try, " + esc(longDate(c.lastTry.at) + ' on ' + c.lastTry.build) + ", couldn't run: " + esc(c.lastTry.sentence) + '</div>' : ''; }
+function newerFailure(c){ return c.newerFailure ? '<div class="late">' + mark('failed') + 'A newer run failed, not explained yet: ' + esc(c.newerFailure.build + ', ' + longDate(c.newerFailure.at)) + '</div>' : ''; }
+function mark(result){ return result==='couldnt-run' ? '<span class="d cannot" style="cursor:default"></span> ' : swatch(F[result]); }
+// An automated run's result: always with its own build, date and kind of machine, never merged into the release's.
+function runLine(c, place){
+ const state = c.shownOn && c.result==='passed' ? 'elsewhere' : c.result;
+ return mark(state) + (place ? esc(place) + ' ' : '') + '<b>' + esc(word(state)) + '</b>: ' + (state==='elsewhere' ? 'This test was shown to catch the fault on ' + esc(c.shownOn.split(' ').map(d => desktopLabel[d] || d).join(' and ')) + '. ' : '') + esc(c.sentence) + (c.issue ? ' ' + issueLink(c.issue) + (c.fixed ? ', fixed since' : '') + (c.olderCheck ? ', found with an older version of this check' : c.unrecorded ? ', the version of the check wasn\'t recorded' : '') : '') +
+  ' <small>' + esc([c.package && !place ? pkg(c.package) : null, c.scale && !place ? c.scale + '%' : null, 'on ' + c.build, longDate(c.at), WHERE[c.placement]].filter(Boolean).join(', ')) + (c.olderCheck && c.result!=='failed' ? '. The check has changed since' : '') + '</small>' + lastTry(c) + newerFailure(c);
+}
+// One row per desktop with a result of an automated run.
+function resultRows(i, clicked){
+ const ds = DATA.desktops.filter(d => !desktop || d.id===desktop || d.id===clicked), not = d => (i.notHere || {})[d.id] || [], rest = ds.filter(d => on(i, d.id)==='untested');
+ return '<table>' + ds.filter(d => !rest.includes(d) || not(d).length).map(d => '<tr><td>' + esc(d.label) + '</td><td>' + (i.desktops[d.id] || {automated:[]}).automated.map(a => '<div>' + runLine(a) + '</div>').join('') + not(d).map(n => '<div>' + mark('not-here') + '<b>' + esc(word('not-here') + (n.package ? ' (' + pkg(n.package) + ')' : '')) + '</b>: ' + esc(n.why) + '</div>').join('') + '</td></tr>').join('') +
+  '</table>' + (rest.length ? '<div class="rest">Not tested yet on ' + esc(rest.map(d => d.label).join(', ')) + '.' + rest.filter(d => d.id in (i.unexplained || {})).map(d => ' A run failed on ' + esc(d.label) + (i.unexplained[d.id] ? " and isn't confirmed yet, issue " + issueLink(i.unexplained[d.id]) : ' and nobody has explained it yet') + '.').join('') + '</div>' : '');
+}
+
+let pop = null;
+function closePop(){ if(pop){ pop.remove(); pop = null; } }
+document.addEventListener('click', closePop);
+function popover(i, anchor, clicked=null){
+ closePop();
+ const s = status(i), meta = [i.kind, i.method ? 'method ' + i.method : null, i.source].filter(Boolean).join(' · ');
+ pop = document.createElement('div');
+ pop.className = 'pop';
+ pop.innerHTML = '<span class="x">✕</span><h4>' + esc(surfaceById[i.surface].label) + ' · ' + esc(i.label) + (i.keys && i.keys.length ? ' ' + keysHtml(i.keys) : '') + '</h4>' +
+  '<div class="meta">' + esc(i.id) + ' · ' + esc(meta) + '</div>' +
+  (i.notes ? '<div style="margin-bottom:6px;color:var(--muted)">' + esc(i.notes) + '</div>' : '') +
+  '<div style="margin-bottom:6px">' + swatch(HOW[i.how.state][1]) + esc(HOW[i.how.state][0] + (i.how.why ? '. ' + i.how.why : '')) + '</div>' + resultRows(i, clicked) +
+  '<div style="margin-top:6px;color:var(--muted)">' + (desktop ? esc(desktopLabel[desktop]) : 'overall') + ': ' + esc(desktop ? word(s) : FL[s]) + '</div>';
+ pop.addEventListener('click', e => e.stopPropagation());
+ pop.querySelector('.x').addEventListener('click', closePop);
+ document.body.appendChild(pop);
+ const r = anchor.getBoundingClientRect();
+ let left = r.left + window.scrollX - 20, top = r.bottom + window.scrollY + 8;
+ if(left + pop.offsetWidth > window.scrollX + document.documentElement.clientWidth - 12) left = window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 12;
+ pop.style.left = Math.max(8, left) + 'px'; pop.style.top = top + 'px';
+}
+
+function renderHeader(){
+ const chips = document.getElementById('desktops'); chips.innerHTML = '';
+ const all = document.createElement('button'); all.className = 'chip' + (desktop ? '' : ' on'); all.textContent = 'All required desktops';
+ all.onclick = () => { desktop = null; render(); }; chips.appendChild(all);
+ DATA.desktops.forEach(d => { const b = document.createElement('button'); b.className = 'chip' + (desktop===d.id ? ' on' : ''); b.textContent = d.label; b.onclick = () => { desktop = d.id; render(); }; chips.appendChild(b); });
+ document.querySelector('#views [data-v=checks]').hidden = !REL;
+ document.querySelectorAll('#views button').forEach(b => { b.classList.toggle('on', b.dataset.v === view); b.onclick = () => { view = b.dataset.v; render(); }; });
+ const n = state => DATA.interactions.filter(i => status(i)===state).length, how = state => DATA.interactions.filter(i => passedAs(i)===state).length, both = DATA.interactions.filter(i => passedAs(i)==='passed' && status(i)==='failed').length;
+ document.getElementById('counts').innerHTML = '<span><b>' + how('passed') + '</b> of ' + DATA.interactions.length + ' actions tested and passed' + (desktop ? '' : ' on at least one desktop') + (both ? ', ' + both + ' of them failed on another' : '') + '</span>' +
+  (how('elsewhere') ? '<span><b>' + how('elsewhere') + '</b> more passed with a test that was shown to catch the fault on another desktop</span>' : '') + '<span><b>' + n('failed') + '</b> failed' + (desktop ? '' : ' somewhere') + '</span><span><b>' + n('couldnt-run') + "</b> couldn't run</span><span><b>" + n('untested') + '</b> not tested yet</span>' + (n('not-here') ? '<span><b>' + n('not-here') + "</b> don't apply here</span>" : '');
+ document.getElementById('legend').innerHTML = Object.keys(FL).map(k => '<span>' + mark(k) + esc(FL[k]) + '</span>').join('');
+ renderAbout();
+}
+// Which build the pictures show and which build was tested, in words, before any dot.
+function renderAbout(){
+ const about = document.getElementById('about'); if(!REL){ about.hidden = true; return; }
+ document.getElementById('label').hidden = true; // Said in words below.
+ const n = REL.counts;
+ about.innerHTML = '<p>The pictures show ' + (DATA.label ? '<b>' + esc(DATA.label) + '</b>' : 'the newest nightly') + '. The dots show what automated runs found. Click one for its build and date. ' + automationLine() + '</p>' +
+  '<p>The checks of stable <b>' + esc(REL.tag) + '</b>, recorded on ' + esc(longDate(REL.at)) + ', are listed under Checks: ' + n.passed + ' passed, ' + n.failed + ' failed, ' + n['not-run'] + ' not run or not finished' + (REL.pendingReleaseDay ? '. ' + REL.pendingReleaseDay + ' more had to wait until the release was public and are not counted' : '') + '. They colour no dot.</p>';
+}
+
+function rowHtml(i, extra){
+ const li = document.createElement('div'); li.className = 'row';
+ li.innerHTML = '<span class="lbl" title="' + esc(i.id) + '">' + esc(i.label) + (i.keys && i.keys.length ? ' ' + keysHtml(i.keys) : '') + (extra ? '<small>' + esc(extra) + '</small>' : '') + '</span>';
+ li.appendChild(dot(i));
+ return li;
+}
+
+function renderMap(main){
+ const left = document.createElement('div'); left.className = 'col';
+ const channels = DATA.surfaces.filter(s => s.kind === 'channel');
+ channels.forEach(s => {
+  const items = DATA.interactions.filter(i => i.surface === s.id);
+  const card = document.createElement('div'); card.className = 'card';
+  card.innerHTML = '<h3>' + esc(s.label) + '<span class="n">' + items.length + '</span></h3>';
+  items.forEach(i => card.appendChild(rowHtml(i, i.to ? ' → ' + surfaceById[i.to].label : '')));
+  left.appendChild(card);
+ });
+ main.appendChild(left);
+ const grid = document.createElement('div'); grid.className = 'surfaces';
+ DATA.surfaces.filter(s => s.kind !== 'channel').forEach(s => grid.appendChild(surfaceCard(s)));
+ main.appendChild(grid);
+}
+
+function surfaceCard(s){
+ const items = DATA.interactions.filter(i => i.surface === s.id);
+ const card = document.createElement('div'); card.className = 'card surface'; card.id = 'surface-' + s.id;
+ const good = items.filter(i => passedAs(i) === 'passed').length;
+ card.innerHTML = '<h3>' + esc(s.label) + (s.kind ? ' <small>' + esc(s.kind) + '</small>' : '') + '<span class="n"><span class="bar"><i style="width:' + (items.length ? Math.round(100*good/items.length) : 0) + '%"></i></span> ' + good + '/' + items.length + ' passed' + '</span></h3>';
+ const top = document.createElement('div'); top.className = 'top';
+ const gallery = document.createElement('div');
+ const W = 340;
+ const hot = {};
+ (s.captures && s.captures.length ? s.captures : [s]).forEach(state => {
+ const s = state;
+ if(state.capture){ const caption = document.createElement('div'); caption.className = 'sub'; caption.textContent = state.capture; gallery.appendChild(caption); }
+ const shot = document.createElement('div'); shot.className = 'shot';
+ if(s.image && s.imageSize){
+  const scale = W / s.imageSize[0];
+  shot.style.width = W + 'px'; shot.style.height = Math.round(s.imageSize[1] * scale) + 'px';
+  shot.innerHTML = '<img src="' + esc(s.image) + '" width="' + W + '" height="' + Math.round(s.imageSize[1] * scale) + '" alt="">';
+  shot.querySelector('img').addEventListener('click', e => { e.stopPropagation(); lightbox(s); });
+  s.hotspots.forEach(h => {
+   const i = byId[h.interaction]; if(!i) return; hot[i.id] = true;
+   const st = status(i);
+   const [x,y,w,hh] = h.rect; const big = w*scale > 40 && hh*scale > 24;
+   const el = markButton('h' + (big ? ' box' : ''), say(i, st));
+   el.style.setProperty('--c', F[st]);
+   if(big){ el.style.left = (x*scale) + 'px'; el.style.top = (y*scale) + 'px'; el.style.width = (w*scale) + 'px'; el.style.height = (hh*scale) + 'px'; el.style.borderColor = F[st]; }
+   else { el.style.left = ((x + w/2)*scale) + 'px'; el.style.top = ((y + hh/2)*scale) + 'px'; el.style.background = F[st]; }
+   el.addEventListener('click', e => { e.stopPropagation(); popover(i, el); });
+   shot.appendChild(el);
+  });
+ } else if (s.image) {
+  shot.style.width = W + 'px'; shot.innerHTML = '<img src="' + esc(s.image) + '" width="' + W + '" alt="">';
+ } else {
+  shot.style.width = W + 'px'; shot.style.height = '120px';
+  shot.innerHTML = '<div class="ph" style="height:100%">' + esc(s.placeholder || 'drawn by the desktop; no synthetic capture') + '</div>';
+ }
+ gallery.appendChild(shot);
+ });
+ top.appendChild(gallery);
+ const side = document.createElement('div'); side.className = 'side';
+ const reached = DATA.interactions.filter(i => i.to === s.id && i.surface !== s.id);
+ if(reached.length){ side.insertAdjacentHTML('beforeend', '<div class="sub" style="margin-top:0">Reached from</div>'); reached.forEach(i => side.appendChild(rowHtml(i, ' · ' + surfaceById[i.surface].label))); }
+ const actions = items.filter(i => !hot[i.id] && i.kind !== 'key' && i.kind !== 'edge');
+ if(actions.length){ side.insertAdjacentHTML('beforeend', '<div class="sub">' + (Object.keys(hot).length ? 'Other actions' : 'Actions') + '</div>'); actions.forEach(i => side.appendChild(rowHtml(i, i.to ? ' → ' + surfaceById[i.to].label : ''))); }
+ const leaves = items.filter(i => i.kind === 'edge');
+ if(leaves.length){ side.insertAdjacentHTML('beforeend', '<div class="sub">Leaves to</div>'); leaves.forEach(i => side.appendChild(rowHtml(i, i.to ? ' → ' + surfaceById[i.to].label : ''))); }
+ top.appendChild(side);
+ card.appendChild(top);
+ const keys = items.filter(i => i.kind === 'key');
+ if(keys.length){
+  card.insertAdjacentHTML('beforeend', '<div class="sub">Keys this surface listens to</div>');
+  const strip = document.createElement('div'); strip.className = 'keys';
+  keys.forEach(i => { const k = document.createElement('span'); k.className = 'k'; k.innerHTML = keysHtml(i.keys) + ' ' + esc(i.label); k.appendChild(dot(i)); strip.appendChild(k); });
+  card.appendChild(strip);
+ }
+ (s.captures && s.captures.length ? s.captures : [s]).forEach(state => {
+ const s = state;
+ if(s.hasControls && (s.unmodelledControls.length || s.unmodelledKeys.length)){
+  const det = document.createElement('details');
+  det.innerHTML = '<summary>' + (s.unmodelledControls.length + s.unmodelledKeys.length) + ' controls or keys in the build that the inventory does not list</summary><ul>' +
+   s.unmodelledControls.map(c => '<li>' + esc(c.kind) + ' <code>' + esc(c.name || '—') + '</code> ' + esc(c.text) + '</li>').join('') +
+   s.unmodelledKeys.map(k => '<li>key <kbd>' + esc(k.keys) + '</kbd> ' + esc(k.text) + '</li>').join('') + '</ul>';
+  card.appendChild(det);
+ } else if(!s.hasControls && s.image) {
+  card.insertAdjacentHTML('beforeend', '<details><summary>no controls dump for this capture</summary>rebuild the catalog with the inventory writer to get hotspots</details>');
+ }
+ });
+ return card;
+}
+
+function lightbox(s){
+ closePop();
+ const lb = document.createElement('div'); lb.className = 'lb';
+ const maxW = document.documentElement.clientWidth - 80, maxH = document.documentElement.clientHeight - 80;
+ const scale = Math.min(maxW / s.imageSize[0], maxH / s.imageSize[1], 1.5);
+ const shot = document.createElement('div'); shot.className = 'shot';
+ const w = Math.round(s.imageSize[0] * scale), h = Math.round(s.imageSize[1] * scale);
+ shot.style.width = w + 'px'; shot.style.height = h + 'px';
+ shot.innerHTML = '<img src="' + esc(s.image) + '" width="' + w + '" height="' + h + '" alt="">';
+ s.hotspots.forEach(hs => {
+  const i = byId[hs.interaction]; if(!i) return; const st = status(i);
+  const [x,y,cw,ch] = hs.rect; const el = markButton('h box', say(i, st));
+  el.style.left = (x*scale) + 'px'; el.style.top = (y*scale) + 'px'; el.style.width = Math.max(10, cw*scale) + 'px'; el.style.height = Math.max(10, ch*scale) + 'px';
+  el.style.borderColor = F[st]; el.style.setProperty('--c', F[st]);
+  el.addEventListener('click', e => { e.stopPropagation(); popover(i, el); });
+  shot.appendChild(el);
+ });
+ shot.addEventListener('click', e => e.stopPropagation());
+ lb.appendChild(shot);
+ lb.addEventListener('click', () => { closePop(); lb.remove(); });
+ document.body.appendChild(lb);
+}
+
+function renderMatrix(main){
+ const wrap = document.createElement('div'); wrap.style.gridColumn = '1 / -1';
+ // Matrix compares all desktop columns; chips affect Map/Gaps and popovers.
+ const ds = DATA.desktops;
+ let h = '<table class="matrix"><tr><th>Interaction</th><th>kind</th><th>how it is run</th>' + ds.map(d => '<th>' + esc(d.label) + '</th>').join('') + '</tr>';
+ DATA.surfaces.forEach(s => {
+  const items = DATA.interactions.filter(i => i.surface === s.id); if(!items.length) return;
+  h += '<tr class="s"><td colspan="' + (3 + ds.length) + '">' + esc(s.label) + '</td></tr>';
+  items.forEach(i => {
+   h += '<tr><td title="' + esc(i.id) + '">' + esc(i.label) + (i.keys && i.keys.length ? ' ' + keysHtml(i.keys) : '') + '</td><td>' + esc(i.kind) + '</td><td>' + esc(HOW[i.how.state][0]) + '</td>';
+   ds.forEach((d, rowIndex) => {
+    const f = on(i, d.id), text = esc(i.label + ' on ' + d.label + ': ' + word(f));
+    h += '<td class="c"><button type="button" class="d' + (f==='couldnt-run' ? ' cannot' : '') + '" aria-label="' + text + '" title="' + esc(word(f)) + '" data-i="' + esc(i.id) + '" data-row="' + rowIndex + '" style="' + (f==='couldnt-run' ? '' : 'background:' + F[f]) + '"></button></td>';
+   });
+   h += '</tr>';
+  });
+ });
+ wrap.innerHTML = h + '</table>';
+ wrap.querySelectorAll('.d[data-i]').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); popover(byId[el.dataset.i], el, ds[Number(el.dataset.row)].id); }));
+ main.appendChild(wrap);
+}
+
+function gapsText(){
+ const lines = ['# Surface map gaps' + (desktop ? ' — ' + desktopLabel[desktop] : ''), ''];
+ DATA.surfaces.forEach(s => {
+  const items = DATA.interactions.filter(i => i.surface === s.id);
+  const open = items.filter(i => status(i)!=='not-here' && (!passedAs(i) || status(i)==='failed'));
+  if(!open.length && !s.unmodelledControls.length && !s.unmodelledKeys.length) return;
+  lines.push('## ' + s.label + ' (' + open.length + ' open)');
+  open.forEach(i => lines.push('- [ ] ' + i.label + (i.keys && i.keys.length ? ' [' + i.keys.join(', ') + ']' : '') + ' — ' + word(status(i)) + ' · ' + HOW[i.how.state][0].toLowerCase()));
+  s.unmodelledControls.forEach(c => lines.push('- [ ] not in inventory: ' + c.kind + ' ' + (c.name || '') + ' ' + c.text));
+  s.unmodelledKeys.forEach(k => lines.push('- [ ] not in inventory: key ' + k.keys + ' ' + k.text));
+  lines.push('');
+ });
+ return lines.join('\n');
+}
+function renderGaps(main){
+ const wrap = document.createElement('div'); wrap.className = 'card gaps'; wrap.style.gridColumn = '1 / -1';
+ const text = gapsText();
+ wrap.innerHTML = '<div style="display:flex;gap:10px;align-items:center"><h3 style="margin:0">' + (desktop ? 'Open items on ' + esc(desktopLabel[desktop]) : 'Actions that passed on no desktop, and those that failed on one') + '</h3><button class="act" id="copy">Copy as markdown</button></div><pre style="white-space:pre-wrap;font:12px/1.5 var(--mono);margin:10px 0 0">' + esc(text) + '</pre>';
+ wrap.querySelector('#copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(text);
+ main.appendChild(wrap);
+}
+
+// Every check of the stable release. They colour no dot.
+let only = '';
+const ORDER = ['failed','not-run','passed'];
+function renderChecks(main){
+ const wrap = document.createElement('div'); wrap.className = 'card checks'; wrap.style.gridColumn = '1 / -1';
+ const cells = f => '<td>' + REL.checks.filter(f).length + '</td>';
+ const words = {failed:'Failed', 'not-run':'Not run', passed:'Passed'};
+ const filters = [['', 'All'], ['automated', 'Automated'], ['failed', 'Failed'], ['not-run', 'Not run'], ['passed', 'Passed']];
+ const shown = REL.checks.filter(c => (!desktop || c.desktop===desktop) && (!only || (only==='automated' ? (RUNS.checks[c.id]||{}).state==='automated' : c.result===only)));
+ wrap.innerHTML = '<h3>Checks of ' + esc(REL.tag) + '</h3><table class="totals"><tr><th></th><th>Checks</th></tr>' +
+  ORDER.map(r => '<tr><td>' + swatch(F[r]) + words[r] + '</td>' + cells(c => c.result===r) + '</tr>').join('') + '<tr><td>All checks</td>' + cells(() => true) + '</tr></table>' +
+  '<div class="chips">' + filters.map(([k,t]) => '<button type="button" class="chip' + (only===k ? ' on' : '') + '" data-only="' + k + '" aria-pressed="' + (only===k) + '">' + t + '</button>').join('') + '</div>' +
+  '<p>' + shown.length + (shown.length===1 ? ' check' : ' checks') + (desktop ? ' on ' + esc(desktopLabel[desktop]) : '') + '. They colour no dot on the map. Those not run include checks that were not finished. The results of the release never change; those of an automated run stand beside them with their own build and date.</p>';
+ const areas = new Map();
+ shown.forEach(c => { if(!areas.has(c.area)) areas.set(c.area, new Map()); const g = areas.get(c.area); if(!g.has(c.check)) g.set(c.check, []); g.get(c.check).push(c); });
+ areas.forEach((group, area) => {
+  let h = '<h4>' + esc(area) + '</h4><table class="list"><tr><th></th><th>Release ' + esc(REL.tag) + '</th><th>Automated runs</th></tr>';
+  group.forEach((cs, title) => {
+   const on = [...new Set(cs.flatMap(c => c.interactions||[]))];
+   h += '<tr><td>' + esc(title) + (on.length ? '<div class="on-map">Actions: ' + on.map(n => '<a href="#" role="button" data-i="' + esc(n) + '" title="' + esc(byId[n].label) + '">' + esc(byId[n].label.split(' (')[0]) + '</a>').join(', ') + '</div>' : '') + howLine(cs) + notHere(cs[0].key) + '</td><td>' +
+    cs.slice().sort((a,b) => ORDER.indexOf(a.result) - ORDER.indexOf(b.result)).map(c => '<span class="res">' + swatch(F[c.result]) + esc([c.on_desktop, pkg(c.package)].filter(Boolean).join(' · ')) + ' <small>' + esc(word(c.result) + (c.build ? ' on ' + c.build : '') + (c.dropped ? ', desktop no longer tested' : '')) + '</small>' + (c.issue ? ' ' + issueLink(c.issue) : '') + '</span>').join('') + '</td><td>' +
+    RUNS.results.filter(a => a.key===cs[0].key && (!desktop || a.desktop===desktop)).map(a => '<span class="res auto">' + runLine(a, [desktopLabel[a.desktop] && desktopLabel[a.desktop] + (a.scale ? ' at ' + a.scale + '%' : ''), pkg(a.package)].filter(Boolean).join(' · ')) + '</span>').join('') + '</td></tr>';
+  });
+  wrap.insertAdjacentHTML('beforeend', h + '</table>');
+ });
+ wrap.querySelectorAll('[data-only]').forEach(b => b.addEventListener('click', () => { only = b.dataset.only; render(); }));
+ wrap.querySelectorAll('[data-i]').forEach(b => b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); popover(byId[b.dataset.i], b); }));
+ main.appendChild(wrap);
+}
+
+// Where a check has nothing to look at, once for each reason.
+function notHere(key){
+ const by = new Map();
+ Object.entries(DATA.checksNotHere[key] || {}).filter(([d]) => !desktop || d===desktop).forEach(([d, notes]) => notes.forEach(n =>
+  by.set(n.why, [...(by.get(n.why) || []), desktopLabel[d] + (n.package ? ' (' + pkg(n.package) + ')' : '')])));
+ return [...by].map(([why, places]) => '<div class="on-map">Doesn\'t apply on ' + esc(places.join(', ')) + ': ' + esc(why) + '</div>').join('');
+}
+
+// How the lines of one check are run, for the Checks tab: the best state reached, and why it is not further.
+function howLine(cs){
+ const hows = cs.map(c => RUNS.checks[c.id]).filter(Boolean); if(!hows.length) return '';
+ const done = hows.filter(h => h.state==='automated').length, h = hows.find(h => h.state!=='automated');
+ return '<div class="on-map">' + swatch(HOW[done ? 'automated' : h.state][1]) + (done ? 'Automated on ' + done + ' of ' + hows.length : esc(HOW[h.state][0] + (h.why ? '. ' + h.why : ''))) + '</div>';
+}
+function automationLine(){
+ const checks = Object.values(RUNS.checks), last = Object.values(RUNS.lastRuns).sort((a,b) => a.at < b.at ? 1 : -1)[0], n = list => list.filter(h => h.state==='automated').length;
+ return '<b>' + n(checks) + ' of ' + checks.length + ' checks</b>' + (REL && checks.length < REL.checks.length ? ' (without the desktops no longer tested, and with a desktop tested on two machines counted once)' : '') + ' and <b>' + n(DATA.interactions.map(i => i.how)) + ' of ' + DATA.interactions.length + ' interactions</b> are automated. ' +
+  (last ? 'The last automated run was on ' + esc(longDate(last.at)) + ', with ' + esc(last.build) + '.' : 'No automated run has put a result here yet.') + ' See Automation for what is still done by hand, and why.';
+}
+// Where the results came from: files in put.gd-evidence at one commit, beside those in this repository.
+function sourceLine(){
+ const s = RUNS.source; if(!s) return '';
+ const files = n => n + (n===1 ? ' results file' : ' results files');
+ return '<p>Includes ' + files(s.files) + ' of <a href="https://github.com/putgd/put.gd-evidence/tree/' + encodeURIComponent(s.commit) + '/records" rel="noopener noreferrer">put.gd-evidence at ' + esc(s.commit.slice(0, 9)) + '</a>.' +
+  (s.skipped.length ? ' ' + files(s.skipped.length) + ' could not be used: ' + esc(s.skipped.join(', ')) + '.' : '') + '</p>';
+}
+function renderAutomation(main){
+ const wrap = document.createElement('div'); wrap.className = 'card checks'; wrap.style.gridColumn = '1 / -1';
+ const states = Object.keys(HOW), lines = REL ? REL.checks.filter(c => RUNS.checks[c.id] && (!desktop || c.desktop===desktop)) : [], hows = lines.map(c => RUNS.checks[c.id]), all = DATA.interactions.map(i => i.how);
+ const n = (list, state) => list.filter(h => h.state===state).length, cells = list => states.map(k => '<td>' + n(list, k) + '</td>').join('') + '<td>' + list.length + '</td>';
+ const share = list => '<td><span class="share">' + states.map(k => '<i style="width:' + 100*n(list, k)/(list.length||1) + '%;background:' + HOW[k][1] + '"></i>').join('') + '</span></td>';
+ const head = first => '<tr><th>' + first + '</th>' + states.map(k => '<th>' + swatch(HOW[k][1]) + esc(HOW[k][0]) + '</th>').join('') + '<th>All</th><th></th></tr>', row = (name, list) => '<tr><td>' + esc(name) + '</td>' + cells(list) + share(list) + '</tr>';
+ const groups = [...new Set(hows.map(h => h.group))].map(g => [g, hows.filter(h => h.group===g)]).sort((a,b) => b[1].length - a[1].length);
+ const waiting = (title, picked) => {
+  const seen = new Map();
+  lines.forEach(c => { const h = RUNS.checks[c.id]; if(picked.includes(h.state)) seen.set(c.check, h); });
+  const controls = DATA.interactions.filter(i => picked.includes(i.how.state));
+  const item = (name, h) => '<li>' + swatch(HOW[h.state][1]) + esc(name) + (h.why ? ' <small class="on-map">' + esc(h.why) + '</small>' : '') + '</li>';
+  if(!seen.size && !controls.length) return '';
+  return '<h4>' + title + '</h4>' + (seen.size ? '<ul class="why">' + [...seen].map(([name, h]) => item(name, h)).join('') + '</ul>' : '') +
+   (controls.length ? '<details' + (controls.length < 20 ? ' open' : '') + '><summary>' + controls.length + (controls.length===1 ? ' interaction' : ' interactions') + ' on the map</summary><ul class="why">' + controls.map(i => item(surfaceById[i.surface].label + ': ' + i.label, i.how)).join('') + '</ul></details>' : '');
+ };
+ const ran = DATA.desktops.filter(d => RUNS.lastRuns[d.id] && (!desktop || d.id===desktop));
+ wrap.innerHTML = '<h3>What runs by itself</h3><p>Automated means that a run with nobody at the keyboard gave a result. A check counts once for each desktop and package' + (REL ? ', so the ' + REL.checks.length + ' checks of ' + esc(REL.tag) + ' are ' + Object.keys(RUNS.checks).length + ' here: desktops that are no longer tested and second machines of the same desktop are left out' : '') + '.</p>' +
+  '<table class="totals">' + head('') + row('Checks' + (desktop ? ' on ' + desktopLabel[desktop] : ''), hows) + (desktop ? '' : row('Interactions', all)) + '</table>' +
+  '<h4>Last automated run</h4>' + (ran.length ? '<table>' + ran.map(d => { const l = RUNS.lastRuns[d.id]; return '<tr><td>' + esc(d.label) + '</td><td>' + esc(longDate(l.at)) + '</td><td>' + esc(l.build) + '</td><td>' + esc(WHERE[l.placement]) + '</td></tr>'; }).join('') + '</table>' : '<p>None yet' + (desktop ? ' on ' + esc(desktopLabel[desktop]) : '') + '.</p>') + sourceLine() +
+  '<h4>Checks by subject</h4><table class="totals">' + head('') + groups.map(([g, list]) => row(g, list)).join('') + '</table>' +
+  waiting('Needs a person, or something the lab lacks', ['manual','lab']) + waiting('Needs a script', ['recipe']) + waiting('A script exists', ['script']);
+ main.appendChild(wrap);
+}
+
+function render(){
+ closePop();
+ renderHeader();
+ const main = document.getElementById('main'); main.innerHTML = '';
+ if(view === 'map') renderMap(main); else if(view === 'matrix') renderMatrix(main); else if(view === 'checks') renderChecks(main); else if(view === 'automation') renderAutomation(main); else renderGaps(main);
+ syncToolbarHeight();
+}
+render();
+})();
+</script>
+</body>
+</html>

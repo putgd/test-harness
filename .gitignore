@@ -1,0 +1,6 @@
+/work/
+/build/
+/.venv/
+__pycache__/
+*.py[cod]
+/tools/lab/map_suite/source.json
