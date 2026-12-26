@@ -620,7 +620,12 @@ def _file_manager_window(ctx, scope, manager, count=1, pictures=()):
         ctx.shell(shlex.join(manager['quit']))  # Fails when none is running; the wait decides.
         running = 'pgrep -u "$(id -u)" -x ' + shlex.quote(manager['process'])
         ctx.wait(lambda: ctx.shell(running)['returncode'] == 1, manager['process'] + ' is gone before the restart', timeout=15)
-    window = scope.launch(manager['command'] + [scope.root + '/' + label], name='file-manager')
+    folder = scope.root + '/' + label
+    target = [folder]
+    if manager['process'] == 'dolphin' and count == FILE_MANAGER_FILES and not pictures:
+        # Anchor the upload in the file view without opening a file on single-click desktops.
+        target = ['--select', folder + '/' + name]
+    window = scope.launch(manager['command'] + target, name='file-manager')
     role = 'outcome-file-manager'
     previous = ctx.profile.get('windows', {})
     ctx.profile['windows'] = {**previous, role: {'title': re.escape(label), **manager.get('window', {})}}
@@ -925,6 +930,76 @@ def _click_menu_entry(ctx, scope, role, manager, clicked=None):
     _click_in_popup(ctx, nodes[0].get('popup'), point, box)
 
 
+def _dolphin_upload(ctx, role, digests, window):
+    """Right-click once, on a member of the verified selection in this run's Dolphin view."""
+    box = ctx.geometry(role)
+    ctx.expect(box['pid'] == window['pid'] and box.get('window_id') and box.get('name'),
+               'the fixture window belongs to the Dolphin we launched')
+    names = sorted(digests)
+    ctx.expect(len(names) == FILE_MANAGER_FILES, 'three distinct Dolphin upload fixtures')
+
+    def same_window(current):
+        ctx.expect(all(current.get(k) == box[k] for k in ('pid', 'window_id', 'name')),
+                   'the same Dolphin window still shows the fixture folder')
+
+    def observe():
+        same_window(ctx.geometry(role))
+        # A Qt popup can be a separate root. Ask for this process, then bind the
+        # file rows to the window and the action to its popup in the same walk.
+        return ctx.accessible(dict(owned=True, pid=box['pid'], visible=True, showing=True))
+
+    def selected_files(rows, view=None):
+        # A focus outline, folder total or three hits spread across split views
+        # prove no selection. Require each exact fixture name once in this view.
+        contents = [r for r in rows if r['window'] == box['name'] and not r.get('popup')]
+        files = sorted((r for r in contents if r['name'] in digests), key=lambda r: r['name'])
+        if [r['name'] for r in files] != names:
+            return None
+        first = files[0]
+        parents = first.get('ancestors')
+        if not parents or not parents[-1].get('rect') or min(parents[-1]['rect'][2:]) <= 0:
+            return None
+        if view is not None and parents != view:
+            return None
+        for row in files:
+            if (row.get('ancestors') != parents or not row.get('rect') or min(row['rect'][2:]) <= 0
+                    or row.get('coordinate_space') != 'desktop'
+                    or (ctx.profile['session'] == 'wayland' and row.get('window_id') != box['window_id'])):
+                return None
+        # --select anchors the first file. After Ctrl+A require all three in that same view.
+        selected = sorted(r['name'] for r in contents if r.get('ancestors') == parents and r['states'].get('selected'))
+        return first if selected == (names[:1] if view is None else names) else None
+
+    def entries(rows):
+        return [r for r in rows if r['name'] == ENTRY and r['enabled'] and r.get('rect') and min(r['rect'][2:]) > 0
+                and r.get('coordinate_space') == 'desktop' and (r.get('popup') or {}).get('pid') == box['pid']
+                and r['popup'].get('role') in ('menu', 'popup menu')]
+
+    anchor = ctx.wait(lambda: selected_files(observe()),
+                      'Dolphin lists all three fixture files and selects the first', timeout=30)
+    view = anchor['ancestors']
+    ctx.focus(role, raise_window=False)
+    ctx.keys('Ctrl+A')
+    ctx.wait(lambda: selected_files(observe(), view), 'Dolphin selects all three fixture files after Ctrl+A')
+    ctx.frame('file-manager-selection')
+    rows = observe()
+    ctx.expect(not entries(rows), 'the upload menu is closed before the right-click')
+    first = selected_files(rows, view)
+    ctx.expect(first, 'Dolphin still selects all three fixture files before the right-click')
+    current, point = _node_point(ctx, role, first)
+    same_window(current)
+    ctx.click_at(*point, button='right', head=current.get('head', 0))
+    ctx.wait(lambda: entries(observe()), ENTRY + ' is in the Dolphin right-click menu', timeout=15)
+    ctx.frame('right-click-menu')
+    rows = observe()
+    ctx.expect(selected_files(rows, view), 'Dolphin still selects all three fixture files with the upload menu open')
+    actions = entries(rows)
+    ctx.expect(len(actions) == 1, 'one ' + ENTRY + ' entry in the Dolphin popup')
+    current, point = _node_point(ctx, role, actions[0])
+    same_window(current)
+    _click_in_popup(ctx, actions[0]['popup'], point, current)
+
+
 @recipe('event.file-manager-upload', desktop_drawn=True, timeout=300)
 def file_manager_upload(ctx):
     manager = ctx.profile.get('file_manager')
@@ -940,10 +1015,12 @@ def file_manager_upload(ctx):
         role, name, digests, window = _file_manager_window(ctx, scope, manager, FILE_MANAGER_FILES)
         ctx.frame('file-manager-open')
         before = {o['id'] for o in ctx.call('operation.recent')['operations']}
-        # Select all, then right-click one of them: every file manager keeps the selection for its menu.
-        _right_click_file(ctx, role, name, manager, select_all=True, scope=scope)
-        clicked = _right_click_file(ctx, role, name, manager, scope=scope)
-        _click_menu_entry(ctx, scope, role, manager, clicked)
+        if manager['process'] == 'dolphin':
+            _dolphin_upload(ctx, role, digests, window)
+        else:
+            _right_click_file(ctx, role, name, manager, select_all=True, scope=scope)
+            clicked = _right_click_file(ctx, role, name, manager, scope=scope)
+            _click_menu_entry(ctx, scope, role, manager, clicked)
         oid = history._new_operation(ctx, before, 'files')['id']
         # The lane copies each link as it finishes (#2289): the notice says so.
         notice = tray._notice(ctx, 'Upload complete', body)
