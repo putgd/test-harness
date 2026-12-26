@@ -189,16 +189,25 @@ def _shows(ctx, rid, label, zero, moment):
 
 
 def _moving(ctx, rid, fps, near=.7):
-    """Places in the recording, the nearest to NEAR first: (index, numbers of that frame, the one before and two after). All four
-    differ, so a step by one frame is seen, and one that stands still or goes two too far as well."""
+    """Return the nominal frame slot and four distinct counters (one before through two after), nearest to NEAR first."""
     frames = ctx._each_frame[rid]
-    at = lambda i: frames[i][0] * fps / 1000        # its place, in frames: a few ms are the container's rounding
-    places = [(i, [n for _, n in frames[i - 1:i + 3]]) for i in range(1, len(frames) - 2)
-              if all(abs(at(j) - j) < .1 for j in range(i - 1, i + 3)) and len({n for _, n in frames[i - 1:i + 3]}) == 4]
-    places = sorted((p for p in places if abs(p[0] / len(frames) - near) < .15), key=lambda p: abs(p[0] / len(frames) - near))
+    # A recording can start at 0, 67, 100 ms at 30 fps. Seek and click by time
+    # even after a skipped slot, but never step across one in the four pictures.
+    times = [ms * fps / 1000 for ms, _ in frames]
+    slots = round(times[-1]) + 1 if times else 0
+    places = []
+    for i in range(1, len(frames) - 2):
+        slot = round(times[i])
+        if abs(slot / slots - near) >= .15:
+            continue
+        if not all(abs(times[i + offset] - (slot + offset)) < .1 for offset in (-1, 0, 1, 2)):
+            continue
+        numbers = [n for _, n in frames[i - 1:i + 3]]
+        if len(set(numbers)) == 4:
+            places.append((slot, numbers))
     if not places:
-        ctx.blocked('this recording has no four different pictures in a row where the steps are tried')
-    return places
+        ctx.blocked('this recording has no four different pictures on consecutive frame slots where the steps are tried')
+    return sorted(places, key=lambda p: abs(p[0] / slots - near))
 
 
 def _nominal_frame_time(time, fps, step=0):

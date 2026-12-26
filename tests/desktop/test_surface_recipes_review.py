@@ -490,6 +490,27 @@ class StepsOfOneFrame(unittest.TestCase):
         with self.assertRaisesRegex(RecipeBlocked, 'no four different pictures'):
             review._moving(self.ctx([1000 + 4 * (i // 2) for i in range(200)]), 'one', self.FPS)
 
+    def test_missing_second_packet_keeps_later_steps_on_the_recording_clock(self):
+        # Kubuntu and GNOME X11 both recorded 0, 67, 100, ... ms at 30 fps.
+        for slots, expected in ((217, 152), (203, 142)):
+            with self.subTest(slots=slots):
+                numbers = [1000 + 4 * i for i in range(slots)]
+                ctx = self.ctx(numbers, counts='shown')
+                del ctx._each_frame['one'][1]
+                slot, around = review._moving(ctx, 'one', self.FPS)[0]
+                self.assertEqual(slot, expected)
+                self.assertEqual(around, numbers[expected - 1:expected + 3])
+                self.step(ctx)
+                self.assertIn('from frame %d.25' % expected, ctx.notes[0])
+
+    def test_four_distinct_counters_must_also_fill_four_consecutive_slots(self):
+        for times in ((0, 33, 100, 133), (0, 33, 33, 67), (0, 33, 71, 100)):
+            with self.subTest(times=times):
+                ctx = self.ctx()
+                ctx._each_frame['one'] = [[ms, i] for i, ms in enumerate(times)]
+                with self.assertRaisesRegex(RecipeBlocked, 'no four different pictures'):
+                    review._moving(ctx, 'one', self.FPS, near=.25)
+
     def test_the_picture_of_a_moment_is_the_one_that_the_recording_holds_there(self):
         ctx = self.ctx([1017] * 5 + [1000 + 4 * i for i in range(5, 200)])
         ctx.playhead = 5_000_000
