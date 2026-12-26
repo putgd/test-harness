@@ -8,7 +8,7 @@ from unittest import mock
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 from tools.lab.map_suite import suite
-from tools.lab.surface_driver import browser
+from tools.lab.surface_driver import browser, profiles
 from tools.lab.surface_driver.api import REGISTRY, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.recipes import update_browser as links
 
@@ -171,7 +171,7 @@ class Drawn(unittest.TestCase):
 
     def test_every_desktops_place_is_known(self):
         for file in Path(browser.__file__).with_name('profiles').glob('*-*-*.json'):
-            server = json.loads(file.read_text())['notification_server']
+            server = profiles.load_profile(file.stem)['notification_server']
             left, top, right, bottom = links._place(self.ctx(None, server=server), (1280, 800))
             self.assertTrue(0 <= left < right <= 1280 and 0 <= top < bottom <= 800, file.name)
 
