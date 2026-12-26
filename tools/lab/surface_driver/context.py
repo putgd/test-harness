@@ -1293,6 +1293,7 @@ asyncio.run(main())
         """Close banners and foreign windows in the way, and record what went."""
         reply = self._probe('clear_screen', {'compositor': self.profile.get('compositor'), 'obscuring': obscuring, 'above': above,
                                              'notifications': notifications,
+                                             'wrapped': (self.profile.get('shell_health') or {}).get('wrapped'),
                                              'shell': self.profile.get('evidence', {}).get('shell_processes', [])})
         stopped = ['%s (%s)' % (row['title'], row['process']) for row in reply.get('stopped', [])]
         banners = 'kept' if not notifications else 'close requested' if reply.get('newest_notification') is not None else 'close failed'

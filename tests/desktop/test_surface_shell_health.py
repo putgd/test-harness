@@ -200,7 +200,7 @@ class NixPlasmaHealth(unittest.TestCase):
         self.cores = []
 
     def observe(self, name, query):
-        self.assertEqual(name, 'shell_state')
+        self.assertIn(name, ('shell_state', 'clear_screen'))
 
         def read(path):
             _, _, pid, field = path.split('/')
@@ -212,14 +212,38 @@ class NixPlasmaHealth(unittest.TestCase):
             rows = [row for row in self.cores if 'COREDUMP_COMM=' + row['comm'] in args]
             return SimpleNamespace(returncode=0, stdout=json.dumps(rows))
 
+        def readlink(path):
+            exe = self.processes[int(Path(path).parent.name)][1]
+            if isinstance(exe, OSError):
+                raise exe
+            return exe
+
         proc = SimpleNamespace(getuid=lambda: 1000, environ={'XDG_SESSION_TYPE': 'wayland'},
                                listdir=lambda path: list(map(str, self.processes)),
                                stat=lambda path: SimpleNamespace(st_uid=self.processes[int(Path(path).name)][2]),
-                               readlink=lambda path: self.processes[int(Path(path).parent.name)][1])
+                               readlink=readlink)
         with patch.object(probe, 'os', proc), patch.object(probe, 'open', read, create=True), \
                 patch('pwd.getpwuid', return_value=SimpleNamespace(pw_name='lab')), \
                 patch.object(probe.subprocess, 'run', listing):
-            return probe.shell_state(query)
+            return probe.clear_screen(query) if name == 'clear_screen' else probe.shell_state(query)
+
+    def test_clearing_keeps_wrapped_plasma_and_unreadable_candidates_but_stops_lookalikes(self):
+        self.processes.update({
+            43: ('.plasmashell-wr', '/tmp/.plasmashell-wrapped', 1000),
+            44: ('.plasmashell-wr', FileNotFoundError(), 1000),
+            45: ('.plasmashell-wr', PermissionError(), 1000),
+            46: ('other', self.wrapped, 1000),
+            47: ('.plasmashell-wr', self.wrapped, 1001),
+        })
+        rows = [dict(id=pid, pid=pid, process=comm, title=str(pid), owned=False, stack=pid)
+                for pid, (comm, _, _) in self.processes.items()]
+        rows.append(dict(id=7, pid=7, process='putgd-ui', title='Settings', owned=True, stack=1))
+        with patch.object(probe, 'layout', return_value={'windows': rows}), patch.object(probe, 'stop_windows') as stop:
+            reply = self.ctx.clear_screen(above=7, notifications=False)
+            self.assertEqual([row['pid'] for row in stop.call_args.args[0]], [43, 46, 47])
+            self.assertEqual([row['title'] for row in reply['stopped']], ['43', '46', '47'])
+            self.ctx.clear_screen(obscuring=42, notifications=False)
+            self.assertEqual(stop.call_args.args[0], [])
 
     def test_wrapped_shell_keeps_its_pid_and_start_time_before_input(self):
         self.assertEqual(self.ctx.shell_baseline(), dict(process='plasmashell', pid=42, start=500, cores_readable=True))

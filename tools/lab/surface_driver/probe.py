@@ -3259,6 +3259,16 @@ def plasma_pid():
     return int(daemon.GetConnectionUnixProcessID('org.kde.plasmashell', timeout=3))
 
 
+def is_wrapped_shell(pid, comm, wrapped):
+    """The kernel's 15-byte name alone cannot distinguish .plasmashell-wrapped from a lookalike."""
+    if not wrapped or comm != wrapped['comm']:
+        return False
+    from pathlib import Path
+    directory = '/proc/' + str(pid)
+    return (os.stat(directory).st_uid == os.getuid()
+            and Path(os.readlink(directory + '/exe')).match(wrapped['exe']))
+
+
 def shell_state(query):
     """The desktop shell process this run started on, and signs that it crashed.
 
@@ -3269,7 +3279,6 @@ def shell_state(query):
     desktop proves nothing. Only processes of this user are considered.
     """
     import pwd
-    from pathlib import Path
     name, uid = query['process'], os.getuid()
     wrapped = query.get('wrapped')
     names = [name, wrapped['comm']] if wrapped else [name]
@@ -3280,11 +3289,10 @@ def shell_state(query):
         try:
             with open('/proc/' + entry + '/comm') as stream:
                 comm = stream.read().removesuffix('\n')
-            if comm not in names or os.stat('/proc/' + entry).st_uid != uid:
-                continue
-            # As in record_run.session_environment, the kernel's 15-byte name
-            # alone cannot distinguish .plasmashell-wrapped from a lookalike.
-            if comm != name and not Path(os.readlink('/proc/' + entry + '/exe')).match(wrapped['exe']):
+            if comm == name:
+                if os.stat('/proc/' + entry).st_uid != uid:
+                    continue
+            elif not is_wrapped_shell(entry, comm, wrapped):
                 continue
             with open('/proc/' + entry + '/stat') as stream:
                 start = int(stream.read().rsplit(')', 1)[1].split()[19])  # field 22, starttime
@@ -3628,6 +3636,12 @@ def clear_screen(query):
             continue
         over = above is not None and (row['stack'] is None or above['stack'] is None or row['stack'] > above['stack'])
         if over or str(row['id']) == str(query.get('obscuring')):
+            try:
+                if is_wrapped_shell(row['pid'], row['process'], query.get('wrapped')):
+                    continue
+            except OSError:
+                # A vanished or unreadable candidate is never safe to signal.
+                continue
             targets.append(row)
     stop_windows(targets)
     return {'newest_notification': closed, 'stopped': [{'title': row['title'], 'process': row['process']} for row in targets],

@@ -172,8 +172,15 @@ def session_environment():
         pids = subprocess.run(['pgrep', '-u', str(uid), '-x', process], capture_output=True, text=True).stdout.split()
         if process == wrapped:
             # pgrep sees only 15 bytes of .plasmashell-wrapped. Check the full NixOS executable before using its session.
-            pids = [pid for pid in pids if Path('/proc/%s/exe' % pid).readlink().match(
-                '/nix/store/*-plasma-workspace-*/bin/.plasmashell-wrapped')]
+            candidates, pids = pids, []
+            for pid in candidates:
+                try:
+                    exe = Path('/proc/%s/exe' % pid).readlink()
+                except OSError:
+                    continue
+                if exe.match('/nix/store/*-plasma-workspace-*/bin/.plasmashell-wrapped'):
+                    pids.append(pid)
+                    break
             process = 'plasmashell'
         if pids:
             break

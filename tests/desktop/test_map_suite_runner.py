@@ -54,6 +54,20 @@ class ContainerLogin(unittest.TestCase):
                 suite.desktop_environment()
             read.assert_called_once()
 
+    def test_wrapped_plasma_skips_vanished_and_unreadable_executables(self):
+        def pgrep(command, **kwargs):
+            return types.SimpleNamespace(stdout='40\n41\n42\n' if re.fullmatch(command[-1], '.plasmashell-wr') else '')
+
+        wrapped = Path('/nix/store/hash-plasma-workspace-6.8.4/bin/.plasmashell-wrapped')
+        with mock.patch.object(subprocess, 'run', side_effect=pgrep), \
+                mock.patch.object(Path, 'readlink', side_effect=[FileNotFoundError(), PermissionError(), wrapped]), \
+                mock.patch.object(Path, 'read_bytes', autospec=True, return_value=b'DISPLAY=:0') as read:
+            self.assertEqual(suite.desktop_environment()[1], 'plasmashell')
+            read.assert_called_once_with(Path('/proc/42/environ'))
+            with mock.patch.object(Path, 'readlink', side_effect=PermissionError()), self.assertRaises(CouldntRun):
+                suite.desktop_environment()
+            read.assert_called_once()
+
     def test_cinnamon_restarts_between_discovery_and_reading_its_environment(self):
         env = {'DISPLAY': ':0'}
         with mock.patch.object(suite, 'desktop_environment', side_effect=[
