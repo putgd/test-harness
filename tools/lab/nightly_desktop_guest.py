@@ -718,28 +718,31 @@ import json,os,select,signal,subprocess,time
 from pathlib import Path
 MERGE
 RULES=json.loads(RULES_JSON)
-BRIDGE='/usr/libexec/budgie-desktop/labwc-bridge'
+# Fedora 44 and Ubuntu 26.04 still use the Python filename. Restart the one Budgie launched.
+BRIDGES=('/usr/libexec/budgie-desktop/labwc-bridge','/usr/libexec/budgie-desktop/labwc_bridge.py')
 def own(match):
- found=[]
+ found={}
  for p in Path('/proc').iterdir():
   try:
    if p.name.isdigit() and p.stat().st_uid==os.getuid():
-    args=[v.decode() for v in (p/'cmdline').read_bytes().split(b'\0') if v]
-    if args and match(args):found.append(int(p.name))
+    args=(p/'cmdline').read_bytes().decode().removesuffix('\0').split('\0')
+    if args[0] and match(args):found[int(p.name)]=args
   except (OSError,UnicodeDecodeError):pass
  return found
 labwc=own(lambda a:Path(a[0]).name=='labwc')
 assert len(labwc)==1,'labwc is not running exactly once'
-args=[v.decode() for v in Path('/proc/%d/cmdline'%labwc[0]).read_bytes().split(b'\0') if v]
+args,=labwc.values()
 assert '--config-dir' in args,'labwc runs without the Budgie configuration folder'
 rc=Path(args[args.index('--config-dir')+1])/'rc.xml'
-bridge=lambda a:a[1:2]==[BRIDGE]
+bridge=lambda a:len(a)==2 and a[0] in ('python3','/usr/bin/python3') and a[1] in BRIDGES
 old=own(bridge)
 assert len(old)==1,'the Budgie labwc bridge is not running exactly once'
-env=dict(v.split('=',1) for v in Path('/proc/%d/environ'%old[0]).read_bytes().decode().split('\0') if '=' in v)
+(pid,args),=old.items()
+command=['/usr/bin/python3',args[1]]
+env=dict(v.split('=',1) for v in Path('/proc/%d/environ'%pid).read_bytes().decode().split('\0') if '=' in v)
 original=rc.read_text()
 merged=merge_labwc_rules(original,RULES)  # a bad rule or rc.xml fails here, with the bridge still running
-start=lambda:subprocess.Popen(['/usr/bin/python3',BRIDGE],env=env,cwd=env.get('HOME','/'),stdin=subprocess.DEVNULL,
+start=lambda:subprocess.Popen(command,env=env,cwd=env.get('HOME','/'),stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
 # Both files are written before the bridge stops; each later change of rc.xml is one rename.
 staged,kept=rc.with_name('rc.xml.putgd-lab'),rc.with_name('rc.xml.putgd-lab-original')
@@ -770,7 +773,7 @@ try:
        for e in ET.fromstring(rc.read_text()).iter('windowRule')]
  for r in RULES:
   assert (r['app_id'],r['title'],'no',[('MoveTo',str(r['position'][0]),str(r['position'][1]))]) in held,'the bridge dropped a lab window rule'
- assert p.poll() is None and own(bridge)==[p.pid],'the labwc bridge is not running exactly once after the restart'
+ assert p.poll() is None and own(bridge)=={p.pid:command},'the labwc bridge is not running exactly once after the restart'
 except BaseException:
  # Leave the session as it was: no bridge of ours still writing, its own rc.xml, one bridge running.
  # A bridge that will not stop is left as the one running, and this setup fails with it.
@@ -781,7 +784,7 @@ except BaseException:
   start()
  raise
 kept.unlink()
-print(json.dumps(dict(rcXml=str(rc),rules=RULES,bridgeBefore=old[0],bridgeAfter=p.pid,heldAfterBridgeWrite=True)))
+print(json.dumps(dict(rcXml=str(rc),rules=RULES,bridgeBefore=pid,bridgeAfter=p.pid,heldAfterBridgeWrite=True)))
 NIGHTLY_LABWC
 '''
 

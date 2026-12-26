@@ -1,9 +1,14 @@
 """Plan disposable desktops without starting a display or a check."""
+import inspect
 import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import suite_plan
+from tools.lab import nightly_desktop_guest as guest
 from tools.lab.surface_driver import profiles
 from tools.lab.surface_driver.api import Context, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.recipes import events, monitors, settings_effects, tray_rows
@@ -107,6 +112,51 @@ class ContainerProfiles(unittest.TestCase):
                     self.assertEqual(ctx.shell.called, hyprland)
                 with patch.object(tray_rows.tray, '_frame'), self.assertRaises(RecipeFailed if hyprland else RecipeBlocked):
                     tray_rows._Tooltip.nothing(Mock(ctx=ctx))
+
+    def test_budgie_restarts_only_the_running_bridge(self):
+        rules = profiles.load_profile('fedora44-budgie-wayland')['compositor']['window_rules']
+        script = (guest.LABWC_RULES.replace('MERGE', inspect.getsource(guest.merge_labwc_rules))
+                  .replace('RULES_JSON', repr(json.dumps(rules))))
+        body = '\n'.join(script.splitlines()[1:-1])
+        with tempfile.TemporaryDirectory() as folder, patch('os.pidfd_open', side_effect=ProcessLookupError) as stop, \
+                patch('subprocess.Popen') as start, patch('time.sleep'), patch('builtins.print'):
+            root = Path(folder)
+            body = body.replace('/proc', folder)
+
+            def process(pid, *args):
+                path = root / str(pid)
+                path.mkdir(exist_ok=True)
+                (path / 'cmdline').write_bytes(('\0'.join(args) + '\0').encode())
+                (path / 'environ').write_bytes(b'')
+
+            rc = root / 'rc.xml'
+            process(1, 'labwc', '--config-dir', folder)
+
+            def restart(command, **kwargs):
+                (root / '2/cmdline').write_bytes(b'')
+                process(3, *command)
+                os.utime(rc, (1, 1))  # simulate the bridge writing the merged file
+                return start.return_value
+
+            start.side_effect = restart
+            start.return_value.pid = 3
+            start.return_value.poll.return_value = None
+            for name in ('labwc_bridge.py', 'labwc-bridge'):
+                bridge = '/usr/libexec/budgie-desktop/' + name
+                rc.write_text('<labwc_config/>')
+                process(2, 'python3', bridge)
+                process(3, 'python3', '/tmp/' + name)
+                process(4, 'cat', bridge)
+                process(5, 'python3', bridge, '--help')
+                exec(body, {})
+                stop.assert_called_once_with(2)
+                stop.reset_mock()
+                self.assertEqual(start.call_args.args[0], ['/usr/bin/python3', bridge])
+            process(2, 'python3', '/usr/libexec/budgie-desktop/labwc_bridge.py')
+            with self.assertRaisesRegex(AssertionError, 'bridge is not running exactly once'):
+                exec(body, {})
+            stop.assert_not_called()
+            self.assertEqual(start.call_count, 2)
 
     def test_map_accepts_these_ids_only_for_container_results(self):
         model = surface_map.load_model()
