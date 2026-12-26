@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import map_export
 from tools.lab.map_suite import suite, results
-from tools.lab.surface_driver.api import RecipeBlocked
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked
 from tools.lab.surface_driver.context import DriverContext
 
 
@@ -127,10 +127,11 @@ class PrivateBuildTests(unittest.TestCase):
                                 dict(state='ready', appearance=dict(theme='dark', scheme='dark')),
                                 dict(state='ready', appearance=dict(theme='dark', scheme='light')),
                                 dict(state='ready', appearance=dict(theme='system', scheme='dark')),
-                                dict(state='ready'), RecipeBlocked('resident unavailable')]
+                                dict(state='ready'), RecipeBlocked('resident unavailable'),
+                                DriverFailed('session unavailable'), dict(state='stopped'), DriverFailed('no settings')]
         ctx.verify_comparison_theme('dark')
         first, last = ctx.frame('before'), ctx.frame('after')
-        for label in ('preview', 'system', 'unknown', 'offline'):
+        for label in ('preview', 'system', 'unknown', 'offline', 'no-session', 'no-settings'):
             self.assertIsNotNone(ctx.frame(label))
         self.assertEqual(environment['comparison'], dict(theme='dark', steps=[], frames=[
             dict(path=first.path, sha256='1' * 64, theme='dark', source='settings'),
