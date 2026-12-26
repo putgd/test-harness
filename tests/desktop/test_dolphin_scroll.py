@@ -57,6 +57,36 @@ class Fixture(unittest.TestCase):
         self.assertEqual([i for i, (_, sign) in enumerate(seen) if sign == 1], [7, 8])
         self.assertAlmostEqual(clock(), .35 + 22.28274568 + .012 + .55)
 
+    def test_staged_guard_samples_live_windows_at_each_pulse(self):
+        clock = Clock()
+        samples, events = [], []
+
+        def guard(*, before_read):
+            clock.advance(.013)
+            before_read()
+            samples.append(round(clock() - .35, 9))
+            clock.advance(.012)
+
+        d.replay(lambda sign: None, guard, clock, clock.advance, events=events, stage_probe=True)
+        self.assertEqual(samples, [due for due, _ in d.REPLAY])
+        self.assertEqual(events, [[due, sign, round(due + .012, 9)] for due, sign in d.REPLAY])
+
+    def test_staged_guard_never_allows_a_late_or_obscured_pulse(self):
+        for obscured in (False, True):
+            clock = Clock()
+            wheel = Mock()
+
+            def guard(*, before_read):
+                before_read()
+                if obscured:
+                    raise RuntimeError("covered")
+                clock.advance(.025)
+
+            with self.assertRaisesRegex(RuntimeError if obscured else ValueError,
+                                        "covered" if obscured else "dispatch"):
+                d.replay(wheel, guard, clock, clock.advance, stage_probe=True)
+            wheel.assert_not_called()
+
     def test_stalled_guard_stops_before_dispatch(self):
         clock = Clock()
         wheel = Mock()
