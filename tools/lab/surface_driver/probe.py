@@ -1137,27 +1137,43 @@ class BufferNotReady(RuntimeError):
     """AT-SPI may see a new or resized window before it submits its first matching buffer."""
 
 
+def qt_buffer_key(windows, wid):
+    """The live labwc handle must identify just one app ID and title, and vice versa."""
+    matches = [w for w in windows if w['id'] == wid]
+    if len(matches) != 1 or matches[0]['minimized'] or not matches[0]['title']:
+        raise RuntimeError('Qt toplevel is gone or minimized')
+    app_id, current = matches[0]['wm_class'], matches[0]['title']
+    if sum(w['wm_class'] == app_id and w['title'] == current for w in windows) != 1:
+        raise RuntimeError('no unique Qt toplevel for the committed buffer')
+    return app_id, current
+
+
 def window_pixels(compositor, wid, pid, size, title=None):
     """Independent content of this toplevel. Never use a crop of the outputs as its own witness."""
+    return window_pixels_with_key(compositor, wid, pid, size, title)[0]
+
+
+def window_pixels_with_key(compositor, wid, pid, size, title):
+    """grim captures by handle. For Qt buffers also recheck the key after reading the display."""
     if not compositor.get('qt_buffers'):
-        return grim(wid)
+        return grim(wid), None
     import socket
-    if not wid or not owned(pid) or 'putgd-ui' not in executable(pid):
+    if not wid or not owned(pid):
         raise RuntimeError('labwc has no window capture and this is not the private Qt client')
-    windows = toplevel_pixel_windows(compositor)['windows']
-    matches = [w for w in windows if w['id'] == wid and w['wm_class'] == 'putgd-ui' and not w['minimized']]
-    if len(matches) != 1 or not matches[0]['title']:
-        raise RuntimeError('Qt toplevel is gone or minimized')
-    current = matches[0]['title']
+    app_id, current = qt_buffer_key(toplevel_pixel_windows(compositor)['windows'], wid)
+    if app_id not in ('putgd-ui', 'putgd-record') or app_id not in executable(pid):
+        raise RuntimeError('labwc toplevel does not name the private Qt client')
+    # Review and its confirmation belong to the recording helper. Its name
+    # alone (which could come from argv) does not identify the installed binary.
+    if app_id == 'putgd-record' and not verified_helper_process(pid, ('putgd-record',)):
+        raise RuntimeError('labwc recording helper does not match the installation receipt')
     if title and current not in (title, title + ' — put.gd'):
         raise RuntimeError('Qt toplevel title changed')
-    if sum(w['wm_class'] == 'putgd-ui' and w['title'] == current for w in windows) != 1:
-        raise RuntimeError('no unique Qt toplevel for the committed buffer')
     try:
         with socket.socket(socket.AF_UNIX) as peer:
             peer.settimeout(3)
             peer.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'pixels'))
-            peer.sendall(json.dumps([pid, current]).encode() + b'\n')
+            peer.sendall(json.dumps([pid, app_id, current]).encode() + b'\n')
             with peer.makefile('rb') as reply:
                 data = reply.read(4096 * 4096 * 3 + 64)
     except OSError:
@@ -1167,7 +1183,7 @@ def window_pixels(compositor, wid, pid, size, title=None):
     image = parse_ppm(data)
     if image[:2] != size:
         raise BufferNotReady('committed Qt window does not match its accessible size')
-    return image
+    return image, (app_id, current)
 
 
 def _detail(data):
@@ -1618,17 +1634,20 @@ def toplevel_pixels_foreground(compositor, target, point, attempts=3, display=No
             time.sleep(.2)
         size = (target.get('width'), target.get('height'))
         try:
-            window = window_pixels(compositor, wid, target.get('pid'), size, target.get('name'))
+            window, key = window_pixels_with_key(compositor, wid, target.get('pid'), size, target.get('name'))
         except BufferNotReady as error:
             reason = str(error)
             continue
         screen = display_screen(display) if display else grim()
         try:
-            me = next(w for w in toplevel_pixel_windows(compositor)['windows'] if w['id'] == wid)
+            listed = toplevel_pixel_windows(compositor)['windows']
+            me = next(w for w in listed if w['id'] == wid)
         except StopIteration:
             reason = 'the compositor no longer lists the window'
             continue
         try:
+            if key and qt_buffer_key(listed, wid) != key:
+                raise RuntimeError('Qt toplevel identity changed during the display read')
             if window[:2] == (1, 1) or (compositor.get('popups_in_captures') and window[:2] != size
                                         and rule_rect(compositor, me['title'], me['wm_class'], size)):
                 # A dialog labwc captures as 1x1: its own pixels come from its parent's capture.
@@ -2831,9 +2850,9 @@ def x11_hit_identity(path):
     return {'path':path,'pid':pid,'name':name or 'unnamed X11 window','client':client}
 
 
-def x11_active():
+def x11_active(*, missing='0'):
     ids = re.findall(r'0x[0-9a-fA-F]+', run('xprop', '-root', '_NET_ACTIVE_WINDOW'))
-    value = str(int(ids[-1], 16)) if ids else '0'
+    value = str(int(ids[-1], 16)) if ids else missing
     return value
 
 
@@ -2877,7 +2896,21 @@ def x11_settle(target, bound=2.5):
 
 def x11_foreground(query):
     if query.get('desktop_node'):
+        if 'positioned' in query.get('gnome_tray', {}):
+            # The VNC send can finish before X11 sees motion. Observe only,
+            # then take a fresh hit test and recheck every owner before input.
+            until = time.monotonic() + .25
+            while True:
+                px, py, mask = x11_pointer()
+                if mask & (0x1f << 8) or time.monotonic() >= until:
+                    return {'ok': False, 'backend': 'gnome-x11-tray',
+                            'obscuring_window': f'pointer did not settle unpressed at tray target ({px}, {py}, mask {mask})'}
+                if (px, py) == tuple(query['point']):
+                    break
+                time.sleep(.015)
         hit = x11_hit(query['point'])
+        if 'gnome_tray' in query:
+            return gnome_tray_hit(query, hit)
         return {'ok': hit['pid'] == query['desktop_node']['pid'], 'backend':'x11-hit-test',
                 'obscuring_window':hit['name'], 'obscuring_window_id':hit['path'][-1] if hit['path'] else None}
     target = query['geometry']
@@ -3289,6 +3322,84 @@ def native_shell_role(value):
     return normalize_role(name.decode('utf-8'))
 
 
+def shell_actor_matches(expected, actor):
+    rect = expected.get('rect')
+    return (bool(expected.get('name')) and bool(rect) and len(rect) == 4
+            and expected['name'] in (actor.get('accessible'), actor.get('text'))
+            and type(actor.get('role')) is int and native_shell_role(actor['role']) == normalize_role(expected['role'])
+            and bool(actor.get('rect')) and len(actor['rect']) == 4 and all(abs(a-b)<=1 for a,b in zip(actor['rect'],rect)))
+
+
+def gnome_tray_hit(query, hit):
+    """Mutter may put an unnamed stage over X11. Require the actual panel button or its own popup."""
+    expected, target = query['desktop_node'], query['gnome_tray']
+    x, y = query['point']
+    left, top, width, height = expected['rect']
+    pid = expected.get('pid')
+    part = target['part']
+    required_role = {'icon': 'menu', 'row': 'label'}.get(part)
+    should_be_open = part == 'row' or target.get('closing', False)
+
+    def refused(reason):
+        detail = ' (AT-SPI pid %s, rect %s, X11 pid %s, path %s)' % (pid, expected['rect'], hit['pid'], hit['path'])
+        return {'ok': False, 'backend': 'gnome-x11-tray', 'obscuring_window': reason + detail}
+
+    if (type(pid) is not int or pid <= 0 or pid != target['icon']['pid'] or pid != sender_pid('org.gnome.Shell')
+            or not fnmatch.fnmatchcase(expected.get('application', ''), 'gnome-shell*')
+            or hit['pid'] not in (None, pid)
+            or (hit['pid'] is None and (hit.get('client') or hit.get('name') != 'unnamed X11 window'))):
+        return refused('foreign X11 window or unverified GNOME Shell owner')
+    if (not required_role or expected.get('role') != required_role
+            or not all(expected.get(k) for k in ('visible', 'showing', 'enabled'))
+            or not (left <= x < left + width and top <= y < top + height)):
+        return refused('tray control is hidden, disabled or outside the input point')
+    items = tray({})
+    if len(items) != 1 or any(items[0].get(k) != target['item'][k] for k in ('pid', 'start', 'owner', 'path')):
+        return refused('private StatusNotifier item is missing, ambiguous or replaced')
+    # Background recipes never need to activate, close or type into a client.
+    # A foreign active window vetoes the gesture even when off the panel.
+    active = x11_active(missing=None)
+    if active is None:
+        return refused('unknown active X11 client')
+    if active != '0':
+        try:
+            active_pid = int(run('xdotool', 'getwindowpid', active))
+        except (subprocess.CalledProcessError, ValueError):
+            return refused('unknown active X11 client')
+        if active_pid != pid and not owned(active_pid):
+            return refused('foreign active X11 client')
+    px, py, mask = x11_pointer()
+    if mask & (0x1f << 8) or ('positioned' in target and (px, py) != (x, y)):
+        return refused(f'pointer left the tray target or a button is down ({px}, {py}, mask {mask})')
+    pick = json.loads(str(gnome_witness('TrayPick', x, y)))
+    if (pick.get('pid') != pid or 'window' not in pick or pick['window'] is not None
+            or pick.get('owner') != items[0]['owner'] or pick.get('path') != items[0]['path']
+            or not isinstance(pick.get('actor'), str) or not pick['actor']
+            or ('positioned' in target and pick['actor'] != target['positioned'])
+            or pick.get('part') != part or not isinstance(pick.get('source'), str) or not pick['source']
+            or ((part == 'row' or 'source' in target) and pick['source'] != target.get('source'))
+            or pick.get('open') is not should_be_open
+            or not shell_actor_matches(target['icon'], pick.get('icon', {}))):
+        return refused('GNOME did not pick the expected panel button or its open menu')
+    if part == 'icon':
+        if (expected['name'] not in ('put.gd', items[0]['title']) or not shell_actor_matches(expected, pick['icon'])
+                or target['frames'] != [p['sha256'] for p in items[0]['icon_pixmaps']]):
+            return refused('picked icon differs from the registered tray item')
+    else:
+        parents = [a for a in expected.get('ancestors', []) if a.get('role') == 'menu item']
+        parent = parents[-1].get('rect') if parents else None
+        actual = pick.get('rowRect')
+        if (not parent or len(parent) != 4 or not actual or len(actual) != 4
+                or any(abs(a - b) > 1 for a, b in zip(parent, actual))
+                or not (actual[0] <= x < actual[0] + actual[2] and actual[1] <= y < actual[1] + actual[3])):
+            return refused('picked menu item differs from the enabled label parent')
+        labels = [a for a in pick.get('shell_nodes', []) if shell_actor_matches(expected, a)]
+        if (len(labels) != 1 or labels[0].get('text') != expected['name']
+                or labels[0].get('accessible') not in (None, '', expected['name'])):
+            return refused('picked tray row is missing, ambiguous or has different text')
+    return {'ok': True, 'backend': 'gnome-x11-tray', 'source': pick['source'], 'actor': pick['actor']}
+
+
 def shell_witness_hit(query):
     """Bind the live AT-SPI node to the shell's actual picked actor and PID."""
     if (query.get('compositor') or {}).get('kind') == 'kwin-script':
@@ -3298,13 +3409,7 @@ def shell_witness_hit(query):
     ok = (bool(query['shell_application']) and type(expected.get('pid')) is int and expected['pid'] > 0
           and fnmatch.fnmatchcase(expected.get('application',''),query['shell_application'])
           and expected.get('pid') == pick.get('pid') and pick.get('window') is None)
-    role = normalize_role(expected['role'])
-    rect = expected.get('rect')
-    ok = ok and bool(expected.get('name')) and bool(rect) and len(rect) == 4 and any(
-        expected['name'] in (actor.get('accessible'),actor.get('text'))
-        and type(actor.get('role')) is int and native_shell_role(actor['role']) == role
-        and actor.get('rect') and len(actor['rect']) == 4 and all(abs(a-b)<=1 for a,b in zip(actor['rect'],rect))
-        for actor in pick.get('shell_nodes',[]))
+    ok = ok and any(shell_actor_matches(expected, actor) for actor in pick.get('shell_nodes', []))
     window = pick.get('window')
     return {'ok':bool(ok),'backend':'gnome-native-shell-pick',
             'obscuring_window':None if ok else (window.get('title') if window else

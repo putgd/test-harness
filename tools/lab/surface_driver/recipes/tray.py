@@ -53,7 +53,15 @@ def _focus(ctx, window):
 
 
 def _profile(ctx):
-    return ctx.profile.get('tray', {})
+    policy = ctx.profile.get('tray', {})
+    recipes = policy.get('gnome_panel_recipes')
+    if (isinstance(recipes, list) and getattr(getattr(ctx, 'recipe', None), 'name', None) in recipes
+            and ctx.host == 'container' and ctx.placement == 'native' and ctx.destination == 'local'):
+        # The panel and its menu are shell actors. Leave the private resident
+        # in the background so Settings cannot obscure the row in the X tree.
+        return dict(policy, panel_witness='gnome-x11', menu_prepare_background=True,
+                    menu={'role': 'label', 'enabled_from_parent': True})
+    return policy
 
 
 def _shell(ctx, script):
@@ -102,6 +110,12 @@ def _nodes(ctx, name, role=None):
                 and not (menu_policy.get('reject_origin') and x == 0 and y == 0))
     # A trailing * matches a prefix (accessible() matches names as globs).
     exact = (lambda n: n.get('name', '').startswith(name[:-1])) if name.endswith('*') else (lambda n: n.get('name') == name)
+    if (is_menu and _profile(ctx).get('panel_witness') == 'gnome-x11'
+            and ctx.recipe.name == 'tray.tray_menu_capture_region_edit' and name == LABELS['edit']):
+        # _local sets this shortcut. If it is part of the label, require the
+        # entire pair. Keep both forms in one query so a duplicate blocks.
+        query['name'] = glob.escape(name) + '*'
+        exact = lambda n: n.get('name') in (name, name + '\t' + CHORDS['edit'])
     nodes = [n for n in ctx.accessible(query)
              if exact(n) and n.get('visible', True) and (not roles or n.get('role') in roles)
              and n.get('showing', True) and on_screen(n)]
@@ -138,7 +152,8 @@ def _node(ctx, name, role=None, timeout=10):
         found = _nodes(ctx, name, role)
         # Plasma can list a row of a submenu twice: the same place on the screen is the same row.
         places = [n.get('rect', n.get('bounds')) for n in found]
-        if len(found) > 1 and (not places[0] or any(place != places[0] for place in places)):
+        if len(found) > 1 and (not places[0] or any(place != places[0] for place in places)
+                               or (role == 'menu item' and _profile(ctx).get('panel_witness') == 'gnome-x11')):
             ctx.blocked('Desktop selector needs ownership/notification scoping: %s at %s' % (name, json.dumps(places)), 670)
         return found[0] if found else None
     return ctx.wait(find, 'visible desktop node: ' + name, timeout=timeout)
@@ -180,6 +195,10 @@ def _press(ctx, name, role=None, button='left'):
     name = CONTROLS.get(name, name)
     node = _node(ctx, name, role)
     ctx.expect(node.get('enabled', True), 'desktop control is enabled: ' + name)
+    if role == 'menu item' and _profile(ctx).get('panel_witness') == 'gnome-x11':
+        if not getattr(ctx, '_gnome_tray', None):
+            ctx.blocked('No verified GNOME panel button opened this menu', 670)
+        return ctx._accessible_pointer(None, button, node=node, gnome_tray=dict(ctx._gnome_tray, part='row'))
     if node.get('by_pixels'):
         # Without what a reading can get wrong: the dots at the end, the value after the name.
         ctx._tray_drawn.press('Output:' if name.startswith('Output: ') else name.rstrip('…*'),
@@ -209,6 +228,8 @@ def _ready(ctx):
 
 def _earlier_banners_closed(ctx):
     """Cinnamon keeps the banner of a failure on the screen after the check that caused it: the next one would read the old words there."""
+    if _profile(ctx).get('panel_witness') == 'gnome-x11':
+        return  # Refuse an obstruction. Never clear another client to get at the panel.
     if ctx.profile.get('session') != 'x11' or ctx.recipe.name.startswith('outcomes') or getattr(ctx, '_banners_closed_for', None) is ctx.recipe:
         return
     ctx._banners_closed_for = ctx.recipe
@@ -879,7 +900,54 @@ def _icon_input(ctx, button='left', wheel=0, tries=3):
     _still_there(ctx, 'the icon', lambda: ctx.click_accessible(_profile(ctx)['icon'], button=button))
 
 
+def _gnome_panel(ctx):
+    """GNOME exports the indicator as a menu. A label of the same name can belong to the dock."""
+    def drawn():
+        items = ctx.tray(pixels=True)
+        if not items:
+            return None
+        if len(items) != 1:
+            ctx.blocked('More than one private StatusNotifier item', 670)
+        item = items[0]
+        names = {'put.gd', item['title']} - {''}
+        rows = ctx.accessible({'application': _profile(ctx)['icon']['application'], 'role': 'menu'})
+        icons = [n for n in _drawn_nodes(rows) if n['name'] in names]
+        if len(icons) > 1:
+            ctx.blocked('Ambiguous GNOME tray menu buttons', 670)
+        if not icons or not item['icon_pixmaps']:
+            return None
+        icon = icons[0]
+        x, y, width, height = icon['rect']
+        image = ctx.target.capture_image(0)
+        if not (0 <= x < x + width <= image.width and 0 <= y < y + height <= image.height):
+            ctx.blocked('GNOME tray button is outside the framebuffer', 670)
+        # The entire panel strip must contain exactly one live glyph, inside the button.
+        glyphs = _glyphs_of(ctx, dict(item, icon_name=''))
+        try:
+            match = tray_pixels.locate(image, (0, y, image.width, y + height), glyphs)
+        except tray_pixels.NoMatch as error:
+            ctx.blocked(str(error), 670)
+        left, _, w, _ = match['rect']
+        if not x <= left < left + w <= x + width:
+            ctx.blocked('GNOME tray glyph is outside the named button', 670)
+        ctx.note('GNOME tray button %s, glyph %s' % (icon['rect'], match['rect']))
+        return dict(part='icon', icon=icon, item={k: item[k] for k in ('pid', 'start', 'owner', 'path')},
+                    frames=[p['sha256'] for p in item['icon_pixmaps']])
+    ctx._gnome_tray = None
+    try:
+        target = ctx.wait(drawn, 'one GNOME panel menu for the registered tray item', timeout=10)
+    except DriverFailed:
+        raise
+    except RecipeFailed:
+        ctx.blocked('No visible GNOME panel menu with a private StatusNotifier icon', 670)
+    ctx._accessible_pointer(None, 'right', node=target['icon'], gnome_tray=target)
+    ctx._gnome_tray = target
+
+
 def _menu(ctx):
+    if _profile(ctx).get('panel_witness') == 'gnome-x11':
+        _gnome_panel(ctx)
+        return _node(ctx, 'Open put.gd', 'menu item', timeout=30)
     if _by_pixels(ctx):
         return _menu_by_pixels(ctx)
     ctx._tray_rows_drawn, plasma = False, (_profile(ctx).get('icon') or {}).get('application', '').startswith('plasmashell')
@@ -1081,7 +1149,13 @@ def _click_beside(ctx):
 
 def _dismiss_menu(ctx, *, depth=1, keys=True, beside=None):
     """Close the open menu. KEYS=False: put.gd's window may be covered, so it can't be asked for the keyboard. BESIDE: see _dismiss_by_pixels."""
-    if _by_pixels(ctx):
+    if _profile(ctx).get('panel_witness') == 'gnome-x11':
+        # The resident may have restarted with no app window to receive Escape.
+        if getattr(ctx, '_gnome_tray', None):
+            target = ctx._gnome_tray
+            ctx._accessible_pointer(None, 'right', node=target['icon'], gnome_tray=dict(target, closing=True))
+            ctx._gnome_tray = None
+    elif _by_pixels(ctx):
         _dismiss_by_pixels(ctx, beside)
     elif _profile(ctx).get('menu_prepare_background'):
         _icon_input(ctx, 'right')
@@ -1110,7 +1184,13 @@ def _patch(ctx, patch):
 
 
 def _menu_gone(ctx):
-    """Red run: a click beside the menu closes it before it is read."""
+    """Red run: close the menu before it is read."""
+    if _profile(ctx).get('panel_witness') == 'gnome-x11':
+        if not getattr(ctx, '_gnome_tray', None) or not _nodes(ctx, 'Open put.gd', 'menu item'):
+            ctx.blocked('The GNOME tray menu was already closed')
+        _dismiss_menu(ctx)
+        ctx.wait(lambda: not _nodes(ctx, 'Open put.gd', 'menu item'), 'GNOME tray menu closed', timeout=5)
+        return
     _click_beside(ctx)
 
 
@@ -1622,7 +1702,13 @@ def output_submenu(ctx):
                 ctx.expect(node.get('enabled') is False, 'output row is informational: %d' % index)
             _row_read(ctx, 'Change output…', submenu=True)
             _menu_frame(ctx, 'after', 'output')
-        finally:
+        except BaseException:
+            try:
+                _dismiss_menu(ctx, depth=2)
+            except Exception as error:
+                ctx.note('output menu dismissal failed: ' + type(error).__name__)
+            raise
+        else:
             _dismiss_menu(ctx, depth=2)
 
 
