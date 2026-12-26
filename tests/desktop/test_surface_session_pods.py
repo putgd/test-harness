@@ -409,6 +409,16 @@ class Mint(unittest.TestCase):
                 broken = after.copy()
                 broken.putpixel((x, y), colour or before.getpixel((x, y)))
                 self.assertIsNone(recover(broken))
+        # Dark dividers match the edge, so a fill-colored gap could look
+        # like an ordinary row even when both endpoints are still intact.
+        dark_before, dark_after, _, _, _ = self._popup()
+        for x in (401, 490, 578):
+            with self.subTest(dark_gap=x):
+                broken = dark_after.copy()
+                broken.putpixel((x, 276), (46, 46, 51))
+                seed = pixels.menu_box(dark_before, broken, panel, icon)
+                self.assertIsNotNone(seed)
+                self.assertIsNone(pixels.mint_panel_menu(dark_before, broken, panel, icon, seed))
         # Even a solid line cannot borrow a matching pixel from the wallpaper.
         before.putpixel((490, 276), divider)
         self.assertIsNone(recover(after))

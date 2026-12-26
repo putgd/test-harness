@@ -293,11 +293,12 @@ def mint_panel_menu(before, after, panel, icon, seed):
     outline.paste(0, (1, 1, w - 1, h - 1))
     for row, has_fill in enumerate(rows, 1):
         if has_fill:
+            # Text rows have clear margins. A gap in a dark divider can
+            # expose fill in the middle while both endpoints match the edge.
+            if any(popup.getpixel((col, row)) != fill for col in (1, w - 2)):
+                return None
             continue
         if row == 1 or row == h - 2:
-            return None
-        if any(popup.getpixel((col, neighbor)) != fill
-               for col in (1, w - 2) for neighbor in (row - 1, row + 1)):
             return None
         line = (0, row, w, row + 1)
         colour = popup.getpixel((0, row))
