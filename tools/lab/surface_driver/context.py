@@ -136,6 +136,8 @@ class DriverContext(Context):
             self._check_time()
         if method == 'recording.prepare':
             self.before_recording()
+        if method == 'recording.stop' and self.graphics is not None:
+            self.graphics.before_stop(params)
         asked=time.monotonic()
         deadline=asked+15
         if not cleanup:

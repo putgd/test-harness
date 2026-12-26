@@ -147,13 +147,17 @@ try:
  time.sleep(p['before'])
  asked=time.monotonic();call('recording.pause');paused=time.monotonic()
  time.sleep(p['pause'])
- again=time.monotonic();call('recording.resume');resumed=time.monotonic()
+ again=time.monotonic();live=call('recording.resume');resumed=time.monotonic()
  time.sleep(p['after'])
  ending=time.monotonic();stopped=call('recording.stop');ended=time.monotonic()
  if tone and tone.poll() is not None:print(json.dumps({'silent':True}));raise SystemExit
 finally:
  if tone:tone.terminate();tone.wait()
-print(json.dumps({'pauses':[[(asked-began)*1000,(paused-first)*1000,(again-paused)*1000,(resumed-asked)*1000]],'stopped':stopped,'first':[first,began],'last':[ending,ended]}))
+value={'pauses':[[(asked-began)*1000,(paused-first)*1000,(again-paused)*1000,(resumed-asked)*1000]],'stopped':stopped,'first':[first,began],'last':[ending,ended]}
+if p.get('graphics') and isinstance(live,dict) and isinstance(live.get('progress'),dict):
+ value.update(resumed=resumed,live=dict(recordingId=live.get('recordingId'),state=live.get('state'),
+                                       progress={k:live['progress'].get(k) for k in ('encoder','framesEncoded')}))
+print(json.dumps(value))
 """
 
 
@@ -488,8 +492,12 @@ def shown(ctx, identity):
 def timed_commands(ctx, identity, sound):
     request={'socket':ctx.target.socket,'id':identity,**{k:TAKE[k] for k in ('before','pause','after')},**(sound or {})}
     graphics=getattr(ctx,'graphics',None)
-    with graphics.timed(identity) if graphics else nullcontext():
+    def run():
         return ctx.shell('python3 -c '+shlex.quote(TAKE_PROGRAM)+' '+shlex.quote(json.dumps(request)),timeout=60)
+    if graphics:
+        request['graphics']=True
+        return graphics.timed(identity,run)
+    return run()
 
 
 def take(ctx, identity, sound=None):
