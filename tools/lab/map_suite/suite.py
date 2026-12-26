@@ -164,10 +164,11 @@ def private_package(tag, asset, private, mounted, installed, *, inventory_plan=N
         raise CouldntRun('private package checksum mismatch')
     # check_installed unpacks next to the package. The incoming files are root-owned.
     kept = BASE / 'builds' / tag / asset
-    if inventory_plan is not None and (kept.is_symlink() or os.path.lexists(kept / 'files')
-                                       or os.path.lexists(kept.with_name(asset + '.bin'))):
-        raise CouldntRun('private inventory requires a fresh native installation check')
-    kept.mkdir(exist_ok=True)
+    if inventory_plan is not None:
+        if (any(path.is_symlink() for path in (BASE / 'builds', kept.parent, kept))
+                or os.path.lexists(kept / 'files') or os.path.lexists(kept.with_name(asset + '.bin'))):
+            raise CouldntRun('private inventory requires a fresh native installation check')
+    kept.mkdir(parents=inventory_plan is not None, exist_ok=True)
     local = kept / package.name
     if inventory_plan is not None and os.path.lexists(local) and (
             local.is_symlink() or not local.is_file() or local.stat().st_nlink != 1):

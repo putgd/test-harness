@@ -74,6 +74,9 @@ class SuiteInventoryTests(unittest.TestCase):
             execute.assert_called_once()
 
     def test_fresh_plan_and_execution_use_real_directory_and_private_receipts(self):
+        self.link.unlink()
+        self.link.parent.rmdir()
+        (suite.BASE / 'builds').rmdir()
         pin = self.args.private_inventory
         original = self.settings.read_bytes()
         run = suite.Run.create(self.plan())
@@ -186,6 +189,20 @@ class SuiteInventoryTests(unittest.TestCase):
         self.authorize()
         with self.assertRaises(suite.CouldntRun):
             self.plan()
+
+    def test_no_redirected_package_directories(self):
+        elsewhere = self.files.root / 'elsewhere'
+        elsewhere.mkdir()
+        self.link.unlink()
+        for path in (self.link.parent / self.asset.return_value, self.link.parent, suite.BASE / 'builds'):
+            with self.subTest(path=path):
+                if path.exists():
+                    path.rmdir()
+                path.symlink_to(elsewhere)
+                with self.assertRaises(suite.CouldntRun):
+                    self.plan()
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                path.unlink()
 
     def test_no_resume_plan_change_or_reused_unpack(self):
         run = suite.Run.create(self.plan())
