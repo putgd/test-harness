@@ -11,7 +11,7 @@ import shlex
 import time
 
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed, recipe
-from tools.lab.surface_driver.fixtures.recordings import STOLEN, TAKE, TAKE_PROGRAM, _processor, _share, actual_working, grade, keep_source, pointer_beside
+from tools.lab.surface_driver.fixtures.recordings import STOLEN, TAKE, timed_commands, _processor, _share, actual_working, grade, keep_source, pointer_beside
 from . import in_turn
 from .dialogs import choose_review_copy
 from .recording import COVER, _cover, edit_now, uncut, undone
@@ -210,8 +210,7 @@ def _saved(ctx, rid, name, sound):
 
     This is recordings.take() without its wait for a quiet host: that is for how smoothly the picture runs, which is not judged here."""
     before = _processor(ctx)[0]
-    request = {'socket': ctx.target.socket, 'id': rid, **{key: TAKE[key] for key in ('before', 'pause', 'after')}, **sound}
-    reply = ctx.shell('python3 -c ' + shlex.quote(TAKE_PROGRAM) + ' ' + shlex.quote(json.dumps(request)), timeout=60)
+    reply = timed_commands(ctx, rid, sound)
     if reply['returncode']:
         ctx.blocked('the timed recording commands did not run')
     taken = json.loads(reply['stdout'])

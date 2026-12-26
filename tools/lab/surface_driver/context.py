@@ -44,6 +44,8 @@ print(json.dumps(sorted(rows)[-4:]))
 
 
 class DriverContext(Context):
+    graphics = None
+
     def __init__(self, target, environment, profile, catalog, out):
         self.target, self.environment, self.profile = target, environment, profile
         for key in ('desktop','host','placement','package','destination'):
@@ -134,6 +136,8 @@ class DriverContext(Context):
             self._check_time()
         if method == 'recording.prepare':
             self.before_recording()
+        if method == 'recording.stop' and self.graphics is not None:
+            self.graphics.before_stop(params)
         asked=time.monotonic()
         deadline=asked+15
         if not cleanup:
@@ -155,6 +159,8 @@ class DriverContext(Context):
                     self.note('put.gd was still starting: it took %s %.1f s after it was first asked%s' % (
                         method, took, ', which is unusually long' if took > STARTING_LONG else ''))
                 self.evidence.redactor.remember(result)
+                if self.graphics is not None:
+                    self.graphics.observe(method, params, result)
                 for field in ('operationId','recordingId','shareOperationId'):
                     identity=result.get(field)
                     if isinstance(identity,str) and re.fullmatch('[A-Za-z0-9_-]{1,128}',identity) and identity not in self._noted_ids:
