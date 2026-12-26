@@ -10,8 +10,8 @@ OWN_WINDOWS_AS = {'aurora-kde-wayland': 'kubuntu-kde-wayland', 'debian-kde-wayla
                   'fedora-gnome-wayland': 'ubuntu-gnome-wayland', 'fedora-budgie-wayland': 'ubuntu-gnome-wayland',
                   'omarchy-hyprland-wayland': 'nixos-hyprland-wayland'}
 OWN_WINDOWS = ('editor.json', 'history.json', 'settings.json')
-# Hyprland's own profile has the other windows. Settings, History and their dialogs are found there by the same names as on Plasma.
-SETTINGS_AS = {'omarchy-hyprland-wayland': 'kubuntu-kde-wayland'}
+# Share Settings list items and History menus without replacing the desktop's other windows or input policy.
+SETTINGS_AS = {'omarchy-hyprland-wayland': 'kubuntu-kde-wayland', 'neon-kde-wayland': 'kubuntu-kde-wayland'}
 
 # These container images share shell and widget selectors. Each profile supplies
 # its own identity, session, browser and file manager. Never copy a guest's paths.
