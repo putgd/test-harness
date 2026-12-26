@@ -1,4 +1,5 @@
 """The limit that a clip may be over before its export: which words count, what a click on Upload has to do, and the small server that stands for Catbox."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -103,32 +104,54 @@ class TheSentence(unittest.TestCase):
 
     def above(self, wanted, read, state=None, broken=False):
         found = []
+        upload = dict(estimated=True, blocked=False, uploadEnabled=True, checked=True, profileId='catbox',
+                      choices=[dict(profileId='catbox', active=True, maximumBytes=upload_estimate.LIMIT)],
+                      bytes=SIZE if wanted else SIZE // 8, code='destination_object_too_large' if wanted else None)
+        upload.update(state or {})
+        kept = 8_000_000 if wanted else 1_000_000
+        info = dict(durationUs=8_000_000, retainedUs=kept, state='reviewing', exports=0, lastExport=None,
+                    canvas=[800, 600], outputSize=[800, 600])
         with (tempfile.TemporaryDirectory() as folder, patch.object(in_turn, 'write_json', lambda path, value, redactor: found.append(value)),
-              patch.multiple(upload_estimate.review, _state=lambda ctx, rid: {'upload': {'estimated': True, 'blocked': False, 'uploadEnabled': True, **(state or {})}},
-                             _video=lambda ctx, rid: (1, 1)),
+              patch.multiple(upload_estimate.review, _state=lambda ctx, rid: {'upload': upload, 'outputDurationUs': kept},
+                             _inspect=lambda ctx, rid: info, _video=lambda ctx, rid: (1, 1)),
               patch.object(upload_estimate, '_read', lambda ctx, rid, label: lines(self.around[0], *read, self.around[1], 'Upload'))):
             ctx = Context(Path(folder) / 'out', False)
             ctx.broken, ctx.wait, ctx.hover = broken, wait(ctx), lambda x, y: None
-            may_be = lambda seen: upload_limit.above_upload(seen, lambda text: upload_estimate.says_about(text, SIZE))
+            may_be = lambda seen: upload_estimate._above_button(seen, lambda text: upload_estimate.says_about(text, SIZE))
             try:
-                upload_estimate._above(ctx, 'one', wanted, may_be if wanted else upload_estimate.nothing_said, 'THE WORDS', 'a-label')
+                upload_estimate._above(ctx, 'one', wanted, may_be if wanted else upload_estimate.nothing_said, 'THE WORDS', 'a-label', SIZE)
             finally:
                 self.found = found
 
     def test_both_ways(self):
-        self.above(True, [words()], {'warning': 'yes'})
+        self.above(True, [words()], {'warning': words()})
         self.above(False, [])
 
+    def test_an_unrelated_rule_or_wrong_estimate_never_counts(self):
+        for change in ({'checked': False}, {'profileId': 'other'}, {'choices': []}, {'bytes': SIZE - 1},
+                       {'code': 'destination_type_unsupported'}, {'warning': words(size='20 MB')},
+                       {'choices': [dict(profileId='catbox', active=True, maximumBytes=1)]}):
+            with self.subTest(change), self.assertRaisesRegex(RecipeFailed, '^THE WORDS$'):
+                self.above(True, [words()], {'warning': words(), **change})
+        for wrong in (SIZE, SIZE // 8 + 1, 1):
+            with self.assertRaises(RecipeFailed):
+                self.above(False, [], {'bytes': wrong})
+
+    def test_a_second_upload_label_does_not_move_the_button(self):
+        read = lines('Upload', words(), 'Upload')
+        read[0], read[2] = read[2], read[0]
+        self.assertFalse(upload_estimate._above_button(read, lambda text: upload_estimate.says_about(text, SIZE))[0])
+
     def test_what_is_read_decides_and_not_only_what_put_gd_says(self):
-        for wanted, read, state in ((True, [], {'warning': 'yes'}), (True, [words()], {}), (False, [words()], {}), (False, [], {'warning': 'yes'}),
-                                    (True, [words()], {'warning': 'yes', 'uploadEnabled': False}), (True, [words()], {'warning': 'yes', 'blocked': True}),
-                                    (True, [words()], {'warning': 'yes', 'estimated': False}), (False, [], {'uploadEnabled': False})):
+        for wanted, read, state in ((True, [], {'warning': words()}), (True, [words()], {}), (False, [words()], {}), (False, [], {'warning': words()}),
+                                    (True, [words()], {'warning': words(), 'uploadEnabled': False}), (True, [words()], {'warning': words(), 'blocked': True}),
+                                    (True, [words()], {'warning': words(), 'estimated': False}), (False, [], {'uploadEnabled': False})):
             with self.subTest(wanted=wanted, read=read, state=state), self.assertRaisesRegex(RecipeFailed, '^THE WORDS$'):
                 self.above(wanted, read, state)
             self.assertEqual(len(self.found), 1)
 
     def test_a_deliberate_failure_reads_the_window_too(self):
-        for wanted, read, state in ((True, [], {}), (False, [words()], {'warning': 'yes'})):
+        for wanted, read, state in ((True, [], {}), (False, [words()], {'warning': words()})):
             with self.subTest(wanted), self.assertRaisesRegex(RecipeFailed, '^THE WORDS$'):
                 self.above(wanted, read, state, broken=True)
             self.assertIn('Review recording', str(self.found))
@@ -148,7 +171,10 @@ class TheSentence(unittest.TestCase):
 
 
 class TheClick(unittest.TestCase):
-    exact = {'warning': 'yes', 'estimated': False, 'blocked': True, 'uploadEnabled': False}
+    @property
+    def exact(self):
+        return dict(warning=words(how='subject_is'), estimated=False, blocked=True, uploadEnabled=False,
+                    profileId='catbox', bytes=SIZE, code='destination_object_too_large')
 
     def click(self, *, arrived=None, failed=None, exported=SIZE, says=None, broken=False, state=None, upload=None):
         def inspect(ctx, rid):
@@ -162,17 +188,25 @@ class TheClick(unittest.TestCase):
             return {'upload': dict(last)}
         with (tempfile.TemporaryDirectory() as folder, patch.object(in_turn, 'write_json', lambda path, value, redactor: None),
               patch.multiple(upload_estimate.review, _inspect=inspect, _state=now, _video=lambda ctx, rid: (1, 1)),
+              patch.object(upload_estimate, 'actual_working', return_value='/r/one/working.mkv'),
               patch.object(upload_estimate, '_read', lambda ctx, rid, label: lines(says or '', 'Upload'))):
             ctx = Context(Path(folder) / 'out', False)
             ctx.broken, ctx.wait, ctx.hover, ctx.target = broken, wait(ctx), lambda x, y: None, SimpleNamespace(root='/r')
-            ctx.call = lambda method, params: {'state': upload['state']}
+            ctx.call = lambda method, params: upload or dict(id='one', action='record', state='completed', items=[
+                dict(uploadStatus='uploaded', artifact=dict(bytes=1000, sha256='a' * 64))])
             ctx.shell = lambda command: {'stdout': json.dumps(arrived) if arrived and command.startswith('cat') else '%d\n' % exported if exported and command.startswith('find') else ''}
             upload_estimate._clicked(ctx, SimpleNamespace(root='/r'), 'one')
 
     refused = {'status': 'failed', 'error': {'code': 'destination_object_too_large'}}
 
     def test_the_clip_arrives(self):
-        self.click(arrived={'bytes': 1000, 'mp4': True})
+        arrived = dict(bytes=1000, mp4=True, sha256='a' * 64)
+        self.click(arrived=arrived)
+        for wrong in ({'sha256': 'b' * 64}, {'bytes': 999}):
+            with self.subTest(wrong), self.assertRaisesRegex(RecipeFailed, '^' + upload_estimate.CLICKED):
+                self.click(arrived={**arrived, **wrong})
+        with self.assertRaises(RecipeFailed):
+            self.click(arrived=arrived, upload={'state': 'failed'})
 
     def test_the_exact_limit_speaks(self):
         self.click(failed=self.refused, says=words(how='subject_is'))
@@ -186,7 +220,8 @@ class TheClick(unittest.TestCase):
             self.click(upload={'state': 'running', 'code': 'something_else'})
 
     def test_the_estimate_is_not_the_exact_limit(self):
-        for wrong in ({'estimated': True}, {'blocked': False}, {'uploadEnabled': True}, {'warning': None}):
+        for wrong in ({'estimated': True}, {'blocked': False}, {'uploadEnabled': True}, {'warning': None},
+                      {'bytes': SIZE - 1}, {'code': 'disk_space_insufficient'}, {'profileId': 'other'}):
             with self.subTest(wrong), self.assertRaisesRegex(RecipeFailed, '^' + upload_estimate.CLICKED):
                 self.click(failed=self.refused, says=words(how='subject_is'), state=[{**self.exact, **wrong}])
 
@@ -200,6 +235,66 @@ class TheClick(unittest.TestCase):
     def test_without_the_exported_file_there_is_no_answer(self):
         with self.assertRaisesRegex(RecipeBlocked, '0 exported videos'):
             self.click(failed=self.refused, says=words(how='subject_is'), exported=None)
+
+
+class EstimateProof(unittest.TestCase):
+    def test_the_same_three_observations_each_have_a_deliberate_miss(self):
+        from tools.lab.map_suite import proof
+        from tools.lab.surface_driver import run
+        estimate = upload_estimate
+        recipe, = run.discover('upload_estimate.upload_estimate')
+        warning = words()
+        for red in (False, True):
+            with self.subTest(red=red), tempfile.TemporaryDirectory() as folder:
+                ctx = Context(Path(folder) / 'out', red, recipe.interactions)
+                ctx.recipe, ctx.evidence.redactor.safe = recipe, str
+                ctx.host, ctx.placement, ctx.destination, ctx.desktop = 'container', 'native', 'local', 'kubuntu-kde-wayland'
+                ctx.target = SimpleNamespace(root='/r', shell_reservation=(recipe.name, ctx.desktop, red, '/r'))
+                doc, clicks, duration = {}, [], 8_000_000
+                scope = SimpleNamespace(root='/r', patch=doc.update, write=lambda *a: None, launch=lambda *a, **k: None)
+                ctx._fixture_manager = SimpleNamespace(scope=scope)
+                ctx.wait, ctx.hover, ctx.fixture = wait(ctx), lambda *a: None, lambda name: SimpleNamespace(synthetic=True)
+                info = dict(state='reviewing', exports=0, lastExport=None, retainedUs=duration, durationUs=duration,
+                            canvas=[800, 600], outputSize=[800, 600], edit=dict(revision=0))
+                item = dict(uploadStatus='uploaded', artifact=dict(bytes=1000, sha256='a' * 64))
+                ctx.call = lambda method, *a: (dict(document=doc) if method == 'settings.get' else
+                                               dict(id='one', action='record', state='completed', items=[item]))
+                arrived = json.dumps(dict(mp4=True, **item['artifact']))
+                ctx.shell = lambda cmd: dict(returncode=0, stdout='12345' if 'port.json' in cmd else arrived if clicks else '')
+                ctx.click = lambda button, window: clicks.append((button, window))
+
+                def drive(ctx, rid, action, **data):
+                    if action == 'addMask':
+                        info['edit'] = dict(revision=1, masks=[dict(start=0, end=duration, **data)])
+                    else:
+                        self.assertEqual(action, 'setTrim')
+                        info['retainedUs'] = data['end']
+
+                def state(ctx, rid):
+                    whole = info['retainedUs'] == duration
+                    rule = dict(profileId='catbox', active=True, maximumBytes=estimate.LIMIT)
+                    upload = dict(checked=True, profileId='catbox', choices=[rule], estimated=True, uploadEnabled=True,
+                                  blocked=False, bytes=SIZE if whole else SIZE // 8, warning=warning if whole else None,
+                                  code='destination_object_too_large' if whole else None)
+                    return dict(upload=upload, outputDurationUs=info['retainedUs'])
+
+                def read(ctx, rid, label):
+                    ctx.frame(label)
+                    return lines('Review recording', state(ctx, rid)['upload']['warning'] or '', 'Not uploaded', 'Upload')
+
+                with (patch.object(estimate.checks_storage, 'media'), patch.object(estimate, '_recorded', return_value=('one', SIZE)),
+                      patch.object(estimate, '_read', read),
+                      patch.multiple(estimate.review, _state=state, _inspect=lambda *a: info, _video=lambda *a: (1, 1),
+                                     _changed=lambda *a: info, _drive=drive)):
+                    if red:
+                        with self.assertRaisesRegex(RecipeFailed, '3 broken in turn') as caught:
+                            recipe.function(ctx)
+                        self.assertTrue(caught.exception.every_break)
+                    else:
+                        recipe.function(ctx)
+                self.assertEqual(clicks, [('upload', 'review')])
+                rows = proof.read(ctx.out)['missed' if red else 'shown']
+                self.assertEqual({row['shown_by'] for row in rows}, {estimate.MAY_BE, estimate.NOTHING, estimate.CLICKED})
 
 
 class TheRecording(unittest.TestCase):
@@ -228,7 +323,8 @@ class TheServer(unittest.TestCase):
                     request = urllib.request.Request('http://127.0.0.1:%d/user/api.php' % port, body, {'Content-Type': 'multipart/form-data; boundary=b'})
                     with urllib.request.urlopen(request, timeout=10) as reply:
                         self.assertEqual(reply.read().decode(), 'http://127.0.0.1:%d/abc123.mp4' % port)
-                    self.assertEqual(json.loads((Path(folder) / 'arrived.json').read_text()), {'bytes': len(clip), 'mp4': mp4})
+                    self.assertEqual(json.loads((Path(folder) / 'arrived.json').read_text()),
+                                     {'bytes': len(clip), 'mp4': mp4, 'sha256': hashlib.sha256(clip).hexdigest()})
             finally:
                 server.kill()
                 server.wait()
