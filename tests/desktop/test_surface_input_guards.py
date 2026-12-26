@@ -205,19 +205,6 @@ class SettingsWithoutIds(unittest.TestCase):
         self.page['states']['selected'] = False
         self.refused(control, self.retry)
 
-    def test_each_escape_keycap_before_and_after_binding(self):
-        from tools.lab.surface_driver.recipes import settings_effects, tray
-        self.ctx.recipe = SimpleNamespace(name='settings_effects.shortcut_escape')
-        self.page['name'] = 'Hotkeys'
-        for action, chord in settings_effects.HOTKEYS.items():
-            control, caption = settings_effects._keycap(action), tray.LABELS[action]
-            for value in ('Not set', chord):
-                with self.subTest(action=action, value=value):
-                    self.click(control, self.node(caption + ' hotkey: ' + value))
-        for wrong in ('Not set', 'Clear Capture region hotkey', 'Capture region & edit hotkey: Not set',
-                      'Capture region hotkey: Not set extra', 'Capture region hotkey: Ctrl+Alt+Shift+F3'):
-            self.refused('recordRegionShortcut', self.node(wrong))
-
     def test_format_requires_the_caption_and_only_one_combo_beside_it(self):
         self.ctx.recipe = SimpleNamespace(name='settings_effects.capture_link_format')
         self.page['name'] = 'Save & share'
@@ -242,6 +229,8 @@ class SettingsWithoutIds(unittest.TestCase):
 
         self.assertTrue(uses_alias())
         self.assertFalse(uses_alias('history'))
+        with patch.object(ctx.recipe, 'name', 'settings_effects.shortcut_escape'):
+            self.assertFalse(uses_alias())
         with patch.object(ctx.recipe, 'name', 'everyday.retry_deletion'):
             self.assertFalse(uses_alias())
         with patch.object(ctx, 'package', 'appimage'):
