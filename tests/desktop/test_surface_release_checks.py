@@ -234,6 +234,9 @@ def test_a_check_of_several_parts_names_the_version_of_each():
     whole, = automated.join(parts, {STICKY: ['a.one', 'a.two']})
     assert whole['code'] == old + ' ' + new
     assert 'code' not in automated.join([parts[0], auto('passed', key=STICKY, recipe='a.two')], {STICKY: ['a.one', 'a.two']})[0]
+    parts = [dict(r, placement='container', source=dict(commit=c * 40, changed=False, files='c' * 64)) for r, c in zip(parts, 'ab')]
+    whole, = automated.join(map(automated.for_page, parts), {STICKY: ['a.one', 'a.two']})
+    assert whole['buildCommit'] == AUTO['commit'] and 'harnessCommit' not in whole
 
 
 def test_a_check_with_several_recipes_needs_all_of_them_on_one_build():
@@ -341,7 +344,8 @@ def site(tmp_path_factory):
     later = {'at': '2099-12-22T10:20:30Z', 'interactions': [SCROLL, THEME]}
     proof = {'red': True, 'sentence': 'Broken on purpose.', 'at': '2099-12-23T00:00:00Z'}
     (folder / 'runs.json').write_text(json.dumps({'schemaVersion': 2, 'checks': [
-        auto('passed', **later, recipe='x.y', issue=7), auto('failed', **later, key=STICKY, sentence=REPAIRED),
+        auto('passed', **later, recipe='x.y', issue=7, placement='container', source=dict(commit='c' * 40, changed=False, files='d' * 64)),
+        auto('failed', **later, key=STICKY, sentence=REPAIRED),
         auto('failed', **{**later, 'at': '2099-12-22T11:00:00Z', 'build': 'v99.1222.2-nightly'}, recipe='x.y', sentence=BARE),
         auto('failed', **{**later, **proof}, recipe='x.y'), auto('failed', **{**later, **proof}, key=STICKY), auto('failed', **{**later, **proof}, recipe='x.z'),
         auto('passed', **{**later, 'interactions': [THEME, OTHER]}, recipe='w.v'), auto('failed', **{**later, 'interactions': [OTHER], 'desktop': FEDORA, 'package': 'rpm'}, recipe='w.v', issue=7), auto('passed', **later, recipe='y.z', sentence=BARE), auto('failed', **{**later, 'desktop': FEDORA, 'package': 'rpm'}, recipe='y.z', sentence=BARE),
@@ -394,13 +398,70 @@ def test_a_confirmed_failure_stays_on_the_front_page_beside_whatever_covers_only
         assert sorted(r['issue'] for r in runs if r['result'] == 'failed') == red
 
 
-def test_a_virtual_machine_and_a_real_one_say_nothing_about_each_other():
+def test_a_virtual_machine_container_and_real_machine_say_nothing_about_each_other():
     later = {'at': '2026-12-23T00:00:00Z', 'build': 'v26.1223.1-nightly'}
     for name in ({'recipe': 'x.y'}, {'recipe': 'x.y', 'key': STICKY}):
         rows = [auto('failed', placement='physical', interactions=[SCROLL], issue=7, **name), auto('passed', placement='guest', interactions=[SCROLL], **name, **later)]
-        assert sorted((r['result'], r['placement']) for r in front(rows)) == [('failed', 'physical'), ('passed', 'guest')]
+        rows.append(auto('passed', placement='container', interactions=[SCROLL], **name, **later))
+        assert sorted((r['result'], r['placement']) for r in front(rows)) == [('failed', 'physical'), ('passed', 'container'), ('passed', 'guest')]
     parts = [auto('passed', key=STICKY, recipe='a', placement='guest', interactions=[SCROLL]), auto('passed', key=STICKY, recipe='b', placement='physical', interactions=[SCROLL])]
     assert {r['result'] for r in automated.join(parts, {STICKY: ['a', 'b']}) if 'key' in r} == {'couldnt-run'}
+
+
+def test_container_profiles_outside_the_release_matrix_show_only_when_used(tmp_path):
+    profiles = {'neon-kde-wayland': 'appimage', 'ubuntu-gnome-x11': 'deb', 'kubuntu-kde-x11': 'deb',
+                'fedora45-gnome-wayland': 'rpm', 'fedora45-kde-wayland': 'rpm', 'neon-unstable-kde-wayland': 'appimage',
+                'fedora44-budgie-wayland': 'rpm', 'ubuntu-budgie-wayland': 'deb', 'ubuntu-budgie-x11': 'deb',
+                'nixos-kde-wayland': 'appimage'}
+    rules = automated.read('release/checks.json')['checks']
+    rows = [auto('passed', desktop=d, package=p, placement='container', key=STICKY, interactions=[SCROLL]) for d, p in profiles.items()]
+    for row in rows:
+        assert not automated.unknown(row, MODEL, rules)
+        assert all(automated.unknown(dict(row, placement=p), MODEL, rules) for p in ('physical', 'guest'))
+    assert automated.unknown(dict(rows[0], desktop='nixos-kde-x11'), MODEL, rules)
+    data = surface_map.build_page_data(MODEL, None, '.', releases=surface_map.load_releases(RECORDS, MODEL), rows=rows)
+    assert towers.page(data, tmp_path)  # The same desktops remain retired in the release record.
+    report, catalog = towers.compile_page(data, tmp_path)
+    assert {d['id'] for d in report['desktops'] if d.get('containerOnly') and not d['required']} == profiles.keys()
+    labels = {d['id']: d['label'] for d in report['desktops']}
+    assert len(set(labels.values())) == len(report['desktops'])
+    assert labels['neon-kde-wayland'] == 'KDE neon User/Wayland'
+    assert labels['neon-unstable-kde-wayland'] == 'KDE neon Unstable/Wayland'
+    assert all(c['dropped'] and 'interactions' not in c for c in report['checks'] if c.get('desktop') in profiles)
+    assert {r['desktop']: r['package'] for r in report['runs']} == profiles
+    item = next(i for i in catalog['items'] if i['id'] == SCROLL)
+    assert {r[4] for cell in item['cells'] if cell for r in cell[1]} == {r['id'] for r in report['runs']}
+    assert not any(d.get('containerOnly') for d in surface_map.build_page_data(MODEL, None, '.')['desktops'])
+
+
+def test_container_registration_does_not_expand_release_history(tmp_path):
+    historical = {'neon-kde-wayland', 'nixos-kde-wayland', 'ubuntu-gnome-x11', 'kubuntu-kde-x11'}
+    assert surface_map.dropped_desktops(MODEL) == historical
+    path = tmp_path / 'release.json'
+    for desktop in automated.container_desktops(MODEL).keys() - historical:
+        known = dict(KNOWN, desktops={'x': ['Container', desktop, None]})
+        with pytest.raises(release_checks.RecordError, match=desktop):
+            release_checks.convert(record(('Theme and updates', 'passed', None)), known, {}, MODEL)
+        path.write_text(json.dumps({'release': {'at': AUTO['at']}, 'checks': [{'id': 1, 'desktop': desktop, 'result': 'passed'}]}))
+        with pytest.raises(surface_map.ModelError, match='does not fit'):
+            surface_map.load_releases([path], MODEL)
+
+
+def test_container_filter_does_not_relabel_a_retired_release_check(tmp_path, chrome):
+    row = auto('passed', desktop='neon-kde-wayland', package='appimage', placement='container', key=STICKY, interactions=[SCROLL])
+    release = stable((STICKY, 'not-run'))
+    release['counts'] = {'passed': 0, 'failed': 0, 'not-run': 1}
+    release['checks'][0].update(desktop=row['desktop'], on_desktop='KDE neon', dropped=True)
+    data = surface_map.build_page_data(MODEL, None, '.', releases=[release], rows=[row])
+    page = tmp_path / 'details.html'
+    page.write_text(surface_map.render(data), encoding='utf-8')
+    chrome.send('Page.navigate', url=page.as_uri())
+    assert chrome.run("""
+      await until(() => document.querySelector('#desktops .chip'));
+      document.querySelector('[data-v=checks]').click();
+      const historical = document.querySelector('.checks .res').textContent.includes('KDE neon');
+      [...document.querySelectorAll('#desktops .chip')].find(b => b.textContent === 'KDE neon User/Wayland').click();
+      return [historical, document.querySelectorAll('.checks .list').length]""") == [True, 0]
 
 
 def test_a_check_of_several_parts_proves_only_what_its_parts_showed():
@@ -618,14 +679,17 @@ def test_a_pass_says_what_people_have_to_install_themselves_for_it(tmp_path):
     path, places = tmp_path / 'run.json', {s['id']: [s['label'], []] for s in MODEL['surfaces']}
     extension = 'with the AppIndicator extension, which Fedora users install themselves'
 
-    def said(*rows, result='passed', desktop=FEDORA):
+    def said(*rows, result='passed', desktop=FEDORA, placement='physical'):
         """What the front page and the detailed one say of these rows of one run."""
-        rows = [auto(result, desktop=desktop, package='rpm' if desktop == FEDORA else 'deb', sentence='The menu is open.', **row) for row in rows]
+        rows = [auto(result, desktop=desktop, placement=placement, package='rpm' if desktop.startswith('fedora') else 'deb',
+                     sentence='The menu is open.', **row) for row in rows]
         path.write_text(json.dumps({'schemaVersion': 2, 'checks': rows}), encoding='utf-8')
         data = surface_map.build_page_data(MODEL, None, '.', releases=[stable((STICKY, 'passed'))], rows=automated.load([path], MODEL))
         cells = [row['sentence'] for i in data['interactions'] for c in i['desktops'].values() for row in c['automated']]
         return [run['saw'][-1] for run in towers.automated_runs(data, places)], {words.rpartition('; ')[2] for words in cells}
     menu = dict(recipe='tray.context_menu', interactions=['tray.context-menu'])
+    assert said(menu, desktop='fedora45-gnome-wayland', placement='container') == ([extension], {extension})
+    assert said(menu, desktop='fedora45-kde-wayland', placement='container') == (['The menu is open.'], {'The menu is open.'})
     parts = [dict(key='start.tray', recipe=recipe) for recipe in ('tray.idle', 'tray.context_menu')]     # one result, without a recipe
     guest = dict(key='lifecycle.quit', recipe='lifecycle.quit', interactions=['tray.menu-quit'])
     listed = dict(key='two.menus', recipe='monitors.menus')      # only the release list has its actions
@@ -642,9 +706,10 @@ def test_a_pass_says_what_people_have_to_install_themselves_for_it(tmp_path):
     assert said(dict(key='text.accuracy', recipe='text.accuracy', interactions=[]), desktop=MINT)[0] == ["with Tesseract's German data, which people install themselves"]
     known, surfaces = automated.claims(), {s['id'] for s in MODEL['surfaces']}
     for entry in automated.read('automation.json')['with']:
-        assert set(entry) <= {'with', 'desktop', 'recipes', 'surface'} and ('recipes' in entry or 'surface' in entry)
+        assert set(entry) <= {'with', 'desktops', 'recipes', 'surface'} and ('recipes' in entry or 'surface' in entry)
         assert set(entry.get('recipes', ())) <= set(known) and entry.get('surface', 'tray') in surfaces
-        assert entry.get('desktop', FEDORA) in {d['id'] for d in MODEL['desktops']} and ';' not in entry['with']
+        assert set(entry.get('desktops', ())) <= {d['id'] for d in MODEL['desktops']} | automated.container_desktops(MODEL).keys()
+        assert ';' not in entry['with']
 
 
 def test_no_page_shows_a_link_that_gives_access(tmp_path, monkeypatch, capsys):
@@ -787,6 +852,27 @@ def test_the_page_says_how_many_results_are_being_run_again(site, chrome):
     assert 'run again' not in said[0]
     assert ' 1 earlier result is being run again after a change to its check.' in said[1]
     assert ' 41 earlier results are being run again after a change to their checks.' in said[2]
+
+
+def test_a_container_links_the_build_and_test_to_their_own_repositories(site, chrome):
+    chrome.open((site[0] / 'index.html').as_uri() + '#actions')
+    machine, links, label, action = chrome.run("""
+      const run = automatic.find(r => r.placement === 'container');
+      check(run);
+      const facts = sheet.querySelector('dl').textContent, links = [...sheet.querySelectorAll('dl a')].map(a => a.href);
+      actionDetail(action(run.interactions[0]));
+      return [facts, links, checkRow(run), sheet.textContent]""")
+    assert 'A virtual machine' not in machine and all('A container' in text for text in (machine, label, action))
+    assert links == ['https://github.com/putgd/put.gd-desktop/commit/' + AUTO['commit'], 'https://github.com/putgd/test-harness/commit/' + 'c' * 40]
+    chrome.send('Page.navigate', url=(site[0] / 'details.html').as_uri())
+    detail, revisions = chrome.run("""
+      await until(() => document.querySelector('#desktops .chip'));
+      document.querySelector('[data-v=matrix]').click();
+      document.querySelector('.matrix [data-i="scrollbar.auto-scroll"]').click();
+      const pop = document.querySelector('.pop');
+      return [pop.textContent, [...pop.querySelectorAll('a[href*="/commit/"]')].map(a => a.href)]""")
+    assert 'container' in detail
+    assert set(links) <= set(revisions)
 
 
 def test_each_number_of_the_front_page_opens_a_list_of_just_as_many(site, chrome):
