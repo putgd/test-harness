@@ -381,20 +381,60 @@ def test_word_is_left_before_go_home_is_noted(tmp_path, monkeypatch):
     assert 'go-home has to bring the session home' in (tmp_path / proton.KEPT).read_text()
 
 
-def test_a_tool_that_nobody_noted_is_waited_for_and_not_started_twice(tmp_path, monkeypatch):
-    """Whoever started it died before it could write that down."""
-    guest.nightly.save(tmp_path / proton.LOAN, dict(run=str(tmp_path / 'm1234567'), session='map-suite-1'))
+@contextlib.contextmanager
+def pending_tool(tmp_path, action):
+    """A real process visible to the guard. Only the test can let it finish successfully."""
     script = tmp_path / proton.TOOL.name
-    script.write_text(SLEEP % 2)
-    begun = []
+    script.write_text(textwrap.dedent('''
+        import select, sys
+        if not select.select([sys.stdin], [], [], 20)[0] or sys.stdin.read(1) != 'x':
+            sys.exit(1)
+    '''))
+    with runs(str(script), action, '--session', 'map-suite-1', stdin=subprocess.PIPE) as tool:
+        with tool.stdin:
+            yield tool
+
+
+def finish_on_wait(monkeypatch, tool, finish=None):
+    """Publish the result before exit, then reap the child before the next /proc scan."""
+    def sleep(seconds):
+        assert tool.poll() is None, 'still waiting after the tool ended'
+        if finish:
+            finish()
+        tool.stdin.write(b'x')
+        tool.stdin.flush()
+        assert tool.wait(timeout=20) == 0
+        time.sleep(seconds)
+
+    monkeypatch.setattr(proton, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+
+
+@pytest.mark.parametrize('action', ['check', 'recover'])
+def test_a_tool_that_nobody_noted_is_waited_for_and_not_started_twice(tmp_path, monkeypatch, action):
+    """Whoever started it died before it could write that down."""
+    loan = dict(run=str(tmp_path / 'm1234567'), session='map-suite-1')
+    guest.nightly.save(tmp_path / proton.LOAN, loan)
+    monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setattr(proton, 'lending', lambda *_: False)
-    for action, do in (('check', lambda: proton.look(tmp_path, 'after', None)), ('recover', lambda: proton.recover(tmp_path, None))):
-        with runs(str(script), action, '--session', 'map-suite-1') as tool, monkeypatch.context() as patch:
-            (tmp_path / 'looked-after').write_text('0')
-            patch.setattr(proton, 'home', lambda *_: tool.poll() is not None)
-            patch.setattr(proton.subprocess, 'Popen', lambda *_, **__: begun.append(action))
-            answer = do()
-            assert tool.poll() is not None and not begun and answer in (True, None)
+    if action == 'check':
+        do = lambda seconds: proton.look(tmp_path, 'after', seconds)
+        finish = lambda: (tmp_path / 'looked-after').write_text('0')
+    else:
+        receipt = tmp_path / 'putgd-lab/proton/receipts/now-m1234567/lend.json'
+        guest.nightly.save(receipt, dict(loan, step='tested'))
+        do = lambda seconds: proton.recover(tmp_path, seconds)
+        finish = lambda: guest.nightly.save(receipt, dict(loan, step='recovered'))
+
+    def duplicate(*_, **__):
+        pytest.fail('started a second ' + action)
+
+    with pending_tool(tmp_path, action) as tool:
+        monkeypatch.setattr(proton, 'subprocess', SimpleNamespace(Popen=duplicate))
+        assert do(.3) is None
+        assert tool.poll() is None and proton.note(tmp_path)[1] == loan
+        finish_on_wait(monkeypatch, tool, finish)
+        assert do(None) is (True if action == 'check' else None)
+        assert tool.returncode == 0 and proton.note(tmp_path)[1] == loan
 
 
 def goes_on(home, process):
@@ -794,8 +834,8 @@ def lock(tmp_path, monkeypatch):
 
 
 @contextlib.contextmanager
-def runs(*words):
-    process = subprocess.Popen([sys.executable, *words])
+def runs(*words, stdin=None):
+    process = subprocess.Popen([sys.executable, *words], stdin=stdin)
     try:
         yield process
     finally:
@@ -811,18 +851,15 @@ SLEEP = 'import time; time.sleep(%s)'
 
 
 @pytest.mark.parametrize('taken', [True, False])
-def test_the_lock_waits_for_every_tool_of_this_run(tmp_path, lock, taken):
-    script = tmp_path / proton.TOOL.name
-    script.write_text(SLEEP % 60)
+def test_the_lock_waits_for_every_tool_of_this_run(tmp_path, lock, taken, monkeypatch):
     if not taken:       # the tool has only just begun
         lock['lock'] = None
-    with runs(str(script), 'check', '--session', 'map-suite-1'):
+    with pending_tool(tmp_path, 'check') as tool:
         proton.free_lock(tmp_path, .3)
         assert not lock['released'] and 'still works' in proton.note(tmp_path)[1]['lock']
-    script.write_text(SLEEP % 2)
-    with runs(str(script), 'check', '--session', 'map-suite-1') as tool:
+        finish_on_wait(monkeypatch, tool)
         proton.free_lock(tmp_path, None)        # however long that takes
-        assert tool.poll() is not None and lock['released'] == ['map-suite-1'] * taken and proton.note(tmp_path)[1]['lock'] == 'free'
+        assert tool.returncode == 0 and lock['released'] == ['map-suite-1'] * taken and proton.note(tmp_path)[1]['lock'] == 'free'
 
 
 @pytest.mark.parametrize('ours', [True, False])
