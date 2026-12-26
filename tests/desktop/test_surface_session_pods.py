@@ -84,12 +84,70 @@ class Admission(unittest.TestCase):
 
 
 class ScreenLock(unittest.TestCase):
+    def assertRefused(self, reason, action, *args):
+        with self.assertNoLogs(level='DEBUG'), self.assertRaises(RecipeBlocked) as caught:
+            action(*args)
+        error = caught.exception
+        self.assertEqual((error.reason, str(error)), (reason, reason))
+        if error.__context__ is not None:
+            self.assertTrue(error.__suppress_context__)
+
+    def test_job_refusals_only_identify_the_failed_stage(self):
+        seat = lock.Seat.__new__(lock.Seat)
+        seat.ctx = NS(recipe=NS(name=shell.LOCK), desktop=shell.GNOME)
+        job = '0::/system.slice/lab-test.service'
+        mount = '1 2 3 / /run rw - tmpfs tmpfs rw'
+        with patch.object(shell, '_private', return_value=None), patch.object(lock, 'SOCKET') as sock, \
+                patch.object(Path, 'read_text') as read:
+            read.side_effect = ['foreign-job-marker']
+            self.assertRefused('cannot verify the dedicated GNOME checks job', seat._job)
+            read.side_effect = [job, OSError('mount-error-marker')]
+            self.assertRefused('cannot verify private system bus mounts', seat._job)
+            sock.resolve.assert_not_called()
+            sock.resolve.return_value = sock
+            sock.is_socket.return_value = True
+            sock.stat.return_value = NS(st_uid=12345)
+            read.side_effect = [job, mount]
+            self.assertRefused('cannot verify the system bus socket', seat._job)
+            sock.stat.side_effect = OSError('socket-error-marker')
+            read.side_effect = [job, mount]
+            self.assertRefused('cannot verify the system bus socket', seat._job)
+
+    @patch.object(os, 'getuid', return_value=1000)
+    def test_bus_refusals_hide_peer_service_and_query_details(self, uid):
+        connect = Mock()
+        gio = NS(DBusConnectionFlags=NS(AUTHENTICATION_CLIENT=1, MESSAGE_BUS_CONNECTION=2),
+                 DBusConnection=NS(new_for_address_sync=connect), DBusCallFlags=NS(NO_AUTO_START=1))
+        repository = NS(Gio=gio, GLib=NS(Error=ValueError, Variant=Mock()))
+        scope = Mock()
+        with patch.dict('sys.modules', {'gi': NS(repository=repository), 'gi.repository': repository}), \
+                patch.object(lock.Seat, '_job'), patch.object(shell, 'local_bus') as peer:
+            peer.side_effect = RecipeBlocked('peer-marker')
+            self.assertRefused('cannot verify the system bus peer', lock.Seat, scope)
+            connect.assert_not_called()
+            peer.side_effect = None
+            connect.side_effect = ValueError('connection-marker')
+            self.assertRefused('cannot connect to the system bus', lock.Seat, scope)
+            connect.side_effect = None
+            connect.return_value.call_sync.side_effect = ValueError('service-marker')
+            self.assertRefused('cannot verify the login service', lock.Seat, scope)
+            seat = lock.Seat.__new__(lock.Seat)
+            seat.bus = connect.return_value
+            seat.owner = 'owner-marker'
+            self.assertRefused('cannot identify the designated display session', seat._display)
+            with patch.object(lock.Seat, '_call', side_effect=[('owner-marker',), (123,)]), \
+                    patch.object(Path, 'stat', return_value=NS(st_uid=0)), \
+                    patch.object(Path, 'read_text', return_value='process-marker'):
+                self.assertRefused('cannot verify the login service', lock.Seat, scope)
+            scope.ctx.target.key.assert_not_called()
+
     def test_no_foreign_bus_mount(self):
         tmp = '1 2 3 / /run rw - tmpfs tmpfs rw'
         lock._private_bus([tmp])
-        self.assertRaises(RecipeBlocked, lock._private_bus, [])
+        self.assertRefused('cannot verify private system bus mounts', lock._private_bus, [])
         for path in ('/run/dbus', '/run/dbus/system_bus_socket'):
-            self.assertRaises(RecipeBlocked, lock._private_bus, [tmp, '1 2 3 / ' + path + ' rw - tmpfs tmpfs rw'])
+            self.assertRefused('cannot verify private system bus mounts', lock._private_bus,
+                               [tmp, '1 2 3 / ' + path + ' rw - tmpfs mount-marker rw'])
 
     @patch.object(os, 'getuid', return_value=1000)
     def test_only_the_callers_unique_local_seat(self, uid):
@@ -97,12 +155,26 @@ class ScreenLock(unittest.TestCase):
         sessions = [('c1', 1000, 'lab', 'seat0', path)]
         props = dict(Id='c1', Name='lab', User=(1000, '/user'), Type='wayland', Class='user',
                      Active=True, Remote=False, LockedHint=False)
-        self.assertIs(lock._seat(sessions, path, props), False)
-        for wrong in (dict(Id='c2'), dict(Active=False), dict(Remote=True), dict(Name='other'),
-                      dict(Type='tty'), dict(Class='greeter'), dict(LockedHint='false')):
-            self.assertRaises(RecipeBlocked, lock._seat, sessions, path, props | wrong)
-        self.assertRaises(RecipeBlocked, lock._seat, sessions * 2, path, props)
-        self.assertRaises(RecipeBlocked, lock._seat, sessions, path + '2', props)
+        self.assertIs(lock._seat(sessions, path, props, 'c1'), False)
+        identity = 'cannot verify the display session identity'
+        self.assertRefused(identity, lock._seat, [('', *sessions[0][1:])], path, props | dict(Id=''), '')
+        for wrong, reason in (
+                (dict(Id='c2'), identity), (dict(Name='other'), identity),
+                (dict(User=(1234, '/other')), identity),
+                (dict(Type='tty'), 'expected a Wayland display session'),
+                (dict(Class='greeter'), 'expected a user session'),
+                (dict(Active=False), 'cannot verify an active display session'),
+                (dict(Remote=True), 'cannot verify a local display session'),
+                (dict(LockedHint='false'), 'cannot verify the session lock state')):
+            with self.subTest(reason=reason):
+                self.assertRefused(reason, lock._seat, sessions, path, props | wrong, 'c1')
+        for rows in ([], sessions * 2):
+            self.assertRefused('expected exactly one session in the checks pod', lock._seat, rows, path, props, 'c1')
+        self.assertRefused(identity, lock._seat, sessions, path + '2', props, 'c1')
+        self.assertRefused(identity, lock._seat, [sessions[0][:-1]], path, props, 'c1')
+        self.assertRefused(identity, lock._seat, [sessions[0] + ('extra',)], path, props, 'c1')
+        foreign = [('c1', 1000, 'lab', 'seat-marker', path)]
+        self.assertRefused('the display session is not on the expected seat', lock._seat, foreign, path, props, 'c1')
 
     def test_display_is_bound_to_session_leader_not_the_driver_service(self):
         seat = lock.Seat.__new__(lock.Seat)
@@ -110,23 +182,65 @@ class ScreenLock(unittest.TestCase):
         path = lock.ROOT + '/session/c1'
         first = [('/user',), (('c1', path),), ({'Leader': 145, 'Id': 'c1'},)]
         seat._call = Mock(side_effect=first + [(path,)])
-        self.assertEqual(seat._display(), (path, 145))
+        self.assertEqual(seat._display(), (path, 145, 'c1'))
         self.assertEqual(seat._call.call_args.args[-2:], ('(u)', 145))
         seat._call = Mock(side_effect=first + [('/other',)])
-        self.assertRaises(RecipeBlocked, seat._display)
+        self.assertRefused('cannot verify the display session leader', seat._display)
+        seat._call = Mock(side_effect=[('/user',), (('id-marker', '/path-marker'),)])
+        self.assertRefused('cannot identify the designated display session', seat._display)
 
     def test_no_unlock_of_inherited_or_changed_session(self):
         seat = lock.Seat.__new__(lock.Seat)
         seat.unlock_sent = False
         seat.ours, seat.owner, seat.path = False, ':1.2', '/seat'
-        seat.leader = 123
-        seat._job, seat._owner, seat._display, seat._call = Mock(), Mock(return_value=':1.2'), Mock(return_value=('/seat', 456)), Mock()
+        seat.leader, seat.ident = 123, 'c1'
+        seat._job, seat._owner, seat._display, seat._call = Mock(), Mock(return_value=':1.2'), Mock(return_value=('/seat', 456, 'c1')), Mock()
         seat.unlock()
         seat.ours = True
-        self.assertRaises(RecipeBlocked, seat.unlock)
+        self.assertRefused('the display session changed during the lock check', seat.unlock)
         seat._owner.return_value = ':1.3'
-        self.assertRaises(RecipeBlocked, seat.unlock)
+        self.assertRefused('the login service changed during the lock check', seat.unlock)
+        self.assertEqual(seat._job.call_count, 2)
+        seat._display.assert_called_once_with()
         seat._call.assert_not_called()
+
+    def test_last_leader_check_still_blocks_input(self):
+        seat = lock.Seat.__new__(lock.Seat)
+        seat.ctx = NS(target=Mock())
+        seat.ours, seat.owner, seat.path, seat.leader = False, ':1.2', '/seat', 123
+        seat._job = Mock()
+        seat._owner = Mock(return_value=seat.owner)
+        seat.ident = 'c1'
+        seat._display = Mock(return_value=(seat.path, seat.leader, seat.ident))
+        seat._call = Mock(side_effect=[([],), ({'Leader': 456},)])
+        self.assertRefused('the session leader changed during the lock check', seat.lock, ['meta_l', 'l'])
+        seat.ctx.target.key.assert_not_called()
+
+    @patch.object(os, 'getuid', return_value=1000)
+    def test_session_id_stays_bound_through_the_last_read_before_lock_or_unlock(self, uid):
+        path = lock.ROOT + '/session/c1'
+        for ours in (False, True):
+            for display, reported in (('c1', ''), ('c1', 'c2'), ('c2', 'c2')):
+                with self.subTest(ours=ours, display=display, reported=reported):
+                    seat = lock.Seat.__new__(lock.Seat)
+                    seat.ctx = NS(target=Mock(), wait=Mock())
+                    seat.ours, seat.unlock_sent = ours, False
+                    seat.owner, seat.path, seat.leader, seat.ident = ':1.2', path, 123, 'c1'
+                    seat._job, seat._owner = Mock(), Mock(return_value=seat.owner)
+                    seat._display = Mock(return_value=(path, 123, display))
+                    sessions = [(reported, 1000, 'lab', 'seat0', path)]
+                    props = dict(Id=reported, Leader=123, Name='lab', User=(1000, '/user'),
+                                 Type='wayland', Class='user', Active=True, Remote=False, LockedHint=ours)
+                    seat._call = Mock(side_effect=[(sessions,), (props,)])
+                    reason = ('cannot verify the display session identity' if display == 'c1'
+                              else 'the display session changed during the lock check')
+                    if ours:
+                        self.assertRefused(reason, seat.unlock)
+                    else:
+                        self.assertRefused(reason, seat.lock, ['meta_l', 'l'])
+                    self.assertEqual(seat._call.call_count, 2 if display == 'c1' else 0)
+                    seat.ctx.target.key.assert_not_called()
+                    seat.ctx.wait.assert_not_called()
 
     def test_only_unlock_after_our_verified_transition(self):
         seat = lock.Seat.__new__(lock.Seat)
@@ -171,7 +285,7 @@ class ScreenLock(unittest.TestCase):
                 patch.object(shell, 'local_bus'), patch.object(Path, 'stat', return_value=NS(st_uid=0)), \
                 patch.object(Path, 'read_text', return_value='systemd-logind'), \
                 patch.multiple(lock.Seat, _job=Mock(), _owner=Mock(return_value=':1.2'), _call=Mock(return_value=(123,)),
-                               _display=Mock(return_value=('/seat', 145)),
+                               _display=Mock(return_value=('/seat', 145, 'c1')),
                                locked=Mock(side_effect=[False, False, True, True, False])):
             seat = lock.Seat(scope)
             seat._call = lambda owner, path, interface, method: order.append(method)
@@ -425,6 +539,46 @@ class Mint(unittest.TestCase):
             self.assertFalse(layout.saved(op | dict(action='desktop'), root, set(), data))
             item['uploadStatus'] = 'uploaded'
             self.assertFalse(layout.saved(op, root, set(), data))
+
+    def test_initial_keyboard_refuses_only_with_fixed_reasons(self):
+        extra = b'rules: synthetic-rules\nmodel: synthetic-model\nunknown: synthetic-detail\n'
+        for fields, problems in (
+                (b'layout synthetic-text', 'layout missing'),
+                (b'layout:  \t', 'layout blank'),
+                (b'layout: synthetic-other', 'unexpected layout'),
+                (b'layout: us,synthetic-other', 'multiple layout slots'),
+                (b'layout: us\nvariant: synthetic-variant', 'variant set'),
+                (b'layout: us\noptions: synthetic:option', 'options set'),
+                (b'layout: us,synthetic-other\nvariant: synthetic-variant\noptions: ' + b'x' * 4096,
+                 'multiple layout slots, variant set, options set')):
+            scope = Mock()
+            with self.subTest(problems=problems), patch.object(layout, '_run', return_value=extra + fields) as query, \
+                    patch.object(layout.editor_input, '_display') as display:
+                with self.assertRaises(RecipeBlocked) as caught:
+                    layout.Layout(scope)
+                self.assertEqual(str(caught.exception), 'expected a single plain us keyboard (' + problems + ')')
+                query.assert_called_once_with('setxkbmap', '-query')
+                display.assert_not_called()
+                scope.defer.assert_not_called()
+
+    def test_initial_keyboard_query_error_stays_private(self):
+        with patch.object(layout.subprocess, 'check_output', side_effect=OSError('synthetic-error')), \
+                patch.object(layout.editor_input, '_display') as display:
+            with self.assertRaises(RecipeBlocked) as caught:
+                layout.Layout(Mock())
+            self.assertEqual(str(caught.exception), 'the disposable XKB map could not be read or changed')
+            display.assert_not_called()
+
+    def test_plain_initial_keyboard_still_requires_display_check(self):
+        for fields in (b'layout: us', b'layout:  us \t\nvariant: \t\noptions:  '):
+            with patch.object(layout, '_run', return_value=fields) as query, \
+                    patch.object(layout.editor_input, '_display') as display:
+                device = display.return_value.__enter__.return_value
+                device.check.side_effect = RecipeBlocked('synthetic display refusal')
+                with self.assertRaisesRegex(RecipeBlocked, '^synthetic display refusal$'):
+                    layout.Layout(Mock())
+                query.assert_called_once_with('setxkbmap', '-query')
+                device.check.assert_called_once_with()
 
     def test_no_swap_and_inexact_restoration(self):
         us = ({}, b'original', (29, 52))
