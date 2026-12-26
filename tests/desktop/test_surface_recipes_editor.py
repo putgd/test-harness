@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 from tools.lab.map_suite import proof
-from tools.lab.surface_driver.api import REGISTRY, RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver.api import REGISTRY, Context, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver import hidden_data, probe
 from tools.lab.surface_driver.profiles import load_profile
 from tools.lab.surface_driver.recipes import agents, albums, editor, links, settings_folders, text
@@ -329,6 +329,32 @@ class Names(unittest.TestCase):
             ctx.accessible.return_value = [node, {**node, 'role': 'label'}]
             editor._click_keyboard_help(ctx)
             ctx.click_at.assert_called_once_with(30, 20, head=0)
+
+
+class Undo(unittest.TestCase):
+    marked = dict(shapes=[{'id': 1}], canRedo=False)
+    undone = dict(shapes=[], canRedo=True)
+
+    def check_undo(self, *after_key):
+        ctx = Context()
+        ctx.view = mock.Mock(return_value={})
+        ctx.call = mock.Mock(side_effect=[self.marked, self.undone, self.marked, *after_key])
+        ctx.click, ctx.keys = mock.Mock(), mock.Mock()
+        ctx.wait = lambda ready, words, **kwargs: ctx.expect(ready() or ready(), words)
+        with mock.patch.object(editor, '_session', return_value=contextlib.nullcontext('op')), \
+                mock.patch.object(editor, '_frame'), mock.patch.object(editor, '_marks_in_picture') as picture:
+            editor.undo(ctx)
+            ctx.click.assert_called_once_with('text:Undo (Ctrl+Z)', window='editor')
+            ctx.keys.assert_called_once_with('Ctrl+Z')
+            picture.assert_called_once_with(ctx, 'op', 'the picture after Undo')
+
+    def test_inspect_can_answer_before_the_shortcut_arrives(self):
+        self.check_undo(self.marked, self.undone)
+
+    def test_undo_requires_the_mark_gone_and_redo_available_together(self):
+        for state in (self.marked, dict(shapes=[], canRedo=False), dict(self.marked, canRedo=True)):
+            with self.subTest(state=state), self.assertRaisesRegex(RecipeFailed, 'Undo takes the mark away'):
+                self.check_undo(state, state)
 
 
 class Arrows(unittest.TestCase):
