@@ -58,6 +58,16 @@ class SuitePlanTests(unittest.TestCase):
             self.assertEqual(['local'], self.recipes[name]['destinations'])
             self.assertTrue(0 < self.recipes[name]['timeout'] <= planner.MAX_SECONDS)
 
+    def test_missing_container_fixtures_remain_in_the_untested_inventory(self):
+        for name in ('editor.tool_line', 'editor.mouse_pan', 'history.edit_chooser_failure',
+                     'dialogs.failure_strip_portal'):
+            self.assertEqual(self.recipes[name]['category'], 'unported')
+            self.assertNotIn(name, self.local)
+        suffix = run.discover('tray.shortcut_suffix')[0]
+        for desktop in (MINT, 'nixos-hyprland-wayland'):
+            self.assertEqual(planner.classify(suffix, desktop)[0], 'gated')
+        self.assertEqual(planner.classify(suffix, 'kubuntu-kde-wayland')[0], 'local')
+
     def test_new_or_unbounded_checks_fail_closed(self):
         ordinary = run.discover('editor.undo')[0]
         for timeout in (0, -1, None, math.inf, math.nan, planner.MAX_SECONDS + 1):
