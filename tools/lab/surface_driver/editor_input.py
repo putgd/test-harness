@@ -1,4 +1,4 @@
-"""One complete editor gesture on the X server of a dedicated Mint checks job."""
+"""Editor gestures and the shared XTEST transport for dedicated Mint checks jobs."""
 from contextlib import contextmanager
 import ctypes as c
 import os
@@ -24,25 +24,28 @@ _WHEEL, _LEFT = 4, 1
 
 def guard(run, target, recipe=RECIPE):
     """Check the read-only, single-recipe pod settings before startup and before input."""
-    require(recipe in RECIPES and run.desktop == DESKTOP and not getattr(run, 'guest', None) and not getattr(run, 'boat_id', None)
+    require(recipe in RECIPES, "expected a held editor recipe")
+    _mint_guard(run, target, recipe)
+
+
+def _mint_guard(run, target, recipe):
+    require(run.desktop == DESKTOP and not getattr(run, 'guest', None) and not getattr(run, 'boat_id', None)
             and not getattr(run, 'profiles', None) and not getattr(run, '_live_admitted', False)
             and callable(getattr(target, '_verify_endpoints', None)),
-            'held editor input requires the stock Mint checks job')
+            'held input requires the stock Mint checks job')
     guard_job(run, target, recipe)
     require(os.environ.get('XDG_SESSION_TYPE') == 'x11' and not os.environ.get('WAYLAND_DISPLAY')
             and os.environ.get('XDG_CURRENT_DESKTOP') in ('X-Cinnamon', 'Cinnamon')
             and os.environ.get('DISPLAY') in (':0', ':0.0')
             and os.environ.get('QT_QPA_PLATFORM') in (None, '', 'xcb'),
-            'held editor input needs a local Cinnamon X11 display')
+            'held input needs a local Cinnamon X11 display')
     target._verify_endpoints()
 
 
-def _session(ctx, recipe=RECIPE):
-    guard(ctx, ctx.target, recipe)
+def _private_session(ctx):
     identity = ctx.environment.get('target', {})
     release = identity.get('os', {})
-    require(ctx.recipe.name == recipe and ctx.recipe.needs == ('image',)
-            and ctx.recipe.destinations == ('local',) and ctx.target._created_root
+    require(ctx.recipe.destinations == ('local',) and ctx.target._created_root
             and ctx.profile.get('desktop') == DESKTOP and not ctx.profile.get('guest')
             and ctx.profile.get('session') == identity.get('session_type') == 'x11'
             and identity.get('desktop') == os.environ['XDG_CURRENT_DESKTOP']
@@ -51,11 +54,19 @@ def _session(ctx, recipe=RECIPE):
             and ctx.profile.get('focus', {}).get('backend') == 'ewmh'
             and len(ctx.profile.get('screens', [])) <= 1
             and not (ctx._input_poisoned or ctx._press_open or ctx._held_codes or ctx._popup),
-            'the private Mint X11 editor input session could not be verified')
+            'the private Mint X11 input session could not be verified')
     check_profile(ctx)
-    profile, image = ctx.fixture('app-profile'), ctx.fixture('image')
-    require(profile.private is True and profile.isolated is True and profile.root == ctx._fixture_manager.scope.root
-            and image.synthetic is True and (image.width, image.height) == (640, 320),
+    profile = ctx.fixture('app-profile')
+    require(profile.private is True and profile.isolated is True and profile.root == ctx._fixture_manager.scope.root,
+            'expected the isolated app profile')
+
+
+def _session(ctx, recipe=RECIPE):
+    guard(ctx, ctx.target, recipe)
+    require(ctx.recipe.name == recipe and ctx.recipe.needs == ('image',), 'expected the held editor recipe')
+    _private_session(ctx)
+    image = ctx.fixture('image')
+    require(image.synthetic is True and (image.width, image.height) == (640, 320),
             'expected the isolated editor and its synthetic image')
 
 
@@ -145,12 +156,12 @@ class _Display(desktop_input.X11):
         self.codes = {name: x.XKeysymToKeycode(d, c.c_ulong(x.XStringToKeysym(symbol)))
                       for name, (symbol, _) in _KEYS.items()}
         require(all(self.codes.values()) and len(set(self.codes.values())) == len(_KEYS),
-                'the editor keys are missing or ambiguous')
+                'the XTEST keys are missing or ambiguous')
         self.focus = self.frame = None
 
-    def editor(self, wid):
+    def bind_window(self, wid):
         chain = probe.x11_ancestors(wid)
-        require(len(chain) >= 2 and int(chain[-1]) == self.root, 'the editor has no verified X frame')
+        require(len(chain) >= 2 and int(chain[-1]) == self.root, 'the window has no verified X frame')
         self.focus, self.frame = int(wid), int(chain[-2])
 
     def check(self, point=None, key=None, button=None, *, require_focus=True):
@@ -170,9 +181,9 @@ class _Display(desktop_input.X11):
         require(root.value == self.root and int.from_bytes(bytes(keys), 'little') == expected and mask.value == wanted,
                 'unexpected key, modifier or pointer button state')
         if require_focus:
-            require(self.focus is None or focus.value == self.focus, 'the editor lost X keyboard focus')
+            require(self.focus is None or focus.value == self.focus, 'the window lost X keyboard focus')
         require(point is None or ((px.value, py.value) == point and child.value == self.frame),
-                'the pointer did not reach the editor frame')
+                'the pointer did not reach the X frame')
 
     def watch_focus(self):
         require(self.focus and self.x11.XSelectInput(self.display, c.c_ulong(self.focus), 1 << 21),
@@ -276,9 +287,9 @@ def _stroke(device, pending, key, path, modified):
 
 
 @entry
-def _release(ctx, device, pending):
+def _release(ctx, device, pending, window='editor'):
     # Queue every possible up in reverse order before waiting for any reply.
-    with critical(ctx.review, label='editor input release'):
+    with critical(ctx.review, label=window + ' input release'):
         failure = None
         for control in reversed(pending):
             try:
@@ -294,10 +305,10 @@ def _release(ctx, device, pending):
         if failure is not None:
             if not isinstance(failure, Exception):
                 raise failure
-            raise RecipeBlocked('an editor input release could not be dispatched') from failure
-    # The editor may have closed. Verify the server is neutral even then.
+            raise RecipeBlocked(window + ' input release could not be dispatched') from failure
+    # The window may have closed. Verify the server is neutral even then.
     device.check(require_focus=False)
-    ctx.note('XTEST editor buttons, keys and modifiers released')
+    ctx.note(f'XTEST {window} buttons, keys and modifiers released')
 
 
 def _stable_cursor(device, point, key=None):
@@ -317,7 +328,7 @@ def _stable_cursor(device, point, key=None):
     return samples[0]
 
 
-def _perform(ctx, device, key, path, modified=True, *, cursor=False):
+def _perform(ctx, device, key, path, modified=True, *, cursor=False, window='editor'):
     pending = []
     with armed(ctx.review):
         ctx._input_poisoned = True
@@ -332,17 +343,17 @@ def _perform(ctx, device, key, path, modified=True, *, cursor=False):
                 observation = _stroke(device, pending, key, path, modified)
         except BaseException as primary:
             try:
-                _release(ctx, device, pending)
+                _release(ctx, device, pending, window)
             except Exception as cleanup:
                 ctx._input_poisoned = True
-                message = f'XTEST editor input cleanup failed after interrupted gesture ({type(cleanup).__name__})'
+                message = f'XTEST {window} input cleanup failed after interrupted gesture ({type(cleanup).__name__})'
                 try:
                     ctx.note(message)
                 except Exception:
                     primary.add_note(message)
             raise
         else:
-            _release(ctx, device, pending)
+            _release(ctx, device, pending, window)
         device.check(path[-1])
         if cursor:
             device.stationary(path[0], None)
@@ -373,7 +384,7 @@ def deliver(ctx, op, key, path, modified):
     ctx.frame('before-' + label, window='editor')
     try:
         with _display() as device:
-            device.editor(wid)
+            device.bind_window(wid)
             device.check()
             device.move(path[0])
             device.check(path[0])
@@ -407,7 +418,7 @@ def observe_cursor(ctx, op, point, tool, *, modified=None):
             'unexpected editor tool or marks for the cursor')
     try:
         with _display() as device:
-            device.editor(wid)
+            device.bind_window(wid)
             device.watch_focus()
             device.check()
             if modified is None:

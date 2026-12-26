@@ -273,6 +273,17 @@ class SuitePlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 planner.plan(MINT, bad, '1')
 
+    def test_viewer_covers_stays_out_of_every_rotation(self):
+        name = 'review.viewer_covers'
+        recipe, = run.discover(name)
+        self.assertEqual((recipe.interactions, recipe.needs, recipe.timeout), (('review.frame',), ('recording',), 1500))
+        for desktop in planner.desktops():
+            self.assertNotEqual(planner.classify(recipe, desktop)[0], 'local')
+            self.assertNotIn(name, planner._pool(desktop))
+        with patch.object(planner.suite.desktop_lock, 'in_container', return_value=True):
+            self.assertEqual(planner.suite.choose(name, MINT, package='deb'), [recipe])
+        self.assertIsNone(planner.suite.parked(name, MINT, 'container', 'deb'))
+
     def test_held_editor_is_exact_name_only_on_mint(self):
         name = 'editor.held_modifiers'
         recipe, = run.discover(name)
