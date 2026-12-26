@@ -1,7 +1,7 @@
 """The private Qt client's own pixels on labwc 0.9, which has no toplevel capture.
 
 Relay the private resident's Wayland connections unchanged to the real compositor.
-Only observe putgd-ui's client requests. Keep its last committed xdg_toplevel
+Only observe putgd-ui and putgd-record. Keep their last committed xdg_toplevel
 buffers in RAM, never the wire traffic or a file of pixels. The driver still
 gets identities, focus and output pixels directly from the compositor.
 """
@@ -31,7 +31,7 @@ def configure(target, profile, environment):
     if needs_buffers(display):
         target.buffer_witness = Witness(display, target.root + '/runtime')
         profile['compositor']['qt_buffers'] = True
-        environment['window_pixels'] = 'putgd-ui wl_shm commits matched against the desktop'
+        environment['window_pixels'] = 'putgd-ui and putgd-record wl_shm commits matched against the desktop'
 
 
 def needs_buffers(display):
@@ -47,7 +47,8 @@ def needs_buffers(display):
 class Submissions:
     """One connection. Follow only wl_shm buffers attached to xdg toplevels."""
 
-    def __init__(self):
+    def __init__(self, app_id='putgd-ui'):
+        self.app_id = app_id  # executable of the socket peer, never taken from a request
         self.rest = b''
         self.files = deque()
         self.kinds = {1: 'wl_display'}
@@ -120,7 +121,12 @@ class Submissions:
             self.kinds[top] = 'xdg_toplevel'
             self.roles[top] = self.roles[obj]
         elif kind == 'xdg_toplevel' and op in (2, 3):
-            self.roles[obj]['title' if op == 2 else 'app_id'] = r.string()
+            surface = self.roles[obj]
+            key, value = ('title' if op == 2 else 'app_id'), r.string()
+            if surface.get(key) != value:
+                # A new identity needs its own commit, even if it changes back.
+                surface.pop('frame', None)
+            surface[key] = value
         elif kind in ('xdg_surface', 'xdg_toplevel', 'wl_surface') and op == 0:
             (self.surfaces if kind == 'wl_surface' else self.roles).pop(obj).clear()
             del self.kinds[obj]
@@ -136,7 +142,7 @@ class Submissions:
                 # may immediately paint a different picture into this buffer.
                 pending = surface.pop('pending')
                 surface['frame'] = None
-                if pending and surface.get('app_id') == 'putgd-ui':
+                if pending and surface.get('app_id') == self.app_id:
                     pixels, w, h = pending
                     surface['frame'] = (w, h, pixels[:])
 
@@ -147,7 +153,7 @@ class Submissions:
             yield None
             return
         for obj, surface in self.roles.items():
-            if (self.kinds[obj] == 'xdg_toplevel' and surface.get('app_id') == 'putgd-ui'
+            if (self.kinds[obj] == 'xdg_toplevel' and surface.get('app_id') == self.app_id
                     and surface.get('title') == title):
                 yield surface.get('frame') if not surface.get('transform') and surface.get('scale', 1) == 1 else None
 
@@ -213,15 +219,16 @@ class Witness:
                 handler(peer, pid)
 
     def relay(self, peer, pid):
-        own = False
+        app_id = None
         with contextlib.suppress(OSError):
-            own = Path('/proc/%d/exe' % pid).readlink().name == 'putgd-ui'
+            app_id = Path('/proc/%d/exe' % pid).readlink().name
+        own = app_id in ('putgd-ui', 'putgd-record')
         with socket.socket(socket.AF_UNIX) as server:
             server.settimeout(3)
             server.connect(self.display)
             if own:
                 with self.lock:
-                    self.clients[peer] = (pid, Submissions())
+                    self.clients[peer] = (pid, Submissions(app_id))
 
             def observe(data, fds):
                 with self.lock:
@@ -247,12 +254,12 @@ class Witness:
 
     def picture(self, peer, _):
         with peer.makefile('rb') as request:
-            pid, title = json.loads(request.readline(4096))
+            pid, app_id, title = json.loads(request.readline(4096))
         frames = []
         with self.lock:
             for owner, stream in self.clients.values():
                 if owner == pid:
-                    if stream is None:
+                    if stream is None or stream.app_id != app_id:
                         return
                     frames.extend(stream.frames(title))
         if len(frames) == 1 and frames[0]:

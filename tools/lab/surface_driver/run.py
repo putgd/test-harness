@@ -1004,6 +1004,11 @@ def main(argv=None):
                 if args.recipes != checks_keyring.RECIPE:
                     raise RecipeBlocked('the locked keyring needs a checks job of its own')
                 checks_keyring.guard(args, target)
+            if any(r.name == 'settings.shortcut_refresh' for r in recipes):
+                from tools.lab.surface_driver.fixtures import shortcut_x11
+                if len(recipes) != 1 or args.recipes != shortcut_x11.REFRESH:
+                    raise RecipeBlocked('Check again needs its own named job')
+                shortcut_x11.admit(args, target)
         authorized=True
         environment['placement_details'].update(run_id=target.info['id'],lab_profile=target.info['profile'],
                                                  run_directory=str(target.run),session_root=target.root,socket=target.socket,
