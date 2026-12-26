@@ -3,6 +3,7 @@
 
 Fast host tests: no app, desktop, credentials, network or VM required.
 """
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -99,6 +100,60 @@ class BetweenChecks(unittest.TestCase):
         ctx.begin(None)
         self.assertIsNone(ctx._missed)
         self.assertIsNone(ctx._told)
+
+
+class X11AppSelectors(unittest.TestCase):
+    desktops = ('kubuntu-kde-x11', 'ubuntu-gnome-x11')
+
+    def test_settings_and_history_use_owned_live_controls(self):
+        for desktop in self.desktops:
+            with self.subTest(desktop=desktop):
+                ctx, directory = context(desktop)
+                self.addCleanup(directory.cleanup)
+                ctx.geometry = Mock(return_value={'pid': 7})
+                ctx._probe = Mock(return_value=row())
+                for index, name in enumerate(('General', 'Capture', 'Hotkeys', 'Advanced')):
+                    ctx._place_of('settingsSection' + str(index), 'settings')
+                    query = ctx._probe.call_args.args[1]
+                    self.assertEqual((query['pid'], query['selector'], query.get('role')), (7, 'text:' + name, 'list item'))
+                item = row('Advanced', 'list item')
+                with patch.object(probe, 'accessible', return_value=[item, item]):
+                    with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
+                        probe.control_geometry(query)
+                self.assertRegex('Reset limits to defaults — put.gd', ctx._window_query('settingsConfirm')['title'])
+                self.assertEqual(ctx.profile['live_controls']['resetAdvancedDefaults'],
+                                 dict(name='Reset resource and history limits…', role='push button'))
+                self.assertIn('Help for While selecting', ctx.profile['control_names']['regionSelectionModeHelp'])
+                ctx._place_of('text:Clear selection', 'historySelectionMore')
+                ctx.geometry.assert_called_with('history')
+                self.assertTrue(ctx._probe.call_args.args[1]['popup'])
+                self.assertEqual(ctx.profile['catalog_windows']['history'], ['01-history-list'])
+                self.assertRegex('Discard edits — put.gd', ctx._window_query('editorDiscard')['title'])
+
+    def test_each_desktop_keeps_its_own_input_and_window_policy(self):
+        for desktop in self.desktops:
+            with self.subTest(desktop=desktop):
+                profile = load_profile(desktop)
+                self.assertEqual(profile['session'], 'x11')
+                self.assertEqual(profile['focus'], {'backend': 'ewmh', 'raise_before_input': False})
+                self.assertEqual(profile['window_titles']['settings'], r'^put\.gd$')
+                self.assertIn('s3Bucket', profile['settings']['live_controls'])
+                self.assertFalse({'compositor', 'mcp_helper', 'mcp_python', 'history_window_anchor',
+                                  'history_window_anchor_tolerance', 'history_window_query'} & profile.keys())
+                self.assertNotIn('restore_maximized_keys', profile.get('editor', {}))
+                self.assertFalse({'prepare_script', 'foreground_script', 'input_state_script',
+                                  'viewport_insets', 'clipboard_write_command'} & profile['settings'].keys())
+
+    def test_local_fragments_override_shared_selectors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            desktop = self.desktops[0]
+            (root / (desktop + '.json')).write_text(json.dumps(dict(desktop=desktop, catalog_tolerance=0.02)))
+            for name, menu in (('mint-cinnamon-x11', dict(title='shared', popup=True)), (desktop, dict(title='local'))):
+                fragments = root / (name + '.d')
+                fragments.mkdir()
+                (fragments / 'history.json').write_text(json.dumps({'windows': {'historySelectionMore': menu}}))
+            self.assertEqual(load_profile(desktop, root)['windows']['historySelectionMore'], dict(title='local', popup=True))
 
 
 class WindowsByTitle(unittest.TestCase):
