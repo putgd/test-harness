@@ -105,6 +105,8 @@ def _capture(ctx):
     sequence = _activation(ctx).get('sequence', 0)
     shows = chord + ' starts desktop'
     with marker.window(ctx, full=True) as page, marker.fresh(ctx, page) as mark:
+        # Establish focus before the red omission too. Never restore it during a press.
+        target = native.prepare_marker(ctx, page)
         wanted = mark.value
         shown = []
 
@@ -114,7 +116,7 @@ def _capture(ctx):
                 return sorted(marker.read(image)) == [wanted]
             ctx.expect(effects._operations(ctx) == before and _activation(ctx).get('sequence', 0) == sequence,
                        'no operation or activation before the keypress')
-            native.press(ctx, page, visible)
+            native.press(ctx, page, target, visible)
 
         def started():
             try:

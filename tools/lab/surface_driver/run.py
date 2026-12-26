@@ -979,6 +979,8 @@ def main(argv=None):
                                     (r.name in virtual_outputs.RECIPES and (args.host_profile or args.host == 'container'))
                                     for r in recipes)
         if shell_check_requested:
+            if args.host != 'container' and any(r.name in shell_checks.STORAGE for r in recipes):
+                raise RecipeBlocked('storage checks require a dedicated checks pod')
             shell_checks.check_placement(args)
         target=Target(run=run,host_profile=args.host_profile,bin_dir=args.bin_dir,session_root=args.session_root,
                       app_executable='putgd-launcher' if args.package=='appimage' else 'putgd', placement=args.placement)
@@ -989,10 +991,10 @@ def main(argv=None):
             environment['placement_details']['boat_cli'] = args.boat_cli
         guard_target(args,target)
         from tools.lab.surface_driver import editor_input
-        if (target.physical or args.host == 'container') and any(r.name == editor_input.RECIPE for r in recipes):
-            if len(recipes) != 1 or args.recipes != editor_input.RECIPE:
+        if (target.physical or args.host == 'container') and any(r.name in editor_input.RECIPES for r in recipes):
+            if len(recipes) != 1 or args.recipes != recipes[0].name:
                 raise RecipeBlocked('held editor gestures need their own named job')
-            editor_input.guard(args, target)
+            editor_input.guard(args, target, args.recipes)
         from tools.lab.surface_driver.fixtures import checks_links
         local_browser = args.host == 'container' or args.placement == 'native' or args.recipes == checks_links.ABOUT
         if local_browser and any(r.name in checks_links.RECIPES for r in recipes):
