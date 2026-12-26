@@ -758,12 +758,36 @@ class DriverContext(Context):
                     raise
             time.sleep(1)
 
+    def _verify_pointer(self, x, y, head):
+        """A hit test at the intended point says nothing about where VNC actually moved the pointer."""
+        expected = self._global_point(x, y, head)
+        for _ in range(3):
+            self.hover(x, y, head)
+            time.sleep(.05)
+            cursor = self._probe('compositor_windows', {'compositor': self.profile['compositor']}).get('cursor')
+            self.note('VNC target %s, compositor pointer %s' % (expected, cursor))
+            if not isinstance(cursor, list) or len(cursor) != 2 or any(type(v) not in (int, float) for v in cursor):
+                raise DriverFailed('the compositor did not report the pointer position')
+            if all(abs(a - b) < 1 for a, b in zip(cursor, expected)):
+                return
+        raise DriverFailed('the VNC pointer did not reach the control')
+
     def click(self, control, window, button='left', offset=None):
         owner, geometry, point, (px, py, head), popup = self._place_of(control, window, offset)
+        verify = self.host == 'container' and self.profile.get('windows', {}).get(window, {}).get('verify_pointer')
+        if verify:
+            original = geometry.get('pid'), geometry.get('window_id')
+            if None in original:
+                raise DriverFailed('cannot identify the window before moving the pointer')
+            self._verify_pointer(px, py, head)
+            # Resolve the live control again after the hover. Never retry the press.
+            owner, geometry, point, where, popup = self._place_of(control, window, offset)
+            if where != (px, py, head) or original != (geometry.get('pid'), geometry.get('window_id')):
+                raise DriverFailed('the control moved before the click')
         self._popup = popup
         try:
             self._guard(window=owner, point=point, geometry=geometry, popup=self._popup)
-            self._pointer_click(px,py,button,head, guarded=True)
+            self._pointer_click(px,py,button,head, guarded=True, positioned=verify)
         finally:
             self._popup = None
 
@@ -817,7 +841,7 @@ class DriverContext(Context):
         self._screen_dimensions[head] = image.size
         return image.size
 
-    def _pointer_click(self,x,y,button,head=0,guarded=False):
+    def _pointer_click(self,x,y,button,head=0,guarded=False,positioned=False):
         self._check_time()
         w,h = self._dimensions(head)
         if not 0 <= x < w or not 0 <= y < h:
@@ -830,7 +854,7 @@ class DriverContext(Context):
             for beside in (3 if x >= 3 else -3, 0):
                 self.target.pointer(x-beside,y,w,h,head=head)
                 time.sleep(.05)
-        elif getattr(self, 'host', None) == 'container':
+        elif not positioned and getattr(self, 'host', None) == 'container':
             # As rfb.RFB.click does: krfb behind x11vnc loses a press that arrives together with a move.
             self.target.pointer(x,y,w,h,head=head)
             time.sleep(.05)

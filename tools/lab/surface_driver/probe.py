@@ -676,7 +676,9 @@ for (let i = 0; i < list.length; i++) {
                   surface_class: w.toString().split("(")[0],
                   stack: i, transient_for: w.transientFor ? w.transientFor.internalId.toString() : null});
 }
-callDBus(RECEIVER, RECEIVER_PATH, "org.putgd.LabWitness", "Report", JSON.stringify({windows: windows}));
+const cursor = workspace.cursorPos;
+callDBus(RECEIVER, RECEIVER_PATH, "org.putgd.LabWitness", "Report",
+         JSON.stringify({windows: windows, cursor: cursor ? [cursor.x, cursor.y] : null}));
 """
 
 
