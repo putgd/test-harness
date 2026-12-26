@@ -1630,6 +1630,11 @@ def keyboard_help(ctx):
         _frame(ctx, 'after', '26-editor-selected')
 
 
+def _keep_in_archive(ctx):
+    # The same editorUpload button says Upload on a server route. Only the local action is valid here.
+    _click_editor_text(ctx, 'Keep in archive', ('push button', 'button'))
+
+
 def _saved_gone(ctx):
     """Red run: the picture is no longer where the editor said it would go."""
     ctx.expect(ctx.shell('rm -- ' + shlex.quote(ctx._saved_at))['returncode'] == 0, 'the saved picture was removed')
@@ -1637,7 +1642,7 @@ def _saved_gone(ctx):
 
 @recipe('editor.destination', needs=IMAGE, destinations=('local',), red=_in_turn)
 def destination(ctx):
-    """The line names the destination and how it is shared, and opens in full; with the local archive Upload saves there and nowhere else."""
+    """The line names the destination and how it is shared, and opens in full; Keep in archive saves locally and nowhere else."""
     server = ctx.fixture('loopback-s3')
     def goes_to(edit):
         current = ctx.call('settings.get')
@@ -1687,7 +1692,7 @@ def destination(ctx):
                 read.update({'the edit': 'finished', 'upload status': item['uploadStatus'], 'saved in the local archive': ctx._saved_at.startswith(archive + '/'),
                              'the file is there': ctx.shell('test -s ' + shlex.quote(ctx._saved_at))['returncode'] == 0})
                 ctx.expect(item['uploadStatus'] == 'local_only' and read['saved in the local archive'] and read['the file is there'], words)
-        _each(ctx, lambda: ctx.click('editorUpload', window='editor'), archived)
+        _each(ctx, lambda: _keep_in_archive(ctx), archived)
         _broken(ctx, _saved_gone, archived)
     _tell(ctx)
 
