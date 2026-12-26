@@ -187,6 +187,16 @@ class NeonAppSelectors(unittest.TestCase):
         self.assertNotIn('verify_pointer', self.ctx.profile['windows']['settings'])
         self.assertFalse({'mcp_python', 'mcp_helper'} & self.ctx.profile.keys())
 
+    def test_about_and_diagnostics_titles_match_their_accessible_names(self):
+        for name in ('about', 'diagnostics'):
+            query = self.ctx._window_query(name)
+            label = query['accessible']['name']
+            self.assertRegex(label, query['title'])
+            self.assertNotRegex('Other ' + label, query['title'])
+            self.assertNotRegex(label + ' copy', query['title'])
+        self.assertRegex('Create diagnostics package — put.gd', self.ctx._window_query('diagnostics')['title'])
+        self.assertNotRegex('About putXgd', self.ctx._window_query('about')['title'])
+
     def test_general_requires_one_visible_enabled_owned_item(self):
         self.ctx._place_of('settingsSection0', 'settings')
         query = self.ctx.target.probe.call_args.args[1]
