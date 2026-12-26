@@ -615,8 +615,11 @@ def _pixel_menu(ctx, labels, glyphs):
     # Cinnamon's host sometimes asks put.gd for the menu and then draws nothing, and then takes the
     # next click as closing that undrawn menu; a user clicks again. Up to three right-clicks, each only
     # while no popup shows; the popup must follow a click the host asked put.gd's menu for.
+    # This dedicated observation gets one click. No unique box can also mean two popups.
+    mint_panel = (getattr(getattr(ctx, 'recipe', None), 'name', None) == shell_checks.PANEL
+                  and ctx.host == 'container' and ctx.desktop == shell_checks.MINT)
     menu = None
-    for attempt in (1, 2, 3):
+    for attempt in ((1,) if mint_panel else (1, 2, 3)):
         served = _menu_activity(ctx)
         ctx.click_drawn(x + w / 2, y + h / 2, 0, lambda image: _same_icon(image, panel, glyphs, found['rect'])
                         and showing(image) is None, button='right')
@@ -637,6 +640,8 @@ def _pixel_menu(ctx, labels, glyphs):
             ctx.note('tray menu not drawn after right-click ' + str(attempt))
     if box is None:
         _frame(ctx, 'tray-menu-not-seen')
+        if mint_panel:
+            ctx.blocked('no unique tray popup after the Mint panel right-click', 670)
         ctx.blocked('tray menu by its pixels: three right-clicks drew no menu next to the icon within 5 s each', 670)
     rows = [r for r in menu['rows'] if r.get('visible')]
     ctx.note('tray_menu_served=' + json.dumps(dict(rows=[r.get('label') for r in rows], shows=menu.get('shows'),
@@ -648,12 +653,24 @@ def _pixel_menu(ctx, labels, glyphs):
         park = (box[0] - 40 if box[0] >= 60 else box[2] + 40, (box[1] + box[3]) // 2)
         ctx.click_drawn(*park, 0, lambda image: showing(image) is not None, button=None)
         box = _seen(ctx, lambda: showing(ctx.target.capture_image(0)), 'the menu still drawn with the pointer moved off the icon')
-        image = _settled_menu(ctx, box, showing)
+        if mint_panel:
+            # The initial fragment can already be still while the rows above it animate. On this
+            # cleared desktop wait for the whole area above the panel, then locate the popup anew.
+            desktop = (0, 0, before.width, panel[1])
+            image = _settled_menu(ctx, desktop, showing)
+            box = tray_pixels.mint_panel_menu(before, image, panel, found['rect'], showing(image))
+            if not box:
+                ctx.blocked('the settled Mint tray menu has no single continuous frame', 670)
+            # Dismiss only this view, with no fallback click on the icon.
+            opened.update(escape_only=True,
+                          showing=lambda current: showing(current) if _same(image, current, desktop) else None)
+        else:
+            image = _settled_menu(ctx, box, showing)
         opened.update(box=box, image=image, park=park)
-        first = _read_menu(ctx, image, box, labels=labels)
+        first = _read_menu(ctx, image, box, margin=0 if mint_panel else 12, labels=labels)
         clickable = tray_pixels.align(labels, first)
         read, rest = clickable, []
-        if None in read and (_profile(ctx).get('pixels') or {}).get('scroll_menu'):
+        if not mint_panel and None in read and (_profile(ctx).get('pixels') or {}).get('scroll_menu'):
             # A host that caps the menu's height scrolls it (Omarchy's card, 420 px): read the rest,
             # then scroll back to the first view, the one whose rows are clicked.
             centre = ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
@@ -703,7 +720,8 @@ def _pixel_menu(ctx, labels, glyphs):
             ctx.blocked('the drawn tray menu shows text that is no agreed row: ' + ', '.join(unknown), 670)
         _menu_frame(ctx, 'tray-menu-by-pixels')
     except BaseException:
-        _dismiss_drawn_menu(ctx, opened)
+        if not mint_panel or 'image' in opened:
+            _dismiss_drawn_menu(ctx, opened)
         raise
     return dict(opened, lines=dict(zip(labels, clickable)), read=dict(zip(labels, read)))
 
@@ -846,7 +864,7 @@ def _dismiss_drawn_menu(ctx, opened, *, pressed=None):
         # The same bounds (menu_box works in 4 px steps), so no popup joined it, and the same pixels.
         return (all(abs(a - b) <= 4 for a, b in zip(drawn, box))
                 and _same_but_row(opened['image'], image, box, row))
-    for attempt in ('key', 'icon'):
+    for attempt in (('key',) if opened.get('escape_only') else ('key', 'icon')):
         try:
             if attempt == 'key':
                 ctx.key_drawn('Esc', 0, showing)

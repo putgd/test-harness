@@ -369,6 +369,130 @@ class Prompt(unittest.TestCase):
 
 
 class Mint(unittest.TestCase):
+    @staticmethod
+    def _popup(fill=(46, 46, 51)):
+        # A dim upper wallpaper and darker lower band. Only the last few rows and
+        # part of the width form a panel-adjacent change at the usual threshold.
+        panel, icon = (0, 460, 640, 500), [450, 470, 16, 18]
+        before = Image.new('RGB', (640, 500), (47, 48, 50))
+        before.paste((18, 18, 20), (0, 320, 540, 460))
+        after = before.copy()
+        box = (400, 121, 580, 460)
+        after.paste((32, 32, 35), box)
+        after.paste(fill, (401, 122, 579, 459))
+        for row in range(13):
+            y = 132 + row * 26
+            after.paste('white' if fill[0] < 128 else 'black', (424, y, 510, y + 5))
+        after.paste((32, 32, 35), (401, 276, 579, 277))
+        return before, after, panel, icon, box
+
+    def test_mint_menu_recovers_only_one_framed_popup_anchored_to_the_icon(self):
+        pixels = tray.tray_pixels
+        for colour in ((255, 255, 255), (46, 46, 51)):
+            before, after, panel, icon, box = self._popup(colour)
+            seed = pixels.menu_box(before, after, panel, icon)
+            self.assertIsNotNone(seed)
+            self.assertEqual(pixels.mint_panel_menu(before, after, panel, icon, seed), box)
+        self.assertGreater(seed[1], box[1])
+        self.assertLess(seed[2], box[2])
+        self.assertIsNone(pixels.mint_panel_menu(before, after, panel, [220, 470, 16, 18], seed))
+        self.assertIsNone(pixels.mint_panel_menu(before, after, panel, icon, None))
+        for fault, rect, colour in (
+                ('second faint popup', (175, 300, 310, 460), (20, 20, 22)),
+                ('nearby surface', (245, 220, 394, 459), (46, 46, 51)),
+                ('same fill touching top', (401, 50, 579, 122), (46, 46, 51)),
+                ('missing side', (400, 150, 401, 152), (47, 48, 50)),
+                ('split menu', (400, 200, 580, 205), (47, 48, 50)),
+                ('joined frames', (401, 170, 579, 172), (32, 32, 35)),
+                ('blank panel neighbour', box, (46, 46, 51))):
+            with self.subTest(fault=fault):
+                other = after.copy()
+                other.paste(colour, rect)
+                found = pixels.menu_box(before, other, panel, icon)
+                self.assertIsNotNone(found)
+                self.assertIsNone(pixels.mint_panel_menu(before, other, panel, icon, found))
+
+    def test_mint_panel_reads_once_after_the_upper_rows_settle(self):
+        from tools.lab.surface_driver.recipes import outcomes
+        before, after, panel, icon, box = self._popup()
+        partial = after.copy()
+        partial.paste(before.crop((400, 121, 580, 319)), (400, 121))
+        partial.paste((32, 32, 35), (400, 319, 580, 320))
+        early = partial.copy()
+        early.paste('white', (375, 320, 425, 460))  # the initial animation extends past the final left edge
+        layout = outcomes.tray_layout()
+        names = [label.replace('*', 'none') for label in layout]
+        served = dict(shows=1, rows=[dict(visible=True, label=name) for name in names])
+
+        def wait(predicate, what, **kw):
+            for _ in range(2):
+                if result := predicate():
+                    return result
+            raise RecipeFailed(what)
+
+        def read(final, text, *, recipe=shell.PANEL, host='container', desktop=shell.MINT):
+            # First detection, after parking, then two samples a quarter second apart.
+            # Only the upper rows move between the first pair of settling samples.
+            frames = [before, early, early, partial, final, final, final]
+            ctx = NS(host=host, desktop=desktop, recipe=NS(name=recipe), profile={},
+                     target=NS(capture_image=Mock(side_effect=frames)), wait=wait, expect=expect,
+                     click_drawn=Mock(), frame=Mock(), note=Mock(), blocked=lambda reason, issue: blocked(reason))
+            lines = [dict(text=s, rect=[24, 11 + i * 26, 86, 5]) for i, s in enumerate(text)]
+            with patch.multiple(tray, _published_glyphs=lambda ctx: ([], None), _tray_shown=lambda *a: nullcontext(),
+                                _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
+                                _menu_activity=Mock(side_effect=[{}, served]), _dismiss_drawn_menu=Mock()), \
+                    patch('time.sleep'), patch.object(tray, '_ocr', return_value=lines) as ocr:
+                try:
+                    with tray._drawn_menu(ctx) as opened:
+                        self.assertIs(opened['image'], after)
+                        self.assertEqual(opened['box'], box)
+                        self.assertTrue(opened['escape_only'])
+                        self.assertIsNone(opened['showing'](partial))
+                        self.assertIsNotNone(opened['showing'](after))
+                        self.assertEqual(ocr.call_args.args[1].tobytes(), after.crop(box).tobytes())
+                finally:
+                    self.assertEqual([call.kwargs['button'] for call in ctx.click_drawn.call_args_list],
+                                     [None, 'right', None])
+                    ocr.assert_called_once()
+
+        read(after, names)
+        for fault, final, text in (
+                ('partial', partial, names[-5:]), ('missing', after, names[1:]),
+                ('out of order', after, names[::-1]), ('unknown', after, names + ['Extra']),
+                ('duplicate', after, names + names[-1:])):
+            with self.subTest(fault=fault), self.assertRaises(RecipeBlocked):
+                read(final, text)
+        for other in (dict(recipe=shell.KEYBOARD), dict(host='guest'), dict(desktop='other')):
+            with self.subTest(other=other), patch.object(tray.tray_pixels, 'mint_panel_menu') as refine:
+                with self.assertRaises(RecipeBlocked):
+                    read(after, names[-5:], **other)
+                refine.assert_not_called()
+
+    def test_ambiguous_mint_menu_never_gets_another_click_or_dismissal(self):
+        before, after, panel, icon, _ = self._popup()
+        for fault, colour in (('two ordinary candidates', 'white'), ('second faint candidate', (20, 20, 22))):
+            other = after.copy()
+            other.paste(colour, (175, 300, 310, 460))
+
+            def wait(predicate, what, **kw):
+                if result := predicate():
+                    return result
+                raise RecipeFailed(what)
+
+            ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL),
+                     target=NS(capture_image=lambda head: other), wait=wait, click_drawn=Mock(),
+                     frame=Mock(), note=Mock(), blocked=lambda reason, issue: blocked(reason))
+            with self.subTest(fault=fault), patch('time.sleep'), \
+                    patch.multiple(tray, _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
+                                   _menu_activity=Mock(side_effect=[{}, dict(shows=1, rows=[])])), \
+                    patch.object(tray, '_ocr') as ocr, patch.object(tray, '_dismiss_drawn_menu') as dismiss:
+                with self.assertRaises(RecipeBlocked):
+                    tray._pixel_menu(ctx, [], [])
+                buttons = [c.kwargs['button'] for c in ctx.click_drawn.call_args_list]
+                self.assertEqual([button for button in buttons if button], ['right'])
+                ocr.assert_not_called()
+                dismiss.assert_not_called()
+
     def test_gtk_snapshot_must_be_usable_before_writing(self):
         for status, output in [(1, ''), (0, 'bad'), (0, '[]'), (0, '[null, null]'), (0, '["Mint-Y", 1]')]:
             with self.subTest(output=output):
