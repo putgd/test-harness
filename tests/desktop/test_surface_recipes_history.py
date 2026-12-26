@@ -8,12 +8,13 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tools.lab.surface_driver import probe, profiles
 from tools.lab.surface_driver.api import REGISTRY, Context, Frame, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.recipes import history
 
@@ -620,6 +621,173 @@ class SavedCopyStrip(unittest.TestCase):
 
     def test_a_strip_that_goes_on_time_before_the_pointer_is_there_is_no_fault(self):
         self.assertEqual(self.outcome(10), (RecipeBlocked, 'the strip was gone three times before the pointer got there', 3))
+
+
+class SavedCopyOnUbuntuX11(unittest.TestCase):
+    def setUp(self):
+        ctx = self.ctx = FakeContext(('history_saved_copy',))
+        ctx.profile = profiles.load_profile('ubuntu-gnome-x11')
+        ctx.environment = {'target': {'session_type': 'x11', 'os': {'ID': 'ubuntu', 'VERSION_ID': '24.04'}}}
+        ctx.window.update(name='put.gd', window_id='42', head=1, screen_x=80)
+        frame = dict(name='put.gd', role='frame', pid=123, rect=[100, 80, 1400, 950])
+        strip = dict(name='', role='filler', pid=123, rect=[100, 970, 1400, 60])
+        shared = dict(owned=True, pid=123, window='put.gd', visible=True, showing=True, enabled=True,
+                      objectName='', popup=None, states={'focused': False}, coordinate_space='desktop')
+        self.page = [dict(shared, **frame), dict(shared, name='History items and upload activity', role='list')]
+
+        def button(name, x, w):
+            return dict(shared, name=name, role='push button', rect=[x, 980, w, 36], ancestors=[frame, strip])
+        self.copy = button('Copy path', 1320, 100)
+        self.show = button('Show in folder', 1190, 120)
+        self.dismiss = button('Dismiss saved copy', 1430, 36)
+        self.buttons = [self.copy, self.show, self.dismiss]
+        ctx.accessible = Mock(side_effect=lambda q: [r for r in self.page + (self.buttons if ctx.saved else []) if probe.matches(r, q)])
+
+        def click(x, y, head):
+            if x == 1290:
+                ctx.clipboard = ctx.path
+            if x == 1368:
+                ctx.saved = False
+
+        ctx.hover, ctx.click_at = Mock(), Mock(side_effect=click)
+
+    def read(self):
+        return history._x11_saved_strip(self.ctx, self.ctx.window)
+
+    def test_one_walk_requires_the_whole_strip_with_or_without_ids(self):
+        self.copy['role'] = 'button'
+        self.assertIs(self.read()['copyHistorySavedPath'], self.copy)
+        self.ctx.accessible.assert_called_once_with(dict(owned=True, pid=123, window='put.gd', visible=True, showing=True))
+        with patch.object(self, 'buttons', self.buttons + [dict(self.copy)]):
+            self.assertRaises(RecipeBlocked, self.read)
+        for node, control in zip(self.buttons, ('copyHistorySavedPath', 'showHistorySavedCopy', 'dismissHistorySavedCopy')):
+            node['objectName'] = control
+        self.assertIs(self.read()['dismissHistorySavedCopy'], self.dismiss)
+        for extra in (self.copy, dict(self.show, enabled=False), dict(self.dismiss, role='label', name='Other')):
+            with patch.object(self, 'buttons', self.buttons + [extra]):
+                self.assertRaises(RecipeBlocked, self.read)
+
+    def test_refuses_wrong_button_or_window_and_clipped_or_overlapping_controls(self):
+        frame, strip = self.copy['ancestors']
+        for change in (dict(owned=False), dict(pid=7), dict(window='Review'), dict(visible=False), dict(showing=False),
+                       dict(enabled=False), dict(enabled=None), dict(role='label'), dict(name='Copy path now'),
+                       dict(objectName='wrong'), dict(popup={'pid': 123}), dict(coordinate_space='window-relative'),
+                       dict(rect=None), dict(rect=[1320, 980, 0, 36]), dict(rect=[1320, 980, 10, 36]),
+                       dict(rect=[1320, 980, 120, 36]), dict(rect=[1320, 995, 100, 36]),
+                       dict(ancestors=[]), dict(ancestors=[frame]), dict(ancestors=[frame, dict(strip, pid=7)]),
+                       dict(ancestors=[frame, dict(strip, name='other')]), dict(ancestors=[frame, dict(strip, rect=None)]),
+                       dict(ancestors=[dict(frame, rect=[99, 80, 1400, 950]), strip])):
+            with self.subTest(change=change), patch.dict(self.copy, change):
+                self.assertRaises(RecipeBlocked, self.read)
+        for change in (dict(pid=None), dict(pid=0), dict(window_id=None), dict(name='Other'), dict(x=99)):
+            with self.subTest(change=change), patch.dict(self.ctx.window, change):
+                self.assertRaises(RecipeBlocked, self.read)
+
+    def test_neither_a_partial_strip_nor_a_missing_history_tree_proves_absence(self):
+        for leftover in (self.copy, self.show, self.dismiss, dict(self.copy, name='Other', objectName='copyHistorySavedPath')):
+            with patch.object(self, 'buttons', [leftover]):
+                self.assertRaises(RecipeBlocked, self.read)
+        with patch.dict(self.page[1], objectName='historyList'):
+            self.assertRaises(RecipeBlocked, self.read)
+        self.ctx.saved = False
+        self.assertEqual(self.read(), {})
+        for page in ([], self.page[:1], self.page[1:], self.page * 2):
+            with patch.object(self, 'page', page):
+                self.assertRaises(RecipeBlocked, self.read)
+
+    def exercise(self):
+        from tools.lab.surface_driver.recipes import settings_folders
+        ctx = self.ctx
+        ctx.shell = Mock(return_value={'returncode': 0})
+        row = ctx.fixture('history_saved_copy')
+
+        def save(name):
+            ctx.saved = True
+            ctx.path = '/tmp/private/' + name
+            return ctx.path, history.time.monotonic()
+
+        def wait(ready, words, timeout=10):
+            if timeout == 20:
+                self.assertFalse(ready())
+                ctx.saved = False
+            return FakeContext.wait(ctx, ready, words, timeout)
+
+        row.update(save=save, same=Mock())
+        ctx.state = lambda: dict(savedCopyVisible=ctx.saved, savedPath=ctx.path)
+        ctx.wait = wait
+        with (patch.object(history, '_row', return_value=row), patch.object(history, '_focus_items'),
+              patch.object(history, '_hover_history_node'), patch.object(history, 'write_clipboard'),
+              patch.object(settings_folders, 'Folder') as folder, patch.object(history.time, 'sleep') as sleep,
+              patch.object(history.in_turn, 'act', lambda ctx, do, seen, **kw: (do(), seen())),
+              patch.object(history.in_turn, 'look', lambda ctx, breaks, seen, repair, **kw: seen()),
+              patch.object(history.in_turn, 'found'), patch.object(history.in_turn, 'end')):
+            history.saved_copy_strip(ctx)
+        return folder.return_value, sleep, row['same']
+
+    def test_fresh_points_for_hover_and_all_three_clicks(self):
+        ctx = self.ctx
+        folder, sleep, same = self.exercise()
+        self.assertEqual(ctx.hover.call_args_list, [call(x, 998, head=1) for x in (1284, 1287, 1290)] * 3)
+        self.assertEqual(ctx.click_at.call_args_list, [call(x, 998, head=1) for x in (1290, 1170, 1368)])
+        self.assertEqual(ctx.events.count(('focus', 'history', False)), 6)
+        self.assertEqual(same.call_args_list, [call('/tmp/private/saved-copy-%d.png' % n) for n in range(1, 4)])
+        ctx.shell.assert_called_once_with('test -s /tmp/private/saved-copy-2.png')
+        folder.shown.assert_called_once_with('private')
+        folder.close.assert_called_once()
+        sleep.assert_any_call(12)
+        sleep.assert_any_call(3)
+
+    def test_a_click_without_the_path_fails_and_keyboard_focus_cannot_prove_hover(self):
+        with patch.object(self.ctx, 'click_at'):
+            self.assertRaisesRegex(RecipeFailed, 'Copy path copies', self.exercise)
+        self.dismiss['states'] = {'focused': True}
+        self.assertRaisesRegex(RecipeBlocked, 'keyboard is on the strip', self.exercise)
+
+    def test_each_move_is_guarded_and_a_cover_before_the_press_stops_it(self):
+        from tests.desktop.test_surface_input_guards import context
+        ctx, points = self.ctx, []
+        driver, directory = context({'session': 'x11', 'screens': [dict(head=1, x=80, y=0, width=1920, height=1080)]})
+        self.addCleanup(directory.cleanup)
+
+        def foreground(kind, query):
+            self.assertEqual(kind, 'foreground')
+            self.assertEqual(query['geometry']['window_id'], '42')
+            self.assertIsNone(query['popup'])
+            if query['point']:
+                points.append(query['point'])
+            return dict(ok=len(points) < 4, obscuring_window='cover')
+
+        driver.geometry, driver._probe, driver._try_clear_screen = ctx.geometry, foreground, lambda **kw: False
+        ctx.focus, ctx.hover, ctx.click_at = driver.focus, driver.hover, driver.click_at
+        self.assertRaisesRegex(RecipeFailed, 'is obscured by', self.exercise)
+        self.assertEqual(points, [(1364, 998), (1367, 998), (1370, 998), (1370, 998)])
+        self.assertEqual(driver.target.pointer.call_count, 3)
+        driver.target.release_pointer.assert_not_called()
+
+    def test_changed_target_after_hover_cannot_receive_a_click(self):
+        self.ctx.hover.side_effect = lambda *args, **kwargs: self.copy.update(enabled=False)
+        self.assertRaises(RecipeBlocked, self.exercise)
+        self.ctx.hover.assert_called()
+        self.ctx.click_at.assert_not_called()
+
+    def test_changed_copy_window_or_refused_focus_stops_before_hover(self):
+        ctx = self.ctx
+        with patch.object(ctx, 'focus', side_effect=RecipeBlocked('covered')):
+            self.assertRaisesRegex(RecipeBlocked, 'covered', self.exercise)
+        with patch.object(ctx, 'focus', side_effect=lambda *a, **kw: ctx.window.update(window_id='43')):
+            self.assertRaisesRegex(RecipeBlocked, 'moved or changed', self.exercise)
+        self.assertRaisesRegex(RecipeBlocked, 'changed before input', history._x11_saved_point, ctx, 'copyHistorySavedPath', '/other')
+        ctx.hover.assert_not_called()
+        ctx.click_at.assert_not_called()
+
+    def test_other_targets_still_ask_for_the_object_name(self):
+        ctx = self.ctx
+        for fields in (dict(package='appimage'), dict(environment={}), dict(profile=dict(ctx.profile, desktop='kubuntu-kde-x11')),
+                       dict(profile=dict(ctx.profile, at_spi={'object_names': True}))):
+            with patch.multiple(ctx, **fields), patch.object(history, '_window_node', side_effect=RecipeBlocked('by id')) as find:
+                self.assertRaisesRegex(RecipeBlocked, 'by id', self.exercise)
+                self.assertEqual(find.call_args.args[2], {'objectName': 'copyHistorySavedPath'})
+        ctx.hover.assert_not_called()
 
 
 class HistorySize(unittest.TestCase):

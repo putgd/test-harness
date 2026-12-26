@@ -32,6 +32,8 @@ from urllib.parse import quote
 from tools.lab.map_suite.proof import proves
 from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure, recipe
+from tools.lab.surface_driver.probe import WINDOW_ROLES, normalize_role
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import in_turn
 from .breaks import other_clipboard, python, settings_not_saved, write_clipboard
 
@@ -936,6 +938,90 @@ def inspector_more(ctx):
     in_turn.end(ctx)
 
 
+_SAVED_BUTTONS = {'showHistorySavedCopy': 'Show in folder', 'copyHistorySavedPath': 'Copy path',
+                  'dismissHistorySavedCopy': 'Dismiss saved copy'}
+
+
+def _x11_saved_strip(ctx, box):
+    """One walk for the whole strip. Ubuntu 24.04's Qt can omit all three object names."""
+    pid = box.get('pid')
+    if type(pid) is not int or pid <= 0 or not box.get('window_id') or box.get('name') != 'put.gd':
+        raise RecipeBlocked('The saved copy has no verified History window.')
+    client = [box[k] for k in ('x', 'y', 'width', 'height')]
+    rows = ctx.accessible(dict(owned=True, pid=pid, visible=True, showing=True, window=box['name']))
+    frames = [r for r in rows if r['role'] in ('frame', 'window') and r['name'] == box['name']]
+    if len(frames) != 1 or frames[0]['rect'] != client:
+        raise RecipeBlocked('The History frame does not match the X11 window.')
+    # A missing tree or a different page cannot prove dismissal or expiry.
+    if sum(r['name'] == 'History items and upload activity' for r in rows) != 1:
+        raise RecipeBlocked('The saved copy needs one visible History list.')
+    if not any(r['name'] in _SAVED_BUTTONS.values() or r['objectName'] in _SAVED_BUTTONS for r in rows):
+        return {}
+
+    named = any(r['objectName'] for r in rows)
+    buttons = {}
+    for control, label in _SAVED_BUTTONS.items():
+        matches = [r for r in rows if r['name'] == label and normalize_role(r['role']) == 'push button']
+        if len(matches) != 1 or matches[0].get('enabled') is not True:
+            raise RecipeBlocked('The saved copy needs one enabled ' + label + ' button.')
+        if named and [r for r in rows if r['objectName'] == control] != matches:
+            raise RecipeBlocked('The saved copy buttons disagree with their object names.')
+        node = matches[0]
+        if node['popup'] or node.get('coordinate_space') != 'desktop' or not node['rect'] or min(node['rect'][2:]) < 2:
+            raise RecipeBlocked('The saved copy button has no usable desktop bounds.')
+        parents = [a for a in node['ancestors'] if a['role'] not in ('desktop frame', 'application')]
+        windows = [a for a in parents if a['role'] in WINDOW_ROLES]
+        if (len(windows) != 1 or windows[0]['role'] != frames[0]['role'] or windows[0]['name'] != box['name']
+                or windows[0]['rect'] != client or parents[-1] in windows or any(a['pid'] != pid for a in parents)):
+            raise RecipeBlocked('The saved copy button is outside the History frame.')
+        x, y, w, h = node['rect']
+        for parent in parents:
+            if not parent['rect']:
+                raise RecipeBlocked('The saved copy button has an unmeasured parent.')
+            left, top, width, height = parent['rect']
+            if not (left <= x and top <= y and x + w <= left + width and y + h <= top + height):
+                raise RecipeBlocked('The saved copy button is clipped.')
+        buttons[control] = node
+
+    # All three are siblings in one row, with distinct hit targets.
+    folder, copy, dismiss = buttons['showHistorySavedCopy'], buttons['copyHistorySavedPath'], buttons['dismissHistorySavedCopy']
+    if not (folder['ancestors'] == copy['ancestors'] == dismiss['ancestors']):
+        raise RecipeBlocked('The saved copy buttons belong to different strips.')
+    left, middle, right = folder['rect'], copy['rect'], dismiss['rect']
+    if (left[0] + left[2] > middle[0] or middle[0] + middle[2] > right[0]
+            or not all(y <= middle[1] + middle[3] / 2 < y + h for _, y, _, h in (left, right))):
+        raise RecipeBlocked('The saved copy buttons do not form one row.')
+    if middle[2] < 12:  # The first hover is six pixels to the left of the centre.
+        raise RecipeBlocked('Copy path is too narrow for the hover.')
+    return buttons
+
+
+def _x11_saved_point(ctx, control, path):
+    """Reacquire the strip for each gesture, including the clicks after the first hover."""
+    box = _wait_window(ctx, 'history')
+
+    def ready():
+        buttons = _x11_saved_strip(ctx, box)
+        if not buttons and not _state(ctx)['savedCopyVisible']:
+            raise RecipeBlocked('The saved copy changed before input.')
+        return buttons.get(control)
+
+    try:
+        node = ctx.wait(ready, 'the saved copy buttons appear')
+    except DriverFailed:
+        raise
+    except RecipeFailed as error:
+        raise RecipeBlocked('The saved copy buttons have no live bounds.') from error
+    ctx.focus('history', raise_window=False)
+    state = _state(ctx)
+    if not state['savedCopyVisible'] or state['savedPath'] != path:
+        raise RecipeBlocked('The saved copy changed before input.')
+    now = ctx.geometry('history')
+    if any(now.get(k) != box.get(k) for k in ('pid', 'window_id', 'x', 'y', 'width', 'height', 'head')):
+        raise RecipeBlocked('History moved or changed before input to the saved copy.')
+    return box, _node_point(ctx, box, node)
+
+
 # A red run looks before each of the three buttons is used, as if it did nothing. Then the pointer isn't on the strip, x is pressed, and the pointer stays.
 @recipe('history.saved-copy-strip', needs=('history_saved_copy',), timeout=600, red=in_turn.red)
 @in_turn.check
@@ -946,7 +1032,23 @@ def saved_copy_strip(ctx):
     data = _row(ctx, 'history_saved_copy')
     words = ctx.profile.get('live_controls', {})        # Mint: Qt tells no object names there
     button = lambda name: words.get(name, {'objectName': name})
-    strip = lambda: [node for name in ('copyHistorySavedPath', 'showHistorySavedCopy') for node in _nodes(ctx, **button(name))]
+    ubuntu_x11 = allow_missing_object_names(ctx)
+    path = None
+
+    def strip(include_dismiss=False):
+        controls = ('copyHistorySavedPath', 'showHistorySavedCopy')
+        if include_dismiss:
+            controls += ('dismissHistorySavedCopy',)
+        if ubuntu_x11:
+            buttons = _x11_saved_strip(ctx, ctx.geometry('history'))
+            return [buttons[name] for name in controls if name in buttons]
+        return [node for name in controls for node in _nodes(ctx, **button(name))]
+
+    def click(control):
+        if not ubuntu_x11:
+            return ctx.click(control, window='history')
+        box, point = _x11_saved_point(ctx, control, path)
+        ctx.click_at(*point, head=box.get('head', 0))
 
     numbers = itertools.count(1)
 
@@ -959,18 +1061,23 @@ def saved_copy_strip(ctx):
 
     def saved():
         """A copy made just now, with the pointer on its strip. A slow desktop gets there too late, and then another copy is made."""
+        nonlocal path
         for _ in range(3):
             path, since = data['save']('saved-copy-%d.png' % next(numbers))
             there = shown(since)
             ctx.expect(there is not False and _state(ctx)['savedPath'] == path, 'known completed saved copy')
             if there:
                 try:
-                    box, _, (x, y) = _window_node(ctx, 'history', button('copyHistorySavedPath'), lambda: _state(ctx)['savedCopyVisible'])
+                    if ubuntu_x11:
+                        box, (x, y) = _x11_saved_point(ctx, 'copyHistorySavedPath', path)
+                    else:
+                        box, _, (x, y) = _window_node(ctx, 'history', button('copyHistorySavedPath'), lambda: _state(ctx)['savedCopyVisible'])
                 except RecipeBlocked:
                     if _state(ctx)['savedCopyVisible']:
                         raise
                 else:
-                    ctx.focus('history', raise_window=False)
+                    if not ubuntu_x11:
+                        ctx.focus('history', raise_window=False)
                     for beside in (6, 3, 0):        # Qt takes no notice of a first move on Plasma
                         ctx.hover(x - beside, y, head=box.get('head', 0))
                         time.sleep(.1)
@@ -978,10 +1085,10 @@ def saved_copy_strip(ctx):
                 ctx.expect(there is not False, 'known completed saved copy')
             if there:
                 data['same'](path)
-                return path
+                return
             away()      # the next copy's strip must not appear under the pointer
         ctx.blocked('the strip was gone three times before the pointer got there')
-    path = saved()
+    saved()
     _frame(ctx, 'before', '69-history-saved-copy')
     write_clipboard(ctx, 'text from before')
 
@@ -990,19 +1097,19 @@ def saved_copy_strip(ctx):
             ctx.wait(lambda: ctx.clipboard_text() == path, 'Copy path copies the path of the copy')
         finally:
             in_turn.found(ctx, on_the_clipboard='the path of the copy' if ctx.clipboard_text() == path else 'something else')
-    in_turn.act(ctx, lambda: ctx.click('copyHistorySavedPath', window='history'),
+    in_turn.act(ctx, lambda: click('copyHistorySavedPath'),
                 path_copied, shows='Copy path copies the path of the copy')
     folder = Folder(ctx)
     try:
         name = path.rstrip('/').split('/')[-2]
-        in_turn.act(ctx, lambda: ctx.click('showHistorySavedCopy', window='history'), lambda: folder.shown(name),
+        in_turn.act(ctx, lambda: click('showHistorySavedCopy'), lambda: folder.shown(name),
                     shows='the file manager shows the folder ' + name, kept=in_turn.SCREEN)
         ctx.frame('folder')
     finally:
         folder.close()   # only the window that this click opened
-    path = saved()        # while the file manager was in front, nothing held the first one's strip
+    saved()        # while the file manager was in front, nothing held the first one's strip
     ctx.expect(len(strip()) == 2, 'the strip shows its buttons')
-    in_turn.act(ctx, lambda: ctx.click('dismissHistorySavedCopy', window='history'),
+    in_turn.act(ctx, lambda: click('dismissHistorySavedCopy'),
                 lambda: in_turn.stays(ctx, lambda: not _state(ctx)['savedCopyVisible'] and not strip(), 'dismiss takes the strip away'),
                 shows='dismiss takes the strip away', kept=in_turn.SCREEN)
     ctx.expect(ctx.shell('test -s ' + shlex.quote(path))['returncode'] == 0, 'the saved copy is still there')
@@ -1013,7 +1120,10 @@ def saved_copy_strip(ctx):
     leave = [away]
 
     def held():
-        if any(node['states'].get('focused') for node in (*strip(), *_nodes(ctx, **button('dismissHistorySavedCopy')))):
+        buttons = strip(include_dismiss=True)
+        if ubuntu_x11 and not buttons and _state(ctx)['savedCopyVisible']:
+            ctx.blocked('The saved copy buttons are missing during the keyboard focus check.')
+        if any(node['states'].get('focused') for node in buttons):
             ctx.blocked('the keyboard is on the strip, so this says nothing about the pointer')
         time.sleep(12)
         ctx.expect(_state(ctx)['savedCopyVisible'], 'with the pointer on it the strip stays')
@@ -1029,7 +1139,7 @@ def saved_copy_strip(ctx):
         ctx.expect(there, 'three seconds after the pointer left the strip is still there')
 
     def pressed():
-        leave[0] = lambda: ctx.click('dismissHistorySavedCopy', window='history')
+        leave[0] = lambda: click('dismissHistorySavedCopy')
 
     def again():
         leave[0] = away
