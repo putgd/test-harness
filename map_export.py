@@ -12,7 +12,7 @@ import tempfile
 
 from tools.lab.map_suite import plain, results
 from tools.lab.map_suite.api import COULDNT_RUN, PASSED
-from tools.lab.surface_driver import collect
+from tools.lab.surface_driver import collect, redact
 from tools.lab.surface_driver.api import SCHEMA_VERSION
 from tools.lab.surface_map import automated, evidence_results, proven
 
@@ -66,13 +66,26 @@ def _audit(run, plan, done, oldest):
         paths = {frame['path'] for entry in entries for frame in entry.get('frames', [])}
         if not paths:
             raise automated.ResultError('missing local evidence frame')
+        # Older drivers treated a path containing a word like "secret" as
+        # sensitive and replaced its entire metadata row. Such a pass can
+        # never be evidence. Still validate every other frame and attempt.
+        withheld = False
         for name in paths:
             path = out / name
             if (not name.startswith('frames/') or not path.is_relative_to(out / 'frames')
                     or path.resolve() != path or path.suffix != '.png' or not path.is_file()
-                    or not path.stat().st_size or masks[name]['visible_pixels'] is not True
-                    or hashlib.sha256(path.read_bytes()).hexdigest() != masks[name]['sha256']):
+                    or not path.stat().st_size):
                 raise automated.ResultError('invalid local evidence frame')
+            info = masks[name]
+            if (redact.SECRET_FIELD.search(name) and set(info) == {'redacted', 'present', 'length'}
+                    and info['redacted'] is True and info['present'] is True
+                    and type(info['length']) is int and info['length'] == 3):
+                withheld = True
+                continue
+            if (info['visible_pixels'] is not True
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != info['sha256']):
+                raise automated.ResultError('invalid local evidence frame')
+        return not withheld
     return True
 
 
