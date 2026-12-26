@@ -1,0 +1,109 @@
+"""Lock only the GNOME checks pod's own synthetic seat. Never enter a login."""
+import os
+from pathlib import Path
+
+from ..api import RecipeBlocked
+from . import shell_checks
+from .checks_keyring import DBUS, require
+
+LOGIN = 'org.freedesktop.login1'
+ROOT = '/org/freedesktop/login1'
+SOCKET = Path('/run/dbus/system_bus_socket')
+REASON = 'cannot prove a unique disposable GNOME seat in this checks pod'
+
+
+def _private_bus(lines):
+    private = False
+    for row in lines:
+        fields = row.split()
+        path = fields[4]
+        if path == '/run':
+            private = fields[3] == '/' and fields[fields.index('-') + 1] == 'tmpfs'
+        require(path != '/run/dbus' and not path.startswith('/run/dbus/'), REASON)
+    require(private, REASON)
+
+
+def _seat(sessions, path, props):
+    require(len(sessions) == 1 and sessions[0][1:] == (1000, 'lab', 'seat0', path)
+            and path.startswith(ROOT + '/session/') and props.get('Id') == sessions[0][0]
+            and props.get('Name') == 'lab' and props.get('User', [None])[0] == os.getuid() == 1000
+            and props.get('Type') == 'wayland' and props.get('Class') == 'user'
+            and props.get('Active') is True and props.get('Remote') is False
+            and type(props.get('LockedHint')) is bool, REASON)
+    return props['LockedHint']
+
+
+class Seat:
+    def __init__(self, scope):
+        from gi.repository import Gio, GLib
+        self.ctx = scope.ctx
+        self.ours = False
+        self._job()
+        shell_checks.local_bus(SOCKET, 0)
+        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        try:
+            self.bus = Gio.DBusConnection.new_for_address_sync('unix:path=' + str(SOCKET), flags, None, None)
+        except GLib.Error:
+            raise RecipeBlocked(REASON) from None
+        scope.defer('checks pod seat connection', lambda: self.bus.close_sync(None), priority=-2)
+        self.owner = self._owner()
+        pid = self._call(DBUS, '/org/freedesktop/DBus', DBUS, 'GetConnectionUnixProcessID', '(s)', self.owner)[0]
+        proc = Path('/proc') / str(pid)
+        require(pid > 1 and proc.stat().st_uid == 0 and (proc / 'comm').read_text().strip() == 'systemd-logind',
+                REASON)
+        self.path, self.leader = self._display()
+        require(not self.locked(), 'the disposable desktop must start unlocked')
+
+    def _job(self):
+        ctx = self.ctx
+        require(ctx.recipe.name == shell_checks.LOCK and ctx.desktop == shell_checks.GNOME
+                and Path('/proc/self/cgroup').read_text().strip().endswith('/system.slice/lab-test.service')
+                and not shell_checks._private(ctx), REASON)
+        _private_bus(Path('/proc/self/mountinfo').read_text().splitlines())
+        require(SOCKET.resolve() == SOCKET and SOCKET.is_socket() and SOCKET.stat().st_uid == 0, REASON)
+
+    def _call(self, dest, path, interface, method, signature=None, *values):
+        from gi.repository import Gio, GLib
+        try:
+            args = GLib.Variant(signature, values) if signature else None
+            return self.bus.call_sync(dest, path, interface, method, args, None,
+                                      Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()
+        except GLib.Error:
+            raise RecipeBlocked(REASON) from None
+
+    def _owner(self):
+        return self._call(DBUS, '/org/freedesktop/DBus', DBUS, 'GetNameOwner', '(s)', LOGIN)[0]
+
+    def _display(self):
+        # lab-test is a system service outside the graphical session. Follow logind's
+        # designated display for this pod UID, never a session selected by ordering.
+        manager = LOGIN + '.Manager'
+        user = self._call(self.owner, ROOT, manager, 'GetUser', '(u)', os.getuid())[0]
+        ident, path = self._call(self.owner, user, DBUS + '.Properties', 'Get', '(ss)', LOGIN + '.User', 'Display')[0]
+        require(ident and path.startswith(ROOT + '/session/'), REASON)
+        props = self._call(self.owner, path, DBUS + '.Properties', 'GetAll', '(s)', LOGIN + '.Session')[0]
+        leader = props.get('Leader')
+        require(props.get('Id') == ident and type(leader) is int and leader > 1
+                and self._call(self.owner, ROOT, manager, 'GetSessionByPID', '(u)', leader) == (path,), REASON)
+        return path, leader
+
+    def locked(self):
+        self._job()
+        require(self._owner() == self.owner and self._display() == (self.path, self.leader), REASON)
+        sessions = self._call(self.owner, ROOT, LOGIN + '.Manager', 'ListSessions')[0]
+        props = self._call(self.owner, self.path, DBUS + '.Properties', 'GetAll', '(s)', LOGIN + '.Session')[0]
+        require(props.get('Leader') == self.leader, REASON)
+        return _seat(sessions, self.path, props)
+
+    def lock(self, keys):
+        require(not self.ours and not self.locked(), REASON)
+        self.ctx.target.key(keys)
+        self.ctx.wait(self.locked, 'the pod reports its own seat locked', timeout=8)
+        self.ours = True
+
+    def unlock(self):
+        if self.ours:
+            require(self.locked(), 'the disposable screen did not stay locked')
+            self._call(self.owner, self.path, LOGIN + '.Session', 'Unlock')
+            self.ctx.wait(lambda: not self.locked(), 'the test seat returned without a login', timeout=8)
+            self.ours = False

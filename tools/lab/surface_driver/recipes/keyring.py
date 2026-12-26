@@ -621,11 +621,121 @@ def _starts_without(ctx):
     ctx.keyring.patch({'preferences': {'unlockCredentialsAtStartup': False}})
 
 
+def _answer_synthetic(ctx, ring, box):
+    """Never reuse the guest login. Only the fresh collection gets this throwaway value."""
+    owner = ring.prompter()
+    def same_prompt(focused=False):
+        checks_keyring.require(ring.locked() and ring.prompter() == owner and _field(ctx) == box,
+                               'the test password prompt changed')
+        rows = ctx.accessible({'role': 'password text', 'visible': True, 'showing': True})
+        checks_keyring.require(len(rows) == 1 and rows[0].get('pid') == owner[1]
+                               and (not focused or rows[0].get('states', {}).get('focused') is True),
+                               'the native prompter must own the password field')
+    same_prompt()
+    _into_the_field(ctx, box)
+    part = lambda: ctx.target.capture_image(0).convert('RGB').crop(box)
+    empty = part()
+    value = ring.password.decode('ascii')
+    ctx._frames_withheld = 'entering a temporary collection password'
+    same_prompt(focused=True)
+    ctx.target.key([value[0]])
+    ctx.wait(lambda: _dot(empty, part()), 'the first character reached the password field', timeout=5)
+    for letter in value[1:]:
+        same_prompt(focused=True)
+        ctx.target.key([letter])
+    same_prompt(focused=True)
+    ctx.target.key(['ret'])
+
+
+def _pod_question(ctx, ring, started, verify):
+    """Time the live password field before any slow OCR or evidence encoding."""
+    question = 'the desktop asks for the keyring password after the startup delay'
+    field, absent = None, None
+    while time.monotonic() - started < 10:
+        field = _field(ctx)
+        elapsed = time.monotonic() - started
+        if field:
+            break
+        absent = elapsed
+        time.sleep(.15)
+    image, words = _screen(ctx)
+    verify()
+    if not _legible(words) or not ring.locked():
+        ctx.blocked('need a legible desktop and a still locked synthetic collection')
+    if bool(field) != _asks_password(words):
+        ctx.blocked('the visible prompt and the native password field disagree')
+    if field and ring.label.lower() not in ' '.join(words.lower().split()):
+        ctx.blocked('the prompt does not identify this synthetic collection')
+    if field and getattr(ctx, 'red', False):
+        ctx.blocked('disabling startup unlock did not suppress the prompt')
+    if field and (absent is None or absent < 2):
+        ctx.blocked('no observation before the three-second startup prompt')
+    with monitors._proves(ctx, question, 'question'):
+        monitors._save(ctx, 'question', image)
+        ctx.note('first password field in seconds: ' + ('absent' if not field else '%.2f' % elapsed))
+        ctx.expect(bool(field) and 2.5 <= elapsed <= 6, question)
+    return field
+
+
+def _pod_startup(ctx):
+    from pathlib import Path
+    import secrets
+    from ..fixtures import shell_checks
+    from ..fixtures.checks_prompt import StartupRing
+    from . import shorteners
+    with shell_checks.session(ctx, shell_checks.PROMPT) as scope:
+        ctx.keyring = scope
+        if not scope.json(PROMPTER) or _field(ctx):
+            ctx.blocked('need the native GNOME prompter with no password prompt already open')
+        ring = StartupRing(scope)
+        ring.prepare(scope)
+        ring.unlock()
+        scope.defer('the synthetic shortener', lambda: ring.remove(scope))
+        key = Path(scope.root) / 'key'
+        with key.open('xb') as file:
+            file.write(secrets.token_hex(24).encode() + b'\\n')
+        scope.patch({'shorteners': [{'id': shorteners.SHORT, 'label': 'Local test', 'service': 'shlink',
+                                     'baseUrl': 'http://127.0.0.1:9'}],
+                     'preferences': {'unlockCredentialsAtStartup': True}})
+        shorteners._setup(ctx, 'setup.storeShortenerKey', '--key-file', str(key))
+        key.unlink()
+        ring.after_store()
+        state = lambda: ctx.call('ui.snapshot')['shortenerStatus'].get(shorteners.SHORT)
+        ctx.expect(state() == 'available', 'the resident can read its synthetic key before locking')
+        ctx.break_here()
+        doc = ctx.call('settings.get')['document']
+        checks_keyring.require(not doc['profiles'] and len(doc['shorteners']) == 1
+                               and doc['shorteners'][0]['id'] == shorteners.SHORT
+                               and doc['preferences']['unlockCredentialsAtStartup'] is (not ctx.red),
+                               'the startup setting or the synthetic profile changed')
+        ring.relock()
+        ctx.clear_screen()
+        ctx.screen_before, words = _screen(ctx)
+        if _field(ctx) or _asks_password(words) or not _legible(words):
+            ctx.blocked('need a readable screen without a prompt before restart')
+        previous = shell_checks.installed(scope)
+        launch = []
+        ctx._fixture_manager.scope.restart({}, before=lambda: launch.append(time.monotonic()))
+        def verify():
+            checks_keyring.require(shell_checks.installed(scope) != previous and state() == 'locked',
+                                   'expected the new resident with the synthetic key still locked')
+        field = _pod_question(ctx, ring, launch[0], verify)
+        _answer_synthetic(ctx, ring, field)
+        ctx.wait(lambda: state() == 'available' and not ring.locked(), 'the same saved key is available', timeout=15)
+        after = _no_question(ctx, 10)
+        if not after or _field(ctx):
+            ctx.blocked('the temporary keyring prompt stayed open')
+        ctx._frames_withheld = None
+        monitors._save(ctx, 'after', after[0])
+
+
 @recipe('event.keyring-unlock', red=_starts_without, desktop_drawn=True, timeout=600)
 def asked_at_startup(ctx):
     """put.gd starts while the keyring is locked, as after an automatic login: the desktop's own window asks for the password by itself,
     and once it is typed there, put.gd has the key that it had saved in that keyring."""
-    if ctx.placement != 'guest':
+    if getattr(ctx, 'host', None) == 'container':
+        return _pod_startup(ctx)
+    if ctx.placement != 'guest' or getattr(getattr(ctx, 'target', None), 'physical', None):
         ctx.blocked("only a disposable guest's own keyring is locked")
     from . import shorteners
     if _field(ctx):     # the keyring's password must never go to another program

@@ -4506,10 +4506,59 @@ def recorder_releases_grabs(ctx):
     _frame(ctx, 'restored')
 
 
+def _mint_layout(ctx):
+    from pathlib import Path
+    from ..fixtures import checks_layout
+    with shell_checks.session(ctx, shell_checks.KEYBOARD) as scope, _local(ctx, notifications=False) as root:
+        _patch(ctx, {'actions': {'clipboard': {'shortcut': 'Ctrl+Shift+Y'}}})
+        _clipboard(ctx)
+        text = ctx.fixture('events.clipboard').text
+        folder = Path(root) / 'out'
+        layout = checks_layout.Layout(scope)
+        status = lambda: ctx.call('ui.snapshot')['diagnostics']['shortcuts']
+        last = lambda: status()['keyPaths'].get('lastActivation') or {}
+        def bound():
+            ctx.wait(lambda: status()['bindings']['clipboard'].get('bound'), 'letter shortcut bound')
+        bound()
+
+        def press(letter, shows):
+            ctx.expect(ctx.clipboard_text() == text, 'the synthetic text is still on the clipboard')
+            sequence = last().get('sequence', 0)
+            previous = {o['id'] for o in _recent(ctx)}
+            existing = set(folder.rglob('*'))
+            layout.press(letter)
+            new = lambda: [o for o in _recent(ctx) if o['id'] not in previous]
+            try:
+                started = ctx.wait(new, shows, timeout=6)
+            finally:
+                in_turn.found(ctx, keyboard=layout.layout, physical_key=letter, operations=len(new()))
+            ctx.expect(len(started) == 1, 'one operation for one chord')
+            done = _settled(ctx, started[0])
+            activation = last()
+            ctx.expect(len(new()) == 1 and activation.get('action') == 'clipboard'
+                       and activation.get('sequence') == sequence + 1 and activation.get('path') == 'passive'
+                       and not activation.get('suppressed') and checks_layout.saved(done, folder, existing, text.encode()),
+                       'one native activation saved exactly the synthetic clipboard in a fresh local file')
+
+        for change, letter, shows in ((layout.german, 'Z', 'physical Z triggers the Y binding in German'),
+                                      (layout.restore, 'Y', 'physical Y triggers the restored US binding')):
+            def switch():
+                change()
+                bound()
+            # A red run sends the identical physical code before each real switch.
+            in_turn.act(ctx, switch, lambda: press(letter, shows), shows=shows)
+        _frame(ctx, 'after')
+    in_turn.end(ctx)
+
+
 @recipe('shortcut.layout-change', desktop_drawn=True, timeout=240, red=in_turn.red)
 @in_turn.check
 def keyboard_layout_change(ctx):
     """The hotkey Ctrl+Shift+Y stays on the letter: on a German layout that is another key, and back on the first layout the old one."""
+    if getattr(ctx, 'host', None) == 'container':
+        return _mint_layout(ctx)
+    if getattr(getattr(ctx, 'target', None), 'physical', None):
+        ctx.blocked('keyboard changes need an owned guest or a disposable checks pod')
     with _local(ctx):
         _patch(ctx, {'actions': {'clipboard': {'shortcut': 'Ctrl+Shift+Y'}}})
         _clipboard(ctx)
@@ -4696,11 +4745,22 @@ def locked_session(ctx):
     On Mint, with X11, put.gd itself gets the key and has to drop it, and it says that it did. On Wayland the desktop keeps the keys to
     itself while the screen is locked: there this shows only that nothing is captured, not that put.gd refused anything.
     """
-    if ctx.placement != 'guest':
-        ctx.blocked('the check locks the screen, so it only runs in a virtual machine')
+    if getattr(ctx, 'host', None) == 'container':
+        from ..fixtures.checks_lock import Seat
+        with shell_checks.session(ctx, shell_checks.LOCK) as scope:
+            _locked_hotkey(ctx, Seat(scope))
+    else:
+        if ctx.placement != 'guest' or getattr(ctx.target, 'physical', None):
+            ctx.blocked('the screen lock needs an owned guest or a dedicated disposable pod')
+        _locked_hotkey(ctx)
+    in_turn.end(ctx)
+
+
+def _locked_hotkey(ctx, seat=None):
     from . import monitors
     chord = next((keys for name, keys in monitors.LOCK.items() if name in ctx.environment['desktop']), None)
-    with _local(ctx) as root:
+    is_locked = seat.locked if seat else lambda: monitors._locked(ctx)
+    with _local(ctx, notifications=seat is None) as root:
         ctx.wait(lambda: ctx.call('ui.snapshot')['diagnostics']['shortcuts']['bindings']['desktop'].get('bound'), 'the hotkey is registered')
         _frame(ctx, 'before')
         box = ctx.geometry('settings')
@@ -4709,9 +4769,12 @@ def locked_session(ctx):
         window = part()
 
         def lock():
-            ctx.target.key(qcodes(chord))
+            if seat:
+                seat.lock(qcodes(chord))
+            else:
+                ctx.target.key(qcodes(chord))
             try:
-                ctx.wait(lambda: monitors._locked(ctx), 'the screen locked', timeout=8)
+                ctx.wait(is_locked, 'the screen locked', timeout=8)
             except DriverFailed:
                 raise
             except RecipeFailed:
@@ -4726,7 +4789,10 @@ def locked_session(ctx):
             time.sleep(1)
 
         def unlock():
-            if monitors._locked(ctx):
+            if seat:
+                seat.unlock()
+                ctx.wait(lambda: seen.alike(window, part()) > .9, 'the original Settings window is visible again')
+            elif is_locked():
                 monitors._unlock(ctx)
                 time.sleep(2)
 
@@ -4743,12 +4809,14 @@ def locked_session(ctx):
             return started, pictures() - before
 
         def nothing():
-            locked = monitors._locked(ctx)
+            locked = is_locked()
+            if seat and locked is not (not ctx.broken):
+                ctx.blocked('unexpected seat state before the suppression check')
             _frame(ctx, 'locked' if locked else 'not-locked')
             last_key = lambda: ctx.call('ui.snapshot')['diagnostics']['shortcuts'].get('keyPaths', {}).get('lastActivation') or {}
             earlier = last_key().get('sequence', 0)
             started, files = press()
-            if locked and not monitors._locked(ctx):
+            if locked and not is_locked():
                 ctx.blocked('the screen did not stay locked')
             last = last_key()
             in_turn.found(ctx, screen_locked=locked, captures_started=len(started), new_files=files, put_gd_about_the_key=last)
@@ -4757,16 +4825,29 @@ def locked_session(ctx):
                 ctx.expect(last.get('sequence', 0) > earlier and last.get('suppressed') == 'session_locked', 'put.gd got the key and dropped it because the screen is locked')
 
         def one():
+            if seat and is_locked() is not ctx.broken:
+                ctx.blocked('unexpected seat state before the capture control')
             started, files = press()
-            in_turn.found(ctx, screen_locked=monitors._locked(ctx), captures_started=len(started), new_files=files)
+            locked = is_locked()
+            in_turn.found(ctx, screen_locked=locked, captures_started=len(started), new_files=files)
             ctx.expect([o['state'] for o in started] == ['completed'] and files == 1, 'once the screen is unlocked the same key takes a picture')
+            if seat:
+                from . import outcomes
+                op = started[0]
+                ctx.expect(not locked and op['action'] == 'desktop' and len(op['items']) == 1,
+                           'one unlocked desktop operation')
+                item = op['items'][0]
+                ctx.expect(item['uploadStatus'] == 'local_only' and item['local']['status'] == 'saved'
+                           and item['local']['path'].startswith(root + '/out/'), 'the control saved only a local PNG')
+                data = outcomes._payload(ctx, item['local']['path'], 'png', item['artifact']['sha256'])
+                capture = image_modules()[0].open(io.BytesIO(data)).convert('RGB')
+                ctx.expect(seen.alike(window, capture.crop(place)) > .9, 'the saved picture contains the unlocked window')
         with monitors._put_back(ctx, 'lock screen', unlock):
             lock()
             # Red: the screen isn't locked any more; then, the key is pressed before it is unlocked.
             in_turn.look(ctx, unlock, nothing, lock, shows='the hotkey takes no picture while the screen is locked')
             in_turn.act(ctx, unlock, one, shows='once the screen is unlocked the same key takes a picture')
         _frame(ctx, 'after')
-    in_turn.end(ctx)
 
 
 # Explicit declarations are independent rows, so unavailable scenarios never
