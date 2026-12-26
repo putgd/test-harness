@@ -155,7 +155,7 @@ class ScreenLock(unittest.TestCase):
         sessions = [('c1', 1000, 'lab', 'seat0', path)]
         props = dict(Id='c1', Name='lab', User=(1000, '/user'), Type='wayland', Class='user',
                      Active=True, Remote=False, LockedHint=False)
-        self.assertIs(lock._seat(sessions, path, props), False)
+        self.assertIs(lock._seat(sessions, path, props, 'c1'), False)
         identity = 'cannot verify the display session identity'
         for wrong, reason in (
                 (dict(Id='c2'), identity), (dict(Name='other'), identity),
@@ -166,14 +166,14 @@ class ScreenLock(unittest.TestCase):
                 (dict(Remote=True), 'cannot verify a local display session'),
                 (dict(LockedHint='false'), 'cannot verify the session lock state')):
             with self.subTest(reason=reason):
-                self.assertRefused(reason, lock._seat, sessions, path, props | wrong)
+                self.assertRefused(reason, lock._seat, sessions, path, props | wrong, 'c1')
         for rows in ([], sessions * 2):
-            self.assertRefused('expected exactly one session in the checks pod', lock._seat, rows, path, props)
-        self.assertRefused(identity, lock._seat, sessions, path + '2', props)
-        self.assertRefused(identity, lock._seat, [sessions[0][:-1]], path, props)
-        self.assertRefused(identity, lock._seat, [sessions[0] + ('extra',)], path, props)
+            self.assertRefused('expected exactly one session in the checks pod', lock._seat, rows, path, props, 'c1')
+        self.assertRefused(identity, lock._seat, sessions, path + '2', props, 'c1')
+        self.assertRefused(identity, lock._seat, [sessions[0][:-1]], path, props, 'c1')
+        self.assertRefused(identity, lock._seat, [sessions[0] + ('extra',)], path, props, 'c1')
         foreign = [('c1', 1000, 'lab', 'seat-marker', path)]
-        self.assertRefused('the display session is not on the expected seat', lock._seat, foreign, path, props)
+        self.assertRefused('the display session is not on the expected seat', lock._seat, foreign, path, props, 'c1')
 
     def test_display_is_bound_to_session_leader_not_the_driver_service(self):
         seat = lock.Seat.__new__(lock.Seat)
@@ -181,7 +181,7 @@ class ScreenLock(unittest.TestCase):
         path = lock.ROOT + '/session/c1'
         first = [('/user',), (('c1', path),), ({'Leader': 145, 'Id': 'c1'},)]
         seat._call = Mock(side_effect=first + [(path,)])
-        self.assertEqual(seat._display(), (path, 145))
+        self.assertEqual(seat._display(), (path, 145, 'c1'))
         self.assertEqual(seat._call.call_args.args[-2:], ('(u)', 145))
         seat._call = Mock(side_effect=first + [('/other',)])
         self.assertRefused('cannot verify the display session leader', seat._display)
@@ -192,8 +192,8 @@ class ScreenLock(unittest.TestCase):
         seat = lock.Seat.__new__(lock.Seat)
         seat.unlock_sent = False
         seat.ours, seat.owner, seat.path = False, ':1.2', '/seat'
-        seat.leader = 123
-        seat._job, seat._owner, seat._display, seat._call = Mock(), Mock(return_value=':1.2'), Mock(return_value=('/seat', 456)), Mock()
+        seat.leader, seat.ident = 123, 'c1'
+        seat._job, seat._owner, seat._display, seat._call = Mock(), Mock(return_value=':1.2'), Mock(return_value=('/seat', 456, 'c1')), Mock()
         seat.unlock()
         seat.ours = True
         self.assertRefused('the display session changed during the lock check', seat.unlock)
@@ -209,10 +209,37 @@ class ScreenLock(unittest.TestCase):
         seat.ours, seat.owner, seat.path, seat.leader = False, ':1.2', '/seat', 123
         seat._job = Mock()
         seat._owner = Mock(return_value=seat.owner)
-        seat._display = Mock(return_value=(seat.path, seat.leader))
+        seat.ident = 'c1'
+        seat._display = Mock(return_value=(seat.path, seat.leader, seat.ident))
         seat._call = Mock(side_effect=[([],), ({'Leader': 456},)])
         self.assertRefused('the session leader changed during the lock check', seat.lock, ['meta_l', 'l'])
         seat.ctx.target.key.assert_not_called()
+
+    @patch.object(os, 'getuid', return_value=1000)
+    def test_session_id_stays_bound_through_the_last_read_before_lock_or_unlock(self, uid):
+        path = lock.ROOT + '/session/c1'
+        for ours in (False, True):
+            for display, reported in (('c1', ''), ('c1', 'c2'), ('c2', 'c2')):
+                with self.subTest(ours=ours, display=display, reported=reported):
+                    seat = lock.Seat.__new__(lock.Seat)
+                    seat.ctx = NS(target=Mock(), wait=Mock())
+                    seat.ours, seat.unlock_sent = ours, False
+                    seat.owner, seat.path, seat.leader, seat.ident = ':1.2', path, 123, 'c1'
+                    seat._job, seat._owner = Mock(), Mock(return_value=seat.owner)
+                    seat._display = Mock(return_value=(path, 123, display))
+                    sessions = [(reported, 1000, 'lab', 'seat0', path)]
+                    props = dict(Id=reported, Leader=123, Name='lab', User=(1000, '/user'),
+                                 Type='wayland', Class='user', Active=True, Remote=False, LockedHint=ours)
+                    seat._call = Mock(side_effect=[(sessions,), (props,)])
+                    reason = ('cannot verify the display session identity' if display == 'c1'
+                              else 'the display session changed during the lock check')
+                    if ours:
+                        self.assertRefused(reason, seat.unlock)
+                    else:
+                        self.assertRefused(reason, seat.lock, ['meta_l', 'l'])
+                    self.assertEqual(seat._call.call_count, 2 if display == 'c1' else 0)
+                    seat.ctx.target.key.assert_not_called()
+                    seat.ctx.wait.assert_not_called()
 
     def test_only_unlock_after_our_verified_transition(self):
         seat = lock.Seat.__new__(lock.Seat)

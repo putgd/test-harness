@@ -29,11 +29,11 @@ def _private_bus(lines):
     require(private, MOUNT)
 
 
-def _seat(sessions, path, props):
+def _seat(sessions, path, props, ident):
     require(len(sessions) == 1, 'expected exactly one session in the checks pod')
     row = sessions[0]
     require(len(row) == 5 and row[1:3] == (1000, 'lab') and row[4] == path
-            and path.startswith(ROOT + '/session/') and props.get('Id') == row[0]
+            and path.startswith(ROOT + '/session/') and ident and props.get('Id') == row[0] == ident
             and props.get('Name') == 'lab' and props.get('User', [None])[0] == os.getuid() == 1000,
             'cannot verify the display session identity')
     require(row[3] == 'seat0', 'the display session is not on the expected seat')
@@ -70,7 +70,7 @@ class Seat:
                     SERVICE)
         except OSError:
             raise RecipeBlocked(SERVICE) from None
-        self.path, self.leader = self._display()
+        self.path, self.leader, self.ident = self._display()
         require(not self.locked(), 'the disposable desktop must start unlocked')
         # This scope has its own cleanup deadline and still owns the open bus.
         scope.defer('checks pod seat unlock', self.unlock, priority=-1)
@@ -122,16 +122,18 @@ class Seat:
         leader = props.get('Leader')
         require(props.get('Id') == ident and type(leader) is int and leader > 1
                 and self._call(self.owner, ROOT, manager, 'GetSessionByPID', '(u)', leader) == (path,), LEADER)
-        return path, leader
+        return path, leader, ident
 
     def locked(self):
         self._job()
         require(self._owner() == self.owner, 'the login service changed during the lock check')
-        require(self._display() == (self.path, self.leader), 'the display session changed during the lock check')
+        require(self._display() == (self.path, self.leader, self.ident), 'the display session changed during the lock check')
         sessions = self._call(self.owner, ROOT, LOGIN + '.Manager', 'ListSessions')[0]
         props = self._call(self.owner, self.path, DBUS + '.Properties', 'GetAll', '(s)', LOGIN + '.Session')[0]
         require(props.get('Leader') == self.leader, 'the session leader changed during the lock check')
-        return _seat(sessions, self.path, props)
+        # The list and properties are separate reads. Neither may switch to a
+        # different session ID after we checked the designated display.
+        return _seat(sessions, self.path, props, self.ident)
 
     def lock(self, keys):
         require(not self.ours and not self.locked(), REASON)
