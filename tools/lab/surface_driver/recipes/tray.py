@@ -926,7 +926,11 @@ def _watch_for_menu(ctx):
     if icon.get('by_pixels'):
         menu = ctx._tray_drawn = Menu(ctx)
         before, (panel, _) = menu.before, icon['by_pixels']
-        menu.box = lambda: tray_pixels.menu_box(before, ctx.target.capture_image(0), panel, icon['rect'])
+        def box_on(image):
+            return tray_pixels.menu_box(before, image, panel, icon['rect'])
+        menu.box = lambda: box_on(ctx.target.capture_image(0))
+        if (_profile(ctx).get('pixels') or {}).get('reveal') == 'omarchy-pin':
+            menu.replacement_box = box_on
         menu.panel = panel
     return icon
 
