@@ -1,0 +1,192 @@
+"""Stage public map results from finished map_suite/suite.py run directories.
+
+Keep the original run folders private and immutable through export. The plain
+builder supplies public titles and preserves failures. It does not itself
+recheck the driver's terminal audit. No publishing or private ledger updates
+belong here.
+"""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+
+from tools.lab.map_suite import plain, results
+from tools.lab.map_suite.api import COULDNT_RUN, PASSED
+from tools.lab.surface_driver import collect
+from tools.lab.surface_driver.api import SCHEMA_VERSION
+from tools.lab.surface_map import automated, evidence_results, proven
+
+
+def _audit(run, plan, done, oldest):
+    """Bind one suite attempt to the driver's own verdict and audited bytes."""
+    name = done['recipe']
+    if not name or Path(name).name != name or name in ('.', '..') or done.get('evidence') != name:
+        raise automated.ResultError('invalid recipe evidence directory')
+    out = run / 'recipes' / name
+    if out.resolve() != out or any((out / f).is_symlink() for f in ('terminal.json', 'receipt.json', 'coverage.json')):
+        raise automated.ResultError('linked driver evidence')
+    if done['result'] == COULDNT_RUN and not (out / 'terminal.json').is_file():
+        return False  # never got as far as an audited attempt
+    terminal = collect.require_terminal(out)
+    receipt = json.loads((out / 'receipt.json').read_bytes())
+    env = receipt['environment']
+    observed = env.get('observed_build', {})
+    # These are the suite's own modes and their corresponding driver arguments.
+    if plan['mode'] != 'container' or plan['host'] != 'container':
+        raise automated.ResultError('expected a Kubernetes desktop')
+    placement = 'native'
+    identity = dict(desktop=plan['desktop'], package=plan['package'], host=plan['host'],
+                    placement=placement, build=plan['commit'])
+    entries = receipt['interactions']
+    coverage = json.loads((out / 'coverage.json').read_bytes())
+    if (coverage['schemaVersion'] != SCHEMA_VERSION
+            or coverage['entries'] != [e for e in entries if e.get('interaction')]):
+        raise automated.ResultError('driver coverage disagrees with the receipt')
+    if (receipt['schemaVersion'] != SCHEMA_VERSION or env.get('red_run') or env.get('unresolved_live_cleanup')
+            or not entries or any(entry.get(k) != v for entry in [env, *entries] for k, v in identity.items())
+            or any(entry['recipe'] != name for entry in entries)
+            or [entry.get('interaction') for entry in entries] != (done['interactions'] or [None])):
+        raise automated.ResultError('driver receipt disagrees with the run')
+    verdict, _ = results.verdict(out, name, plan['commit'])
+    if verdict != done['result'] or done.get('issue') != results.known_issue(out, name):
+        raise automated.ResultError('driver verdict disagrees with the result')
+    if verdict == COULDNT_RUN:
+        return True
+    if (terminal['exit_code'] != (0 if verdict == PASSED else 1) or env.get('cleanup_errors')
+            or observed.get('gitCommit') != plan['commit'] or observed.get('dirty') is not False
+            or any(entry['functional'] != verdict for entry in entries)):
+        raise automated.ResultError('driver exit or observed build disagrees with the result')
+    if verdict == PASSED:
+        if any(entry['at'] < oldest for entry in entries):
+            return False  # a fresh summary cannot renew an old receipt
+        for frame in entries[0].get('frames', []):
+            path = out / frame['path']
+            if (path.is_relative_to(out / 'frames') and path.resolve() == path
+                    and path.suffix == '.png' and path.is_file() and path.stat().st_size):
+                return True
+        raise automated.ResultError('missing local evidence frame')
+    return True
+
+
+def _rows(run):
+    plan = json.loads((run / 'run.json').read_bytes())
+    if plan['red'] or 'break' in plan or not (run / 'results.json').exists():
+        return []
+    attempts = json.loads((run / 'results.json').read_bytes())['results']
+    admitted, oldest = set(), evidence_results.oldest()
+    for done in attempts:
+        if done.get('red'):
+            continue
+        if done.get('breaks') or done.get('older'):
+            raise automated.ResultError('unexpected deliberate failure')
+        if not _audit(run, plan, done, oldest):
+            continue
+        # results.rows converts the suite's list of changes to a public boolean.
+        # Never allow a missing or malformed list to turn into a clean source.
+        source = done.get('source', {})
+        if source.get('commit') and not isinstance(source.get('changed'), list):
+            raise automated.ResultError('invalid suite source receipt')
+        admitted.add((done['recipe'], done['at'], done['result']))
+    rows = [row for row in results.rows(run, None)
+            if not row.get('red') and (row['recipe'], row['at'], row['result']) in admitted]
+    if (plan != json.loads((run / 'run.json').read_bytes())
+            or attempts != json.loads((run / 'results.json').read_bytes())['results']):
+        raise automated.ResultError('run changed during export')
+    return rows
+
+
+def _public(rows):
+    try:
+        rows, _ = plain.plain(rows)
+    except automated.ResultError:
+        # plain's diagnostics can themselves quote a refused private value.
+        raise automated.ResultError('refused private failure details') from None
+    if not rows:
+        return [], []
+    model = automated.read('model.json')
+    rules = automated.read('release/checks.json')['checks']
+    agreements = proven.agreed()
+    if proven.left_out(rows, None, agreements):
+        raise automated.ResultError('a later failure was left out of this batch')
+    oldest = evidence_results.oldest()
+    known = []
+    for row in rows:
+        if automated.malformed(row):
+            raise automated.ResultError('malformed suite result')
+        if automated.unknown(row, model, rules) or (row['result'] == PASSED and row['at'] < oldest):
+            continue
+        known.append(evidence_results.about_its_issue(row, agreements))
+    allowed, held = proven.sift(known, None, agreements, rows)
+    if evidence_results.not_in_this_code(allowed):
+        raise automated.ResultError('the map no longer claims these actions')
+    facts = [proven.fact(row) for row, _ in held if proven.failed(row) and proven.unexplained(row, agreements)]
+    return [proven.public(row) for row in allowed], facts
+
+
+def _documents(checks, facts):
+    # Split only after judging the entire batch, never between proof gates.
+    doc = dict(schemaVersion=2, campaign='k8s', checks=checks)
+    if facts:
+        doc['unexplained'] = facts
+    count = len(checks) + len(facts)
+    if count <= evidence_results.MAX_ROWS:
+        data = (json.dumps(doc, indent=1, ensure_ascii=False) + '\n').encode()
+        if len(data) <= evidence_results.MAX_BYTES:
+            yield data, checks
+            return
+    if count == 1:
+        raise automated.ResultError('one map result is too large')
+    mid = count // 2
+    split = max(0, mid - len(checks))
+    yield from _documents(checks[:mid], facts[:split])
+    yield from _documents(checks[mid:], facts[split:])
+
+
+def export(runs: list[Path], output: Path) -> Path | None:
+    """Return a checked record under output, or None if nothing can go out.
+
+    An inconsistent receipt aborts the batch, so dropping a failure cannot
+    uncover a pass. An identical retry reuses the record without overwriting it.
+    """
+    try:
+        rows = [row for run in sorted({p.resolve() for p in runs}) for row in _rows(run)]
+        checks, facts = _public(rows)
+    except automated.ResultError:
+        raise
+    except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError) as error:
+        raise automated.ResultError('map run or audit refused (%s)' % type(error).__name__) from None
+    if not checks and not facts:
+        return None
+
+    day = max(row['at'] for row in checks + facts)[:10]
+    files = {f'{day}-k8s-{index:03}.json': part
+             for index, part in enumerate(_documents(checks, facts), 1)}
+    # Match evidence_results.publish's content address.
+    digest = hashlib.sha256()
+    for name, (data, _) in sorted(files.items()):
+        digest.update(hashlib.sha256(name.encode() + b'\0' + data).digest())
+    record = output / (day + '-map-results-' + digest.hexdigest()[:10])
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as tmp:
+        stage = Path(tmp) / record.name
+        stage.mkdir()
+        found = {}
+        for name, (data, group) in files.items():
+            found[name] = group
+            (stage / name).write_bytes(data)
+        readme = evidence_results.readme(found, day, len(facts))
+        (stage / 'README.md').write_text(readme, encoding='utf-8')
+        evidence_results.check_record(stage, record.name)
+        if not record.exists() and not record.is_symlink():
+            try:
+                stage.rename(record)
+                return record
+            except OSError:
+                if not record.exists():
+                    raise
+        if (record.is_symlink() or not record.is_dir()
+                or set(p.name for p in record.iterdir()) != {*files, 'README.md'}
+                or any(p.is_symlink() or not p.is_file() or p.read_bytes() != (stage / p.name).read_bytes()
+                       for p in record.iterdir())):
+            raise automated.ResultError('existing map record differs')
+    return record

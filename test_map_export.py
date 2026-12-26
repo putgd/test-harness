@@ -1,0 +1,174 @@
+"""Local, synthetic suite runs through the real terminal and record validators."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from map_export import export
+from tools.lab.map_suite.api import recipe_version, utc
+from tools.lab.surface_driver import collect
+from tools.lab.surface_map import automated, evidence_results, proven
+
+
+class MapExportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.output = self.base / 'records'
+        env = patch.dict(os.environ, PUTGD_MAP_KEPT=str(self.base / 'private'))
+        env.start()
+        self.addCleanup(env.stop)
+        self.now = int(time.time())
+
+    def run_folder(self, name='one', *, result='passed', age=0, exit_code=None,
+                   desktop='kubuntu-kde-wayland', issue=None, **changes):
+        run = self.base / name
+        recipe = 'review.trim'
+        out = run / 'recipes' / recipe
+        (out / 'frames').mkdir(parents=True)
+        (out / 'frames/after.png').write_bytes(b'synthetic frame')
+        plan = dict(desktop=desktop, package='appimage', host='container', mode='container',
+                    tag='v26.1222.9030-nightly', commit='a' * 40, red=False)
+        done = dict(recipe=recipe, interactions=['review.trim-in', 'review.trim-out'], checks=[],
+                    result=result, reason='private runtime words from /home/example', at=utc(self.now - age),
+                    code=recipe_version(recipe), evidence=recipe,
+                    source=dict(commit='b' * 40, files='c' * 64, changed=[]))
+        if issue:
+            done['issue'] = issue
+        done.update(changes)
+        (run / 'run.json').write_text(json.dumps(plan))
+        (run / 'results.json').write_text(json.dumps(dict(results=[done])))
+        where = dict(desktop=desktop, package=plan['package'], host=plan['host'], placement='native', build=plan['commit'])
+        env = dict(where, observed_build=dict(gitCommit=plan['commit'], dirty=False),
+                   coverage_export=dict(published=True, scanned_before_copy=True, copy_scan_passed=True))
+        rows = [dict(where, recipe=recipe, interaction=i, at=done['at'], functional=result,
+                     frames=[dict(path='frames/after.png')]) for i in done['interactions']]
+        if result == 'failed':
+            for row in rows:
+                row.update(cause='outcome', issue=issue)
+        receipt = dict(schemaVersion=2, environment=env, interactions=rows, secret_scan=dict(passed=True))
+        (out / 'receipt.json').write_text(json.dumps(receipt))
+        (out / 'coverage.json').write_text(json.dumps(dict(schemaVersion=2, entries=rows)))
+        collect.mark_terminal(out, int(result == 'failed') if exit_code is None else exit_code)
+        return run
+
+    def record(self, runs):
+        record = export(runs, self.output)
+        path, = record.glob('*.json')
+        self.assertRegex('records/' + record.name + '/' + path.name, evidence_results.RECORDED)
+        self.assertEqual(set(evidence_results.check_record(record, record.name)), {path.name})
+        return json.loads(path.read_bytes())
+
+    def test_public_pass_round_trips_and_retry_refuses_an_altered_record(self):
+        run = self.run_folder()
+        doc = self.record([run])
+        row, = doc['checks']
+        self.assertEqual(row['source'], dict(commit='b' * 40, files='c' * 64, changed=False))
+        self.assertEqual((row['placement'], row['commit']), ('container', 'a' * 40))
+        self.assertFalse(set(row) & set(proven.PRIVATE_FIELDS))
+        self.assertNotIn('private runtime', json.dumps(doc))
+        live, = evidence_results.current(evidence_results.set_apart([row]))
+        self.assertEqual(live['result'], 'passed')
+        record, = self.output.iterdir()
+        self.assertEqual(export([run, run], self.output), record)
+        (record / 'README.md').write_text('changed')
+        with self.assertRaises(automated.ResultError):
+            export([run], self.output)
+        self.assertEqual((record / 'README.md').read_text(), 'changed')
+
+    def test_terminal_proof_and_verdict_are_required_even_with_a_clean_summary(self):
+        for name in ('missing', 'changed', 'frame', 'exit', 'dirty', 'wrong-build', 'wrong-place', 'failed'):
+            with self.subTest(name=name):
+                run = self.run_folder(name, exit_code=1 if name == 'exit' else 0)
+                out = run / 'recipes/review.trim'
+                if name == 'missing':
+                    (out / 'terminal.json').unlink()
+                elif name == 'changed':
+                    (out / 'coverage.json').write_text('{}')
+                elif name == 'frame':
+                    (out / 'frames/after.png').unlink()
+                elif name != 'exit':
+                    receipt = json.loads((out / 'receipt.json').read_bytes())
+                    env = receipt['environment']
+                    if name == 'dirty':
+                        env['observed_build']['dirty'] = True
+                    elif name == 'wrong-build':
+                        env['observed_build']['gitCommit'] = 'd' * 40
+                    elif name == 'wrong-place':
+                        env['placement'] = 'guest'
+                    else:
+                        receipt['interactions'][0].update(functional='failed', cause='outcome')
+                    (out / 'receipt.json').write_text(json.dumps(receipt))
+                    (out / 'coverage.json').write_text(json.dumps(dict(schemaVersion=2, entries=receipt['interactions'])))
+                    collect.mark_terminal(out, 0)
+                with self.assertRaises(automated.ResultError):
+                    export([run], self.output)
+                self.assertFalse(self.output.exists())
+
+    def test_mislabeled_container_is_refused(self):
+        run = self.run_folder()
+        plan = run / 'run.json'
+        plan.write_text(json.dumps(dict(json.loads(plan.read_text()), mode='physical')))
+        with self.assertRaises(automated.ResultError):
+            export([run], self.output)
+
+    def test_source_names_and_dates_gate_passes(self):
+        self.assertIsNone(export([], self.output))
+        for name, changes in [
+            ('unknown', dict(desktop='unknown-desktop')), ('private', dict(desktop='k72')),
+            ('old', dict(age=(evidence_results.DAYS + 1) * 86400)), ('red', dict(red=True)),
+            ('undated', dict(source={})), ('no-code', dict(code='')),
+            ('dirty', dict(source=dict(commit='b' * 40, files='c' * 64, changed=['tools/example.py']))),
+        ]:
+            with self.subTest(name=name):
+                self.assertIsNone(export([self.run_folder(name, **changes)], self.output))
+        with self.assertRaises(automated.ResultError):
+            export([self.run_folder('invalid', source=dict(commit='b' * 40, files='c' * 64, changed=None))], self.output)
+        with self.assertRaises(automated.ResultError):
+            export([self.run_folder('future', age=-7200)], self.output)
+        self.assertFalse(self.output.exists() and list(self.output.iterdir()))
+
+    def test_later_unexplained_failure_holds_pass_and_exports_only_the_fact(self):
+        earlier = self.run_folder('earlier', age=100)
+        failed = self.run_folder('failed', result='failed')
+        doc = self.record([earlier, failed])
+        self.assertEqual(doc['checks'], [])
+        fact, = doc['unexplained']
+        self.assertEqual(fact, proven.fact(fact))
+        self.assertEqual(fact['at'], utc(self.now))
+        self.assertEqual(self.record([failed, earlier]), doc)
+        self.assertFalse((self.base / 'private').exists())
+
+    def test_existing_private_failure_is_obeyed_without_updating_it(self):
+        run = self.run_folder(age=100)
+        ledger = proven.kept_folder() / 'held.json'
+        ledger.parent.mkdir()
+        before = json.dumps([dict(recipe='review.trim', result='failed', at=utc(self.now),
+                                  desktop='kubuntu-kde-wayland', package='appimage', placement='container',
+                                  build='v26.1222.9030-nightly')])
+        ledger.write_text(before)
+        self.assertIsNone(export([run], self.output))
+        self.assertEqual(ledger.read_text(), before)
+
+    def test_large_batch_keeps_checks_and_facts_in_one_checked_record(self):
+        runs = [self.run_folder('failed', result='failed', age=100), self.run_folder('later')]
+        with patch.object(evidence_results, 'MAX_ROWS', 1):
+            folder = export(runs, self.output)
+            files = evidence_results.check_record(folder, folder.name)
+            self.assertEqual(sorted(map(len, files.values())), [0, 1])
+            self.assertEqual(sum(len(json.loads(p.read_bytes()).get('unexplained', []))
+                                 for p in folder.glob('*.json')), 1)
+
+    def test_confirmed_issue_is_limited_to_its_actions(self):
+        run = self.run_folder(result='failed', issue=7)
+        with patch.object(proven, 'agreed', return_value=[dict(recipe='review.trim', fault=7, names=['review.trim-in'])]):
+            row, = self.record([run])['checks']
+        self.assertEqual((row['result'], row['issue'], row['interactions']), ('failed', 7, ['review.trim-in']))
+
+
+if __name__ == '__main__':
+    unittest.main()
