@@ -486,9 +486,10 @@ def _shape(ctx, op, identity):
 
 def _point(ctx, op, x, y):
     """Image pixel centre -> canvas screen point, including current pan/zoom."""
-    state = _inspect(ctx, op)
-    view = state['view']
-    canvas = ctx.geometry('editor.canvas')
+    return _canvas_point(ctx, _inspect(ctx, op)['view'], ctx.geometry('editor.canvas'), x, y)
+
+
+def _canvas_point(ctx, view, canvas, x, y):
     ctx.expect([canvas['width'], canvas['height']] == view['canvasSize'], 'geometry identifies the live editor canvas')
     scale = view['zoomPercent'] / 100
     vx, vy, vw, vh = view['visibleRect']
@@ -684,29 +685,83 @@ def _still_there(ctx, kind, shape, image):
                    'the picture inside the %s is untouched' % kind)
 
 
+def _snapped_side(start, end, canvas, zoom):
+    """Bounds on the whole-pixel side of the 45° line at Fit."""
+    # Fit centres the 640x320 fixture. Invert the actual integer screen point
+    # so rounding at reduced zoom is already accounted for. snapLine measures
+    # from the floored press to the fractional end, then floors length / √2.
+    scale = zoom / 100
+    offset = (end[0] - canvas['x'] - canvas['width'] / 2, end[1] - canvas['y'] - canvas['height'] / 2)
+    length = math.dist(start, (320 + offset[0] / scale, 160 + offset[1] / scale))
+    # inspect rounds zoom to 0.1 percentage point. The greatest possible
+    # displacement of that end is at the smallest scale in the rounding bin.
+    error = math.hypot(*offset) * .0005 / (scale * (scale - .0005))
+    return tuple(math.floor(value / math.sqrt(2) + 1e-9) for value in (length - error, length + error))
+
+
 def _line_with_shift(ctx, op, key):
-    """A slanting drag with Shift held makes a line of exactly 45 degrees. Holding a key needs a guest."""
+    """Repeat the same shallow drag. Only Shift should make the saved line diagonal."""
     words = 'with Shift the line in the saved picture runs at exactly 45 degrees'
 
-    def drawn():
+    def drawn(modified, control=None):
         _tool(ctx, op, 'line', key)
-        with contextlib.nullcontext() if getattr(ctx, '_no_shift', False) else ctx.held_keys('Shift'):
-            ctx.drag(_point(ctx, op, 340, 20), _point(ctx, op, 600, 140))
+        view = _inspect(ctx, op)['view']
+        zoom = view['zoomPercent']
+        ctx.expect(view['fitted'] and 2 <= zoom <= 100 and view['visibleRect'] == [0, 0, 640, 320],
+                   'the Line drag starts with the whole picture at Fit')
+        canvas = ctx.geometry('editor.canvas')
+        path = (_canvas_point(ctx, view, canvas, 340, 20), _canvas_point(ctx, view, canvas, 600, 140))
+        if control is not None and path != control:
+            ctx.blocked('the Line drag moved between the control and Shift')
+        if ctx.target.physical or ctx.host == 'container':
+            from .. import editor_input
+            editor_input.deliver(ctx, op, 'Shift', path, modified, recipe=editor_input.LINE, line_zoom=zoom)
+        else:
+            with ctx.held_keys('Shift') if modified else contextlib.nullcontext():
+                ctx.drag(*path)
         ctx.wait(lambda: len(_inspect(ctx, op)['shapes']) == 1, 'one line drawn')
+        state = _inspect(ctx, op)
+        ctx.expect(state['view']['zoomPercent'] == zoom and state['view']['fitted'], 'drawing keeps the zoom at Fit')
+        ctx.expect([s['kind'] for s in state['shapes']] == ['line'] and state['canUndo'], 'one undoable Line')
+        shape, = state['shapes']
+        x, y = shape['from']
+        a, b = shape['to']
+        slack = math.ceil(100 / zoom) + 1
+        ctx.expect(abs(x - 340) <= slack and abs(y - 20) <= slack, 'the line starts at the press')
+        ctx.note(f'Line Shift={modified} from {(x, y)} to {(a, b)}')
+        if modified:
+            ctx.expect(a - x == b - y > 0, 'the line runs down and right at exactly 45 degrees')
+            low, high = _snapped_side(shape['from'], path[-1], canvas, zoom)
+            ctx.expect(low <= a - x <= high, f'the snapped line spans {low} to {high} pixels per axis')
+            _frame(ctx, 'with-shift', '30e-editor-line-selected')
+        else:
+            ctx.expect(abs(a - 600) <= slack and abs(b - 140) <= slack, 'without Shift the line follows the drag')
 
-    def seen(file='with-shift.png'):
-        _shows(ctx, op, 'editor.tool-line', words, file, lambda image: ctx.expect(
-            all(_painted(image, 340 + n, 20 + n) for n in range(6, 186, 6)), words))()
+        # Only the diagonal assertion may count as the deliberate miss.
+        keep = 'compared/' + ('with-shift.png' if modified else 'without-shift.png')
+        image = _marks_in_picture(ctx, op, 'Line ' + keep, shapes=[shape], keep=keep)
+        _still_there(ctx, 'line', shape, image)
+        if modified:
+            # Check the last pixel inside the tip and clear space past its round cap.
+            past = math.ceil(shape['width'] / 2) + 1
+            ctx.expect(_painted(image, a - 1, b - 1) and not _painted(image, a + past, b + past),
+                       'the saved diagonal stops at the snapped endpoint')
+
+        def diagonal():
+            with _claim(ctx, 'editor.tool-line', words, keep):
+                ctx.expect(all(_painted(image, 340 + n, 20 + n) for n in range(6, 186, 6)), words)
+        if modified:
+            diagonal()
+        else:
+            _without(ctx, diagonal, 'Shift')
+        return path
+
+    control = None
     if _turning(ctx):
-        ctx._no_shift = True
-        drawn()
-        ctx._no_shift = False
-        _without(ctx, seen, 'Shift')
+        control = drawn(False)
         ctx.keys('Ctrl+Z')
         ctx.wait(lambda: not _inspect(ctx, op)['shapes'], 'undo takes that line away')
-    drawn()
-    _frame(ctx, 'with-shift', '30e-editor-line-selected')
-    seen()
+    drawn(True, control)
 
 
 def _mark_tool(kind, key, reference):
@@ -718,6 +773,9 @@ def _mark_tool(kind, key, reference):
     @recipe(name, needs=IMAGE, timeout=240, red=_in_turn)
     def draw(ctx):
         """Chosen by its button and again by its key, the tool draws its mark with a drag, and the picture has it."""
+        if kind == 'line' and (ctx.target.physical or ctx.host == 'container'):
+            from .. import editor_input
+            editor_input.prepare(ctx, editor_input.LINE)
         with _session(ctx) as op:
             ctx.break_here()
             for chosen_by in (None, key):
@@ -1773,15 +1831,28 @@ def key_pan(ctx):
 @recipe('editor.mouse-pan', needs=IMAGE, timeout=300, red=_in_turn)
 def mouse_pan(ctx):
     """The middle button drags the picture along; the wheel moves it up and down, and with Shift held to the side. Nothing is drawn."""
+    native = ctx.target.physical or ctx.host == 'container'
+    if native:
+        from .. import editor_input
+        editor_input.prepare(ctx, editor_input.PAN)
     with _session(ctx) as op:
         _tool(ctx, op, 'rectangle', 'R')
         _view(ctx, op, action='zoom', percent=400)
         x, y = _point(ctx, op, 320, 160)
 
         def shift_wheel():
-            with ctx.held_keys('Shift'):
-                ctx.scroll(x, y, clicks=-2)
-        rect = lambda: _inspect(ctx, op)['view']['visibleRect']
+            if native:
+                editor_input.deliver(ctx, op, 'Shift', ((x, y),), True, recipe=editor_input.PAN)
+            else:
+                with ctx.held_keys('Shift'):
+                    ctx.scroll(x, y, clicks=-2)
+
+        def rect():
+            view = _inspect(ctx, op)['view']
+            with _whole(ctx):
+                ctx.expect(view['zoomPercent'] == 400, 'panning keeps the zoom at 400%')
+            return view['visibleRect']
+
         for words, act, right, down in (
                 ('the picture goes along with the middle button', lambda: ctx.drag((x, y), (x + 80, y + 60), button='middle'), -20, -15),
                 ('the wheel turned down shows what is below', lambda: ctx.scroll(x, y, clicks=-2), 0, 1),
@@ -1789,16 +1860,36 @@ def mouse_pan(ctx):
                 ('Shift and the wheel move the picture to the side', shift_wheel, 1, 0)):
             before = rect()
 
-            def moved():
-                now = rect()
+            def moved(now, right=right, down=down):
                 if abs(right) > 1:       # it follows the pointer: 80 and 60 screen pixels at 400%
                     return abs(now[0] - before[0] - right) <= 1 and abs(now[1] - before[1] - down) <= 1
                 return (now[0] - before[0]) * right > 4 * abs(right) - 1 and (now[1] - before[1]) * down > 4 * abs(down) - 1 \
                     and (right or now[0] == before[0]) and (down or now[1] == before[1])
 
-            def seen():
-                ctx.wait(moved, words, timeout=5)
+            if native and act is shift_wheel and _turning(ctx):
+                # Keep the whole-gesture omission in _each as well. Here omit only Shift.
+                editor_input.deliver(ctx, op, 'Shift', ((x, y),), False, recipe=editor_input.PAN)
+                vertical = 'without Shift the same wheel moves only down'
+                ctx.wait(lambda: moved(rect(), 0, 1), vertical, timeout=5)
                 ctx.shell('sleep .3')
+                control = rect()
+                ctx.note(f'{vertical} at 400%: {before} to {control}')
+                ctx.expect(moved(control, 0, 1) and not _inspect(ctx, op)['shapes'], vertical)
+                _view_on_screen(ctx, op, vertical, breaks=False)
+
+                def horizontal():
+                    with _pictured(ctx, 'editor.mouse-pan', words, 'without-shift'):
+                        ctx.expect(moved(control), words)
+                _without(ctx, horizontal, 'Shift')
+                ctx.scroll(x, y, clicks=2)
+                ctx.wait(lambda: rect() == before, 'wheel up restores the control starting point', timeout=5)
+
+            def seen():
+                ctx.wait(lambda: moved(rect()), words, timeout=5)
+                ctx.shell('sleep .3')
+                now = rect()
+                ctx.expect(moved(now), words)
+                ctx.note(f'{words} at 400%: {before} to {now}')
                 _view_on_screen(ctx, op, words, breaks=False)
             _each(ctx, act, lambda: _proof(ctx, 'editor.mouse-pan', words, seen))
         ctx.expect(not _inspect(ctx, op)['shapes'], 'nothing was drawn')

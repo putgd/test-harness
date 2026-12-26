@@ -62,6 +62,10 @@ class Admission(unittest.TestCase):
                 with self.subTest(key=key), patch.dict(where, {key: value}), self.assertRaises(RecipeBlocked):
                     review_input.guard(args, target)
             self.assertEqual(target._verify_endpoints.call_count, 5)
+        for name in (held.PAN, held.LINE):
+            with patch.dict(settings, recipes=name, gpu='amd', collectionSeconds=300):
+                held.guard(args, target, name)
+                self.assertRaises(RecipeBlocked, held.guard, args, target)
         target._verify_endpoints.reset_mock()
         for where, key, value in (
                 (settings, 'recipes', '*'), (settings, 'recipes', held.RECIPE + ',editor.undo'),
@@ -89,7 +93,8 @@ class Admission(unittest.TestCase):
     def _denied(self, module, alias):
         requests = [module.RECIPE, alias, module.RECIPE + ",editor.undo"]
         if module is held:
-            requests.extend((held.CURSOR, "editor.key-ctrl-cursor", held.CURSOR + "," + held.RECIPE))
+            requests.extend((held.CURSOR, "editor.key-ctrl-cursor", held.CURSOR + "," + held.RECIPE,
+                             held.PAN, 'editor.mouse-pan', held.LINE, 'editor.tool-line', held.PAN + ',' + held.LINE))
         for request in requests:
             with self.subTest(request=request), tempfile.TemporaryDirectory() as folder, \
                     patch.object(run, 'Target') as target, patch.object(run, 'guard_target'), \
@@ -163,7 +168,7 @@ class XState(unittest.TestCase):
         # Supply replies to the actual reader without constructing a display.
         self.device = device = object.__new__(held._Display)
         device.root, device.frame, device.focus = 1, 10, 20
-        device.display, device.codes = None, {'Ctrl': 37, 'Space': 65}
+        device.display, device.codes = None, {'Ctrl': 37, 'Shift': 50, 'Space': 65}
         self.reply = reply = dict(keys=1 << 37, mask=4 | 256, focus=20, frame=10, point=DRAG[0], root=1)
 
         def keys(_, data):
@@ -194,6 +199,22 @@ class XState(unittest.TestCase):
         self.assertRaises(RecipeBlocked, device.check)
         reply.update(keys=0)
         device.check()
+
+    def test_shift_and_wheel_down_require_the_exact_bitmap_and_masks(self):
+        device, reply = self.device, self.reply
+        shift, wheel_down = 1, 4096
+        reply.update(keys=1 << 50, mask=shift | wheel_down, point=WHEEL[0])
+        device.check(WHEEL[0], 'Shift', 5)
+        for field, value in (('keys', 0), ('keys', 1 << 37), ('keys', (1 << 50) | (1 << 37)),
+                             ('mask', shift), ('mask', wheel_down), ('mask', shift | 2048),
+                             ('mask', shift | wheel_down | 256)):
+            with self.subTest(field=field, value=value), patch.dict(reply, {field: value}), self.assertRaises(RecipeBlocked):
+                device.check(WHEEL[0], 'Shift', 5)
+        reply.update(keys=0, mask=wheel_down)
+        device.check(WHEEL[0], None, 5)
+        for keys, mask in ((0, wheel_down), (1 << 50, shift), (0, shift)):
+            with patch.dict(reply, keys=keys, mask=mask), self.assertRaises(RecipeBlocked):
+                device.check(require_focus=False)
 
     def test_focus_loss_with_button_held_still_confirms_neutral_release(self):
         device, reply = self.device, self.reply
@@ -272,6 +293,70 @@ class Gestures(unittest.TestCase):
         for legacy in (self.ctx.held_keys, self.ctx.scroll, self.ctx.drag):
             legacy.assert_not_called()
 
+    def test_shift_checks_change_only_the_modifier_and_keep_their_own_tool(self):
+        state = self.ctx.call.return_value
+        state['shapes'] = []
+        for name, tool, path, button, count in ((held.PAN, 'rectangle', WHEEL, 5, 2),
+                                               (held.LINE, 'line', DRAG, 1, 1)):
+            options = dict(recipe=name)
+            if name == held.LINE:
+                options['line_zoom'] = 83.8
+            state['view'].update(tool=tool, zoomPercent=options.get('line_zoom', 400), fitted=name == held.LINE)
+            self.ctx.red = False
+            for key, points, modified in (('Shift', path, False), ('Ctrl', path, True), ('Space', path, True),
+                                          ('Shift', DRAG if name == held.PAN else WHEEL, True)):
+                with self.subTest(name=name, key=key, points=points), self.assertRaisesRegex(RecipeBlocked, 'gesture'):
+                    held.deliver(self.ctx, 'op', key, points, modified, **options)
+            self.display.assert_not_called()
+            for modified in (False, True):
+                self.ctx.red = not modified
+                self.device.reset_mock()
+                held.deliver(self.ctx, 'op', 'Shift', path, modified, **options)
+                self.session.assert_called_with(self.ctx, name)
+                events = [call(button, True), call(button, False)] * count
+                if modified:
+                    events = [call('Shift', True), *events, call('Shift', False)]
+                self.assertEqual(self.device.send.call_args_list, events)
+                self.device.check.assert_any_call(path[0], 'Shift' if modified else None, button)
+                self.device.check.assert_any_call(require_focus=False)
+                self.assertFalse(self.ctx._input_poisoned)
+            self.display.reset_mock()
+
+    def test_shift_checks_refuse_changed_marks_tool_or_zoom_before_and_after_positioning(self):
+        for name, tool, path, zoom in ((held.PAN, 'rectangle', WHEEL, 400), (held.LINE, 'line', DRAG, 83.8)):
+            view = dict(tool=tool, canvasSize=[600, 300], zoomPercent=zoom, fitted=name == held.LINE)
+            ready = dict(phase='editing', view=view, shapes=[])
+            options = dict(recipe=name)
+            if name == held.LINE:
+                options['line_zoom'] = zoom
+            for field, changed in (('marks', dict(ready, shapes=[{'kind': tool}])),
+                                   ('tool', dict(ready, view=dict(view, tool='blur'))),
+                                   ('fit', dict(ready, view=dict(view, fitted=not view['fitted']))),
+                                   ('non-boolean fit', dict(ready, view=dict(view, fitted=int(view['fitted'])))),
+                                   ('missing fit', dict(ready, view={k: v for k, v in view.items() if k != 'fitted'})),
+                                   ('missing zoom', dict(ready, view={k: v for k, v in view.items() if k != 'zoomPercent'})),
+                                   ('text zoom', dict(ready, view=dict(view, zoomPercent=str(zoom)))),
+                                   ('zoom', dict(ready, view=dict(view, zoomPercent=zoom - 1)))):
+                for moved in (False, True):
+                    with self.subTest(name=name, field=field, moved=moved):
+                        self.ctx._input_poisoned = False
+                        self.device.reset_mock()
+                        self.ctx.call.side_effect = [ready, changed] if moved else [changed]
+                        with self.assertRaisesRegex(RecipeBlocked, 'live editor'):
+                            held.deliver(self.ctx, 'op', 'Shift', path, True, **options)
+                        self.assertEqual(self.device.move.call_args_list, [call(path[0])] if moved else [])
+                        self.device.send.assert_not_called()
+                        self.assertEqual(self.ctx._input_poisoned, moved)
+
+    def test_invalid_line_zoom_cannot_authorize_a_matching_live_value(self):
+        state = self.ctx.call.return_value
+        state['shapes'] = []
+        for zoom in (None, True, '83.8', [], float('nan'), float('inf'), 1.9, 101):
+            with self.subTest(zoom=zoom), self.assertRaisesRegex(RecipeBlocked, 'live editor'):
+                state['view'].update(tool='line', fitted=True, zoomPercent=zoom)
+                held.deliver(self.ctx, 'op', 'Shift', DRAG, True, recipe=held.LINE, line_zoom=zoom)
+        self.display.assert_not_called()
+
     def test_control_omits_only_the_key(self):
         self.ctx.red = True
         held.deliver(self.ctx, 'op', 'Ctrl', WHEEL, False)
@@ -333,7 +418,8 @@ class Gestures(unittest.TestCase):
         seen.assert_not_called()
 
     def test_uncertain_down_and_lost_focus_release_in_reverse_order(self):
-        for key, path, button in (('Ctrl', WHEEL, 4), ('Space', DRAG, 1)):
+        for key, path, button in (('Ctrl', WHEEL, 4), ('Space', DRAG, 1),
+                                  ('Shift', WHEEL, 5), ('Shift', DRAG, 1)):
             for stage in ('key', 'button', 'focus'):
                 with self.subTest(key=key, stage=stage):
                     device = Mock()
@@ -350,6 +436,7 @@ class Gestures(unittest.TestCase):
                     self.assertEqual(device.send.call_args_list, [call(key, True)] +
                                      ([] if stage == 'key' else [call(button, True), call(button, False)]) + [call(key, False)])
                     device.flush.assert_called_once()
+                    device.check.assert_any_call(require_focus=False)
                     self.assertTrue(self.ctx._input_poisoned)
 
     @staticmethod
@@ -480,6 +567,45 @@ class Gestures(unittest.TestCase):
                 self.assertEqual(self.device.send.call_args_list, [call('Ctrl', True), call('Ctrl', False)])
                 self.device.flush.assert_called_once()
                 self.assertTrue(self.ctx._input_poisoned)
+
+
+class LineProof(unittest.TestCase):
+    def draw(self, side, *, painted=None, reduced=False):
+        # At 62.5% the two integer screen points map to (339.2, 19.2)
+        # and (600, 139.2). The press is floored before snapping.
+        width, height, zoom, x, y = (432, 300, 62.5, 339, 19) if reduced else (800, 400, 100, 340, 20)
+        view = dict(fitted=True, zoomPercent=zoom, visibleRect=[0, 0, 640, 320], canvasSize=[width, height])
+        canvas = dict(x=40, y=80, width=width, height=height)
+        shape = {'kind': 'line', 'from': [x, y], 'to': [x + side, y + side], 'width': 4}
+        ctx = NS(red=False, target=NS(physical=True), geometry=Mock(return_value=canvas), note=Mock(), wait=Mock())
+        ctx.expect = lambda result, what: Context.expect(ctx, result, what)
+
+        def pixel(point):
+            a, b = point
+            if 0 <= a - x <= (side if painted is None else painted) and abs((a - x) - (b - y)) <= 2:
+                return (255, 0, 0)
+            return editor._fixture_colour(a, b)
+
+        image = NS(width=640, height=320, getpixel=pixel)
+        states = [dict(view=view, shapes=[]), dict(view=view, shapes=[shape], canUndo=True)]
+        with patch.object(held, 'deliver') as deliver, patch.multiple(
+                editor, _tool=Mock(), _inspect=Mock(side_effect=states), _frame=Mock(),
+                _marks_in_picture=Mock(return_value=image), _claim=Mock(return_value=nullcontext())):
+            editor._line_with_shift(ctx, 'op', 'L')
+        path = ((268, 142), (431, 217)) if reduced else ((460, 140), (720, 260))
+        deliver.assert_called_once_with(ctx, 'op', 'Shift', path, True, recipe=held.LINE, line_zoom=zoom)
+
+    def test_diagonal_must_preserve_the_drag_length_at_fit(self):
+        for reduced, expected in ((False, 202), (True, 203)):
+            self.draw(expected, reduced=reduced)
+            for side in (190, expected - 1, expected + 1, 260):
+                with self.subTest(reduced=reduced, side=side), self.assertRaisesRegex(RecipeFailed, 'pixels per axis'):
+                    self.draw(side, reduced=reduced)
+
+    def test_correct_shape_cannot_hide_a_short_or_overlong_export(self):
+        for painted in (194, 214):
+            with self.subTest(painted=painted), self.assertRaisesRegex(RecipeFailed, 'snapped endpoint'):
+                self.draw(202, painted=painted)
 
 
 class CursorProof(unittest.TestCase):

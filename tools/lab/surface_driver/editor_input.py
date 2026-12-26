@@ -16,10 +16,13 @@ from .fixtures.checks_keyring import check_profile, guard_job, require
 
 RECIPE = 'editor.held_modifiers'
 CURSOR = 'editor.ctrl_cursor'
-RECIPES = (RECIPE, CURSOR)
+PAN = 'editor.mouse_pan'
+LINE = 'editor.tool_line'
+RECIPES = (RECIPE, CURSOR, PAN, LINE)
 DESKTOP = 'mint-cinnamon-x11'
 _KEYS = {'Ctrl': (b'Control_L', 4), 'Shift': (b'Shift_L', 1), 'Space': (b'space', 0)}
-_WHEEL, _LEFT = 4, 1
+_WHEEL = {'Ctrl': 4, 'Shift': 5}
+_LEFT = 1
 
 
 def guard(run, target, recipe=RECIPE):
@@ -236,6 +239,8 @@ def _stroke(device, pending, key, path, modified):
     """No arbitrary callback or second transport while a key is down."""
     start = path[0]
     pan = key == 'Space'
+    # Choose the same direction on the control, before omitting the key.
+    wheel = _WHEEL[key] if len(path) == 1 else None
     if pan:
         before = device.cursor()
         device.check(start)
@@ -254,9 +259,9 @@ def _stroke(device, pending, key, path, modified):
     if len(path) == 1:
         for _ in range(2):
             device.check(start, key)
-            _press(device, pending, _WHEEL)
-            device.check(start, key, _WHEEL)
-            device.send(_WHEEL, False)
+            _press(device, pending, wheel)
+            device.check(start, key, wheel)
+            device.send(wheel, False)
             device.check(start, key)
             pending.pop()
             time.sleep(.025)
@@ -364,20 +369,40 @@ def _perform(ctx, device, key, path, modified=True, *, cursor=False, window='edi
         ctx._input_poisoned = False
 
 
-def deliver(ctx, op, key, path, modified):
-    """A complete Ctrl-wheel or left drag, including its otherwise identical red control."""
-    _session(ctx)
-    require(op and op == ctx._editor == ctx._ids.get('editor') and (key, len(path)) in {
-        ('Ctrl', 1), ('Ctrl', 2), ('Shift', 2), ('Space', 2)}
-        and (modified is True or (modified is False and ctx.red is True)),
-        'unexpected editor operation or gesture')
+def deliver(ctx, op, key, path, modified, *, recipe=RECIPE, line_zoom=None):
+    """A complete wheel or left drag, including its otherwise identical red control."""
+    _session(ctx, recipe)
+    tools = {
+        (RECIPE, 'Ctrl', 1): ('rectangle',),
+        (RECIPE, 'Ctrl', 2): ('rectangle',),
+        (RECIPE, 'Space', 2): ('rectangle',),
+        (RECIPE, 'Shift', 2): ('redact', 'blur', 'rectangle', 'highlight'),
+        (PAN, 'Shift', 1): ('rectangle',),
+        (LINE, 'Shift', 2): ('line',),
+    }.get((recipe, key, len(path)))
+    require(tools and op and op == ctx._editor == ctx._ids.get('editor')
+            and (modified is True or (modified is False and ctx.red is True)),
+            'unexpected editor operation or gesture')
     owner = _canvas(ctx, path, key == 'Space')
     _, wid, rect = owner
-    state = ctx.call('editor.inspect', {'id': op})
-    tool = state['view']['tool']
-    require(state['phase'] == 'editing' and state['view']['canvasSize'] == rect[2:]
-            and (tool in ('redact', 'blur', 'rectangle', 'highlight') if key == 'Shift' else tool == 'rectangle'),
-            'the live editor tool or canvas changed before input')
+
+    def live_tool():
+        state = ctx.call('editor.inspect', {'id': op})
+        view = state['view']
+        require(state['phase'] == 'editing' and view['canvasSize'] == rect[2:] and view['tool'] in tools
+                and (recipe == RECIPE or not state['shapes']),
+                'the live editor tool, marks or canvas changed before input')
+        zoom = view.get('zoomPercent')
+        if recipe == PAN:
+            require(view.get('fitted') is False and type(zoom) in (int, float) and zoom == 400,
+                    'the live editor must stay at 400% with Fit off for Pan')
+        elif recipe == LINE:
+            require(view.get('fitted') is True and type(zoom) in (int, float) and type(line_zoom) in (int, float)
+                    and 2 <= zoom <= 100 and zoom == line_zoom,
+                    'the live editor must stay at the same Fit zoom for Line')
+        return view['tool']
+
+    tool = live_tool()
     label = f'{key}-wheel' if len(path) == 1 else f'{key}-drag-{tool}'
     if not modified:
         label += '-control'
@@ -389,6 +414,8 @@ def deliver(ctx, op, key, path, modified):
             device.move(path[0])
             device.check(path[0])
             require(_canvas(ctx, path, key == 'Space') == owner, 'the editor canvas moved before the gesture')
+            if recipe in (PAN, LINE):
+                require(live_tool() == tool, 'the tool changed after positioning')
             ctx.note(f'XTEST {label} on canvas {rect}, path {path}')
             device.check(path[0])
             _perform(ctx, device, key, path, modified)
@@ -396,7 +423,7 @@ def deliver(ctx, op, key, path, modified):
     except BaseException:
         ctx._input_poisoned = True
         raise
-    action = 'two button 4 notches' if len(path) == 1 else 'left button and 12 motions'
+    action = f'two button {_WHEEL[key]} notches' if len(path) == 1 else 'left button and 12 motions'
     ctx.note(f'XTEST {label} verified focus, key state, {action} and final position')
 
 

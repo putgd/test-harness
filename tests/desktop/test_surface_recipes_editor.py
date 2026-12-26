@@ -20,8 +20,8 @@ from PIL import Image, ImageDraw
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 from tools.lab.map_suite import proof
-from tools.lab.surface_driver.api import REGISTRY, Context, RecipeBlocked, RecipeFailed
-from tools.lab.surface_driver import hidden_data, probe
+from tools.lab.surface_driver.api import REGISTRY, Context, RecipeBlocked, RecipeFailed, Stopped
+from tools.lab.surface_driver import editor_input, hidden_data, probe
 from tools.lab.surface_driver.profiles import load_profile
 from tools.lab.surface_driver.recipes import agents, albums, editor, links, settings_folders, text
 from tools.lab.surface_driver.recipes.selectors import _broken, _each, _in_turn
@@ -195,6 +195,175 @@ class Turns(unittest.TestCase):
     def test_an_ordinary_run_makes_the_drag_once(self):
         self.ctx.red = False
         self.assertEqual(self.held(True), (['first', 'second'], [True]))
+
+
+class ShiftControls(unittest.TestCase):
+    """Run the red comparisons against synthetic exports and a movable viewport."""
+    diagonal = 'with Shift the line in the saved picture runs at exactly 45 degrees'
+    horizontal = 'Shift and the wheel move the picture to the side'
+
+    def trial(self, name, zoom, rect):
+        from tools.lab.surface_driver.context import DriverContext
+        ctx = Context()
+        ctx.recipe, = [r for r in REGISTRY if r.name == name]
+        ctx.host, ctx.red, ctx.broken = 'container', True, False
+        ctx.break_here = lambda: DriverContext.break_here(ctx)
+        ctx.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'run'
+        (ctx.out / 'compared').mkdir(parents=True)
+        ctx.frames, ctx.events = [], []
+        ctx.note, ctx.use_catalog = mock.Mock(), mock.Mock()
+        ctx.geometry = lambda role: dict(x=0, y=0, width=640, height=400)
+        ctx.wait = lambda predicate, what, timeout=10, interval=.2: ctx.expect(predicate(), what)
+        view = dict(zoomPercent=zoom, fitted=zoom == 100, visibleRect=rect, canvasSize=[640, 400])
+        ctx.state = dict(view=view, shapes=[], canUndo=True)
+        ctx.call = lambda method, params: ctx.state
+        ctx.image = Image.new('RGB', (640, 320))
+        for x, y in ((0, 0), (320, 0), (0, 160), (320, 160)):
+            ctx.image.paste(editor._fixture_colour(x, y), (x, y, x + 320, y + 160))
+
+        def screen(head=0):
+            x, y, w, h = view['visibleRect']
+            return ctx.image.crop((x, y, x + w, y + h)).resize((640, 400), Image.Resampling.NEAREST)
+
+        def frame(label, **kwargs):
+            path = f'frame-{len(ctx.frames)}.png'
+            screen().save(ctx.out / path)
+            ctx.frames.append(SimpleNamespace(label=label, path=path))
+
+        ctx.target = SimpleNamespace(physical=False, capture_image=screen)
+        ctx.evidence = SimpleNamespace(frame=lambda image, path: image.save(path))
+        ctx.frame = frame
+        return ctx
+
+    def line(self, ctx, fault=None):
+        shapes = ctx.state['shapes']
+
+        def drag(target, op, key, path, modified, *, recipe, line_zoom):
+            self.assertEqual((recipe, key, line_zoom, path), (editor_input.LINE, 'Shift', 100, ((340, 60), (600, 180))))
+            self.assertFalse(shapes)
+            ctx.events.append('shift' if modified else 'control')
+            shapes.append({'kind': 'line', 'from': [340, 20], 'to': [542, 222] if modified else [600, 140],
+                           'width': 12 if fault == 'diagonal' else 4})
+
+        def saved(*args):
+            shape, = shapes
+            image = ctx.image.copy()
+            pen = ImageDraw.Draw(image)
+            pen.line([tuple(shape['from']), tuple(shape['to'])], fill='white', width=shape['width'])
+            if fault == 'background':
+                pen.point((0, 0), fill='white')
+            if fault == 'diagonal':
+                # Contaminate every diagonal sample but keep the two ends equally wide.
+                pen.point([(340 + n, 20 + n) for n in range(6, 186, 6)], fill='white')
+                pen.point([(600 - n, 140 - n) for n in range(6, 49, 6)], fill='white')
+            return image
+
+        def undo(key):
+            self.assertEqual(key, 'Ctrl+Z')
+            ctx.events.append('undo')
+            if fault == 'interrupted':
+                raise Stopped('interrupted undo')
+            if fault != 'stuck':
+                shapes.clear()
+
+        ctx.keys = undo
+        ctx.break_here()
+        with mock.patch.object(editor_input, 'deliver', drag), \
+                mock.patch.multiple(editor, _tool=mock.Mock(), _frame=mock.Mock(), _saved=saved):
+            editor._line_with_shift(ctx, 'op', 'L')
+
+    def test_line_misses_the_diagonal_then_undoes_and_repeats_with_shift(self):
+        ctx = self.trial(editor_input.LINE, 100, [0, 0, 640, 320])
+        self.line(ctx)
+        self.assertEqual(ctx.events, ['control', 'undo', 'shift'])
+        self.assertEqual(ctx._missed, [self.diagonal])
+        self.assertEqual(proof.read(ctx.out), {
+            'missed': [dict(name='editor.tool-line', shown_by=self.diagonal, file='compared/without-shift.png')],
+            'shown': [dict(name='editor.tool-line', shown_by=self.diagonal, file='compared/with-shift.png')]})
+
+    def test_bad_control_or_failed_undo_stops_before_the_shift_drag(self):
+        for fault, error, message, undo_attempted in (
+                ('diagonal', RecipeBlocked, 'check says yes without Shift', False),
+                ('background', RecipeFailed, 'rest of the picture is untouched', False),
+                ('stuck', RecipeFailed, 'undo takes that line away', True),
+                ('interrupted', Stopped, 'interrupted undo', True)):
+            with self.subTest(fault=fault):
+                ctx = self.trial(editor_input.LINE, 100, [0, 0, 640, 320])
+                with self.assertRaisesRegex(error, message):
+                    self.line(ctx, fault)
+                self.assertEqual(ctx.events, ['control', 'undo'] if undo_attempted else ['control'])
+                self.assertEqual(ctx._missed, [self.diagonal] if undo_attempted else [])
+                if not undo_attempted:
+                    self.assertFalse(proof.read(ctx.out)['missed'])
+                if fault != 'diagonal':
+                    self.assertFalse(proof.read(ctx.out)['shown'])
+
+    def pan(self, ctx, fault=None):
+        view = ctx.state['view']
+
+        def move(dx, dy):
+            x, y, w, h = view['visibleRect']
+            view['visibleRect'] = [x + dx, y + dy, w, h]
+
+        def step(action):
+            ctx.events.append((action, view['visibleRect']))
+            if fault == 'interrupt ' + action:
+                raise Stopped(fault)
+
+        def scroll(x, y, clicks):
+            if clicks == 2:
+                step('restore')
+                move(0, -15 if fault == 'short restore' else -16)
+            else:
+                move(0, {-2: 16, 3: -24}[clicks])
+
+        def wheel(target, op, key, path, modified, *, recipe):
+            self.assertEqual((recipe, key, path), (editor_input.PAN, 'Shift', ((322, 202),)))
+            step('shift' if modified else 'control')
+            if modified and fault != 'vertical shift':
+                move(16, 0)
+            else:
+                move(8 if fault == 'mixed axes' else 0, 16)
+
+        ctx.drag = lambda start, end, button: move(-20, -15)
+        ctx.scroll, ctx.shell = scroll, mock.Mock()
+        with mock.patch.multiple(editor_input, prepare=mock.Mock(), deliver=wheel), \
+                mock.patch.multiple(editor, _session=lambda _: contextlib.nullcontext('op'),
+                                    _tool=mock.Mock(), _view=mock.Mock()):
+            editor.mouse_pan(ctx)
+
+    def test_pan_misses_both_omissions_and_restarts_at_the_same_place_with_shift(self):
+        ctx = self.trial(editor_input.PAN, 400, [240, 110, 160, 100])
+        with self.assertRaisesRegex(RecipeFailed, '5 left out or broken in turn'):
+            self.pan(ctx)
+        self.assertIs(ctx._told, ctx.recipe)
+        self.assertEqual(ctx.events, [('control', [220, 87, 160, 100]), ('restore', [220, 103, 160, 100]),
+                                      ('shift', [220, 87, 160, 100])])
+        self.assertEqual(ctx.state['view']['visibleRect'], [236, 87, 160, 100])
+        receipts = proof.read(ctx.out)
+        missed = [p['file'] for p in receipts['missed'] if p['shown_by'] == self.horizontal]
+        shown, = [p['file'] for p in receipts['shown'] if p['shown_by'] == self.horizontal]
+        control, = [f.path for f in ctx.frames if f.label.endswith('-without-shift')]
+        self.assertEqual(ctx._missed.count(self.horizontal), 2)
+        self.assertEqual(len(set(missed)), 2)
+        self.assertIn(control, missed)
+        self.assertNotIn(shown, missed)
+
+    def test_pan_refuses_bad_motion_or_interruption_before_claiming_horizontal_movement(self):
+        for fault, message, steps in (
+                ('mixed axes', 'without Shift the same wheel moves only down', 1),
+                ('interrupt control', 'interrupt control', 1),
+                ('short restore', 'wheel up restores the control starting point', 2),
+                ('interrupt restore', 'interrupt restore', 2),
+                ('vertical shift', self.horizontal, 3)):
+            with self.subTest(fault=fault):
+                ctx = self.trial(editor_input.PAN, 400, [240, 110, 160, 100])
+                with self.assertRaisesRegex(RecipeBlocked, message):
+                    self.pan(ctx, fault)
+                self.assertIsNone(getattr(ctx, '_told', None))
+                self.assertEqual([action for action, _ in ctx.events], ['control', 'restore', 'shift'][:steps])
+                self.assertEqual(ctx._missed.count(self.horizontal), steps - 1)
+                self.assertFalse(any(p['shown_by'] == self.horizontal for p in proof.read(ctx.out)['shown']))
 
 
 class Pictures(unittest.TestCase):

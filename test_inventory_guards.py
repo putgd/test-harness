@@ -59,10 +59,12 @@ class InventoryGuards(unittest.TestCase):
     def test_mint_startup_and_repeat_before_input(self):
         for name in editor_input.RECIPES:
             self.select(name)
+            self.target._verify_endpoints.reset_mock()
             editor_input.guard(self.run, self.target, name)
+            self.target._verify_endpoints.assert_called_once_with()
             self.write(privateSource=dict(self.job['privateSource'], dirty=1))
             self.assertRaises(RecipeBlocked, editor_input.guard, self.run, self.target, name)
-        self.assertEqual(self.target._verify_endpoints.call_count, 2)
+            self.target._verify_endpoints.assert_called_once_with()
 
     def test_exact_history_only_before_seed(self):
         with patch.object(checks, 'check_seed') as seed:
