@@ -1,0 +1,28 @@
+{
+  "settings_aliases": {
+    "everyday.retry_local_copy": {
+      "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry local copy"]}
+    },
+    "error_log.unlock": {
+      "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry upload"]}
+    },
+    "settings_effects.capture_link_format": {
+      "linkFormat": {"page": "Save & share", "role": "combo box", "label": "Link format",
+                     "names": ["Link format", "Plain link", "Markdown", "HTML"]}
+    },
+    "settings_effects.shortcut_escape": {
+      "recordRegionShortcut": {"page": "Hotkeys", "role": "push button",
+                               "names": ["Capture region hotkey: Not set", "Capture region hotkey: Ctrl+Alt+Shift+F2"]},
+      "recordWindowShortcut": {"page": "Hotkeys", "role": "push button",
+                               "names": ["Capture window hotkey: Not set", "Capture window hotkey: Ctrl+Alt+Shift+F3"]},
+      "recordDesktopShortcut": {"page": "Hotkeys", "role": "push button",
+                                "names": ["Capture desktop hotkey: Not set", "Capture desktop hotkey: Ctrl+Alt+Shift+F4"]},
+      "recordClipboardShortcut": {"page": "Hotkeys", "role": "push button",
+                                  "names": ["Upload clipboard hotkey: Not set", "Upload clipboard hotkey: Ctrl+Alt+Shift+F5"]},
+      "recordEditShortcut": {"page": "Hotkeys", "role": "push button",
+                             "names": ["Capture region & edit hotkey: Not set", "Capture region & edit hotkey: Ctrl+Alt+Shift+F6"]},
+      "recordRecordShortcut": {"page": "Hotkeys", "role": "push button",
+                               "names": ["Record screen hotkey: Not set", "Record screen hotkey: Ctrl+Alt+Shift+F7"]}
+    }
+  }
+}

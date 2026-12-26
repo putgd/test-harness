@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.lab.surface_driver import probe
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.context import DriverContext
+from tools.lab.surface_driver.profiles import load_profile
 from tools.lab.surface_driver.target import Target
 
 
@@ -135,6 +136,143 @@ class FocusAndRoles(unittest.TestCase):
             control['rect'][0] = 490
             with self.assertRaisesRegex(RuntimeError, 'clipped by ancestor'):
                 probe.control_geometry({'selector': 'item'})
+
+
+class SettingsWithoutIds(unittest.TestCase):
+    def setUp(self):
+        self.ctx, directory = context(load_profile('ubuntu-gnome-x11'))
+        self.addCleanup(directory.cleanup)
+        self.ctx.environment['target'] = {'session_type': 'x11', 'os': {'ID': 'ubuntu', 'VERSION_ID': '24.04'}}
+        self.ctx.recipe = SimpleNamespace(name='everyday.retry_local_copy')
+        self.frame = dict(role='frame', pid=50, name='put.gd', rect=[10, 20, 100, 80])
+        self.page = self.node('Error log', 'list item', rect=[11, 21, 20, 10], states={'selected': True})
+        self.retry = self.node('Retry local copy')
+        self.ctx._guard = Mock()
+        self.ctx._pointer_click = Mock()
+
+    def node(self, name, role='push button', **changes):
+        return dict(name=name, role=role, owned=True, pid=50, window='put.gd', ancestors=[self.frame],
+                    visible=True, showing=True, enabled=True, popup=None, rect=[60, 40, 30, 10], objectName='') | changes
+
+    def click(self, control, *rows):
+        def observe(kind, query):
+            self.assertEqual(kind, 'control')
+            with patch.object(probe, 'accessible', return_value=[self.page, *rows]) as read:
+                try:
+                    return probe.control_geometry(query)
+                except RuntimeError as error:
+                    raise RecipeBlocked(str(error)) from error
+                finally:
+                    read.assert_called_once_with(dict(owned=True, pid=50, visible=True, showing=True), detail=False)
+        self.ctx._probe = observe
+        self.ctx.click(control, window='settings')
+
+    def refused(self, control, *rows):
+        self.ctx._pointer_click.reset_mock()
+        with self.assertRaises(RecipeBlocked):
+            self.click(control, *rows)
+        self.ctx._pointer_click.assert_not_called()
+
+    def test_retry_name_depends_on_the_entry_and_is_checked_again_on_every_click(self):
+        control = 'errorLogStep_retry'
+        upload = self.node('Retry upload', 'button')
+        self.click(control, self.retry)
+        self.ctx._guard.assert_called_once_with(window='settings', point=(75, 45), geometry=self.ctx.geometry('settings'), popup=None)
+        self.ctx._pointer_click.assert_called_once_with(75, 45, 'left', 0, guarded=True)
+        self.refused(control, upload)
+        self.ctx.recipe = SimpleNamespace(name='error_log.unlock')
+        self.refused(control, self.retry)
+        self.click(control, upload)
+        self.ctx._guard.side_effect = RecipeBlocked('covered')
+        self.refused(control, upload)
+
+    def test_refuses_ambiguity_conflicting_ids_wrong_state_and_unverified_geometry(self):
+        control = 'errorLogStep_retry'
+        named = dict(self.retry, objectName=control)
+        self.click(control, named)
+        for bad in (dict(owned=False), dict(pid=51), dict(window='History'), dict(popup={'pid': 50}),
+                    dict(visible=False), dict(showing=False), dict(enabled=False), dict(enabled=None),
+                    dict(role='label'), dict(role='check box', objectName=control), dict(objectName='other'),
+                    dict(name='Retry upload', objectName=control), dict(rect=None), dict(rect=[60, 40, 0, 10]),
+                    dict(ancestors=[]), dict(ancestors=[dict(self.frame, pid=51)]),
+                    dict(ancestors=[dict(self.frame, rect=[9, 20, 100, 80])]),
+                    dict(ancestors=[self.frame, dict(role='filler', pid=50, rect=[60, 40, 29, 10])])):
+            with self.subTest(bad=bad):
+                self.refused(control, self.retry | bad)
+        self.refused(control, self.retry, self.retry)
+        self.refused(control, named, dict(self.retry, enabled=False))
+        self.refused(control, self.retry, self.node('Other', objectName='other'))
+        self.page['states']['selected'] = False
+        self.refused(control, self.retry)
+
+    def test_each_escape_keycap_before_and_after_binding(self):
+        from tools.lab.surface_driver.recipes import settings_effects, tray
+        self.ctx.recipe = SimpleNamespace(name='settings_effects.shortcut_escape')
+        self.page['name'] = 'Hotkeys'
+        for action, chord in settings_effects.HOTKEYS.items():
+            control, caption = settings_effects._keycap(action), tray.LABELS[action]
+            for value in ('Not set', chord):
+                with self.subTest(action=action, value=value):
+                    self.click(control, self.node(caption + ' hotkey: ' + value))
+        for wrong in ('Not set', 'Clear Capture region hotkey', 'Capture region & edit hotkey: Not set',
+                      'Capture region hotkey: Not set extra', 'Capture region hotkey: Ctrl+Alt+Shift+F3'):
+            self.refused('recordRegionShortcut', self.node(wrong))
+
+    def test_format_requires_the_caption_and_only_one_combo_beside_it(self):
+        self.ctx.recipe = SimpleNamespace(name='settings_effects.capture_link_format')
+        self.page['name'] = 'Save & share'
+        label = self.node('Link format', 'label', rect=[32, 40, 20, 10])
+        combo = self.node('Markdown', 'combo box')
+        for name in ('Link format', 'Plain link', 'Markdown', 'HTML'):
+            self.click('linkFormat', label, dict(combo, name=name))
+        self.refused('linkFormat', combo)
+        self.refused('linkFormat', label, combo, label)
+        self.refused('linkFormat', label, combo, self.node('Other', 'combo box'))
+        self.refused('linkFormat', label, dict(combo, rect=[60, 51, 30, 10]))
+        self.refused('linkFormat', label, dict(combo, role='push button'))
+        self.refused('linkFormat', label, dict(combo, name='Other'))
+
+    def test_alias_scope(self):
+        ctx = self.ctx
+        ctx._probe = Mock()
+
+        def uses_alias(window='settings'):
+            ctx._live_control('errorLogStep_retry', window, ctx.geometry(window), [])
+            return 'settings_alias' in ctx._probe.call_args.args[1]
+
+        self.assertTrue(uses_alias())
+        self.assertFalse(uses_alias('history'))
+        with patch.object(ctx.recipe, 'name', 'everyday.retry_deletion'):
+            self.assertFalse(uses_alias())
+        with patch.object(ctx, 'package', 'appimage'):
+            self.assertFalse(uses_alias())
+        with patch.dict(ctx.profile['at_spi'], object_names=True):
+            self.assertFalse(uses_alias())
+        with patch.dict(ctx.profile, desktop='kubuntu-kde-x11'):
+            self.assertFalse(uses_alias())
+        with patch.dict(ctx.environment['target'], session_type='wayland'):
+            self.assertFalse(uses_alias())
+        with patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04'):
+            self.assertFalse(uses_alias())
+
+    def test_missing_owner_stops_before_the_walk(self):
+        self.ctx._probe = Mock()
+        for change in (dict(pid=None), dict(pid=0), dict(window_id=None)):
+            with patch.object(self.ctx, 'geometry', return_value=self.ctx.geometry('settings') | change):
+                with self.assertRaisesRegex(RecipeBlocked, 'window owner'):
+                    self.ctx.click('errorLogStep_retry', window='settings')
+        self.ctx._probe.assert_not_called()
+        self.ctx._pointer_click.assert_not_called()
+
+    def test_bounded_search_keeps_only_the_first_counts(self):
+        from tools.lab.surface_driver.recipes import settings_input
+        counts = 'Settings control (0 matches) among 12 of the expected role, 0 with IDs'
+        self.ctx.click = Mock(side_effect=RecipeBlocked('control: RuntimeError: ' + counts + ' private text'))
+        with patch.object(settings_input, 'native_wheel') as wheel, self.assertRaisesRegex(RecipeBlocked, 'bounded wheel search'):
+            settings_input.click(self.ctx, 'errorLogStep_retry')
+        self.assertEqual(wheel.call_count, 20)
+        self.assertEqual(self.ctx.notes.count(counts), 1)
+        self.assertNotIn('private text', str(self.ctx.notes))
 
 
 class EndpointChecks(unittest.TestCase):

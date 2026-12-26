@@ -2377,6 +2377,56 @@ def selector_matches(row, selector, candidates):
                     for c in candidates) else None
 
 
+def _settings_control(query, rows):
+    """Resolve the page and control together, in the X11 client about to receive input."""
+    alias, pid = query['settings_alias'], query['pid']
+    here = [r for r in rows if r.get('owned') is True and r.get('pid') == pid and
+            r.get('visible') is True and r.get('showing') is True and not r.get('popup') and
+            re.fullmatch(query['title'], r['window'])]
+
+    def verified(row):
+        ancestry = [a for a in row.get('ancestors', []) if a['role'] != 'desktop frame']
+        parents = [a for a in ancestry if a['role'] != 'application']
+        frames = [a for a in parents if a['role'] in WINDOW_ROLES]
+        if (len(frames) != 1 or frames[0]['role'] not in ('frame', 'window') or
+                frames[0]['name'] != row['window'] or frames[0].get('rect') != query['settings_rect'] or
+                any(a.get('pid') != pid for a in ancestry)):
+            raise RuntimeError('Settings control does not belong to the measured window')
+        if row.get('enabled') is not True:
+            raise RuntimeError('Settings control is disabled')
+        if any(not node.get('rect') or min(node['rect'][2:]) <= 0 for node in [row, *parents]):
+            raise RuntimeError('Settings control or viewport has no usable bounds')
+        return _unclipped_control(row)
+
+    page = [r for r in here if r['role'] == 'list item' and r['name'] == alias['page']]
+    if len(page) != 1 or verified(page[0]).get('states', {}).get('selected') is not True:
+        raise RuntimeError('Settings page is missing, ambiguous or not selected')
+    controls = [r for r in here if normalize_role(r['role']) == alias['role']]
+    spoken = [r for r in controls if r['name'] in alias['names']]
+    if not spoken:
+        raise RuntimeError('Settings control (0 matches) among %d of the expected role, %d with IDs' %
+                           (len(controls), sum(bool(r.get('objectName')) for r in controls)))
+    if len(spoken) != 1:
+        raise RuntimeError('Settings control is ambiguous')
+    target = verified(spoken[0])
+    # A different or missing ID on a bridge that exports IDs is not an alias.
+    named = [r for r in here if r.get('objectName') == query['selector']]
+    if any(r.get('objectName') for r in here) and named != spoken:
+        raise RuntimeError('Settings control disagrees with exported object names')
+    if alias.get('label'):
+        # Qt can announce the current choice. Check the full row label and
+        # require exactly one combo beside it, regardless of the other values.
+        captions = [r for r in here if r['role'] == 'label' and r['name'] == alias['label']]
+        if len(captions) != 1:
+            raise RuntimeError('Settings row label is missing or ambiguous')
+        x, y, w, h = verified(captions[0])['rect']
+        beside = [r for r in controls if r.get('rect') and r['rect'][0] >= x + w and
+                  r['rect'][1] <= y + h / 2 < r['rect'][1] + r['rect'][3]]
+        if beside != spoken:
+            raise RuntimeError('Settings choice is not the unique combo beside its label')
+    return target
+
+
 def control_geometry(query):
     # No name prefilter: catalog text often differs from the live accessible
     # name, and objectName matches must not be filtered out by labels.
@@ -2385,6 +2435,8 @@ def control_geometry(query):
                **({'role':query['role']} if query.get('role') else {}),
                **({'compositor':query['compositor']} if query.get('compositor') else {})}
     rows = accessible(filters, detail=False)
+    if query.get('settings_alias'):
+        return _settings_control(query, rows)
     if any(row.get('objectName') for row in rows):  # this Qt passes on put.gd's own names: no other control may stand in for one that is not there
         query = dict(query, candidates=[c for c in query.get('candidates', []) if not c.get('elsewhere')])
     unplaced = [row for row in rows if row.get('coordinate_error') and
@@ -2415,7 +2467,10 @@ def control_geometry(query):
         raise RuntimeError('owned live control has no desktop placement: ' + unplaced[0]['coordinate_error'])
     if len(selected) != 1:
         raise RuntimeError('owned live control is missing, hidden, disabled or ambiguous (' + str(len(selected)) + ' matches)')
-    row = selected[0]
+    return _unclipped_control(selected[0])
+
+
+def _unclipped_control(row):
     # Qt can mark a partly clipped child SHOWING and export its full bounds.
     # Check the final resolved node, after any recipe scrolling/layout changes;
     # a safe centre alone does not prove the whole control is visible (#915).
