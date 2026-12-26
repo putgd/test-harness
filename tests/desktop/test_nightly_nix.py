@@ -3,7 +3,6 @@ from contextlib import redirect_stdout
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -26,13 +25,14 @@ STORE = '/nix/store/' + 'a' * 32 + '-putgd-' + COMMIT[:12]
 
 
 class PublishedFlake(unittest.TestCase):
-    def test_flake_and_guest_trust_the_same_cache(self):
+    def test_flake_trusts_the_published_cache_and_key(self):
         self.assertEqual(nightly_nix.CACHE, 'https://putgd.cachix.org')
-        root = Path(__file__).resolve().parents[2]
-        for path in ('flake.nix', 'tools/lab/nixos66/nightly-image.nix'):
-            text = (root / path).read_text()
-            self.assertIn('extra-substituters = [ "' + nightly_nix.CACHE + '" ];', text)
-            self.assertIn('putgd.cachix.org-1:+oejJEmBvrMmbYFKuDmumlKjeWm3P3+AWiiFTr7Y0oI=', text)
+        flake = Path(__file__).resolve().parents[2] / 'flake.nix'
+        key = 'putgd.cachix.org-1:+oejJEmBvrMmbYFKuDmumlKjeWm3P3+AWiiFTr7Y0oI='
+        self.assertIn('  nixConfig = {\n'
+                      f'    extra-substituters = [ "{nightly_nix.CACHE}" ];\n'
+                      f'    extra-trusted-public-keys = [ "{key}" ];\n'
+                      '  };', flake.read_text())
 
     def test_requires_published_tag_and_exact_narinfo(self):
         with patch.object(subprocess, 'check_output', return_value=STORE) as evaluate, \
@@ -156,24 +156,22 @@ class GuestImage(unittest.TestCase):
                 with self.assertRaisesRegex(overlay_cleanup.CleanupError, 'differs'):
                     nightly_desktops.finish_retirement(run, root)
 
-    def test_pin_only_the_console_key(self):
-        endpoint = '[127.0.0.1]:22446'
+    def test_launch_requires_a_pin_before_allocating_an_overlay(self):
         with tempfile.TemporaryDirectory() as directory:
-            run = Path(directory)
+            root = Path(directory)
+            golden = root / 'disk.qcow2'
+            golden.touch()
+            args = SimpleNamespace(profile='cinnamon-x11', run=root / 'work/lab-runs/new',
+                                   golden=golden, acceleration='tcg', ssh_port=22446, known_hosts=None)
+            with patch.object(lab.overlay_cleanup, 'ROOT', root), \
+                 patch.object(lab, 'command', return_value=SimpleNamespace(returncode=0)), \
+                 patch.object(lab, '_launch_machine') as launch:
+                with self.assertRaisesRegex(lab.LabError, 'pinned --known-hosts'):
+                    lab.launch(args)
+                launch.assert_not_called()
             with self.assertRaisesRegex(lab.LabError, 'QEMU exited during boot'):
-                lab.pin_serial_host_key(run, endpoint, time.monotonic() + 3, -1)
-            public = run/'host-key.pub'
-            key = 'ssh-ed25519 ' + 'A' * 68
-            public.write_text(key + ' guest\n' + key + '\n')
-            with self.assertRaisesRegex(lab.LabError, 'Invalid console'):
-                lab.pin_serial_host_key(run, endpoint, time.monotonic() + 3, os.getpid())
-            self.assertFalse((run/'known_hosts').exists())
-            public.write_text('OVMF\r\n\x1b[2J' + key + ' guest\r\n')
-            with patch.object(lab, 'command') as validate:
-                lab.pin_serial_host_key(run, endpoint, time.monotonic() + 3, os.getpid())
-                validate.assert_called_once()
-            self.assertEqual((run/'known_hosts').read_text(), endpoint + ' ' + key + '\n')
-            self.assertFalse(overlay_cleanup.nix_image(run/'nixos-disk-image/image.qcow2'))
+                lab.require_booting_qemu(-1)
+            self.assertFalse(overlay_cleanup.nix_image(root/'nixos-disk-image/image.qcow2'))
 
     def test_uses_waybar_and_the_native_hyprland_witness(self):
         profile = lab.load_profile('nixos-hyprland')

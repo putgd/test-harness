@@ -421,7 +421,8 @@ def open_words(out):
 
 def planned(out):
     plan = json.loads((out / 'run.json').read_text())
-    return plan, dict(guest.rows()[plan['desktop']], package=plan['package'], asset=guest.ASSETS[plan['desktop']][plan['package']])
+    rows = guest.rows(include_retired=True) if nightly.retired_guest(plan) else guest.rows()
+    return plan, dict(rows[plan['desktop']], package=plan['package'], asset=guest.ASSETS[plan['desktop']][plan['package']])
 
 
 @contextlib.contextmanager
@@ -788,6 +789,8 @@ def main(argv=None):
             rehearsal = {'rehearsal': 'short' if args.short else 'full'} if args.action == 'rehearse' else {}
             if args.package not in guest.ASSETS[args.desktop]:
                 raise CouldntRun('put.gd has no such package for this desktop')
+            if nightly.retired_guest(vars(args)):
+                raise CouldntRun('The NixOS guest image has been retired')
             if not rehearsal:
                 wanted = chosen(args.check, args.desktop, args.package)
                 if args.red is not None and not (len(wanted) == len(args.red) == 1 and args.red[0] in [red.__name__ for red in guest.breaks_of(wanted[0])]):

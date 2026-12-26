@@ -295,6 +295,70 @@ def test_the_debian_guest_gets_the_package_that_the_installer_picks_there(tmp_pa
     assert guest.ASSETS['debian-kde-wayland'] == picked and set(picked) == {'deb', 'appimage'}
 
 
+class TestRetiredNixImage:
+    desktop = 'nixos-hyprland-wayland'
+
+    def test_only_existing_loans_can_find_the_old_image(self, monkeypatch, tmp_path):
+        from tools.lab.map_suite import proton
+
+        monkeypatch.setattr(guest, 'BASE', tmp_path)
+        monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+        disk = tmp_path / 'putgd-lab/nixos-hyprland-image/disk.qcow2'
+        disk.parent.mkdir(parents=True)
+        disk.touch()
+        plan = dict(desktop=self.desktop, package='appimage')
+        (tmp_path / 'run.json').write_text(json.dumps(plan))
+        assert guest.rows() == {}
+        assert proton.planned(tmp_path)[1]['golden'] == str(disk)
+        other = dict(desktop='ubuntu-gnome-wayland', golden=str(tmp_path / 'other'))
+        (tmp_path / 'other').touch()
+        old = dict(plan, profile='nixos-hyprland', golden=str(disk))
+        (tmp_path / 'guests.json').write_text(json.dumps([old, other]))
+        assert guest.rows() == {other['desktop']: other}
+        with pytest.raises(CouldntRun, match='retired'):
+            guest.launch(old, tmp_path, tmp_path, None)
+
+    def test_direct_launch_refuses_even_a_pinned_retired_profile(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(lab.overlay_cleanup, 'ROOT', tmp_path)
+        monkeypatch.setattr(lab, 'command', lambda *a, **kw: argparse.Namespace(returncode=0, stdout='pinned'))
+        monkeypatch.setattr(lab, '_launch_machine', lambda *_: pytest.fail('unexpected overlay allocation'))
+        args = argparse.Namespace(run=tmp_path / 'work/lab-runs/old', profile='nixos-hyprland', ssh_port=22446, acceleration='tcg',
+                                  known_hosts=tmp_path / 'pins', golden=tmp_path / 'disk.qcow2')
+        args.known_hosts.touch()
+        args.golden.touch()
+        with pytest.raises(lab.LabError, match='retired'):
+            lab.launch(args)
+        assert not args.run.exists()
+
+    def test_historical_checks_remain_readable_without_building_a_system(self, monkeypatch):
+        from tools.lab.map_suite import nixos, proton
+
+        monkeypatch.setattr(guest, 'published', lambda *_: pytest.fail('unexpected package lookup'))
+        checks = set()
+        for package in ('appimage', 'nix'):
+            checks.update(c.name for c in guest.choose('nixos.*', self.desktop, package))
+            args = [TAG, '--desktop', self.desktop, '--package', package]
+            assert guest.main(['run', *args, '--checks', 'nixos.*', '--list']) == 0
+            assert guest.main(['run', *args, '--checks', 'nixos.*']) == 75
+            assert proton.main(['rehearse', *args]) == 75
+        assert checks == {'nixos.appimage', 'nixos.appimage-run', 'nixos.flake'}
+        with pytest.raises(CouldntRun, match='retired'):
+            nixos.other_system(None, 'appimage-run')
+
+    def test_worker_reports_not_run_before_taking_a_lease(self, monkeypatch, tmp_path):
+        nightly = guest.nightly
+        monkeypatch.setattr(nightly, 'command', lambda *a, **kw: 'a' * 40)
+        monkeypatch.setattr(nightly, 'STOP', {})
+        monkeypatch.setattr(nightly, 'recover_stale_guest', lambda *_: pytest.fail('unexpected guest access'))
+        rows = [dict(desktop=self.desktop, name=p, profile='nixos-hyprland', package=p) for p in ('appimage', 'nix')]
+        identity = dict(driver='a' * 40, gitCommit='b' * 40)
+        records = nightly.worker_run(dict(host='nixos66', rows=rows), TAG, identity, tmp_path, tmp_path / 'out', 0)
+        assert len(records) == 2
+        for record in records:
+            assert 'retired' in record['notRunReason']
+            assert {cell['status'] for cell in record['cells'].values()} == {'not_run'}
+
+
 def test_a_key_typed_on_the_nixos_console_arrives_as_it_is(monkeypatch, tmp_path):
     typed = []
 
