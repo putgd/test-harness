@@ -66,8 +66,10 @@ def lifecycle(scope):
     production updater validates its compiled release key during install.
     """
     ctx=scope.ctx
-    bundle=ctx.profile.get('updates',{}).get('bundle')
-    if not bundle:
+    options=ctx.profile.get('updates',{})
+    bundle=options.get('bundle')
+    # The private AppImage pair is staged only by its dedicated controller.
+    if not bundle or 'bundleSha256' in options:
         raise RecipeBlocked('signed update lifecycle requires updates.bundle with authentic tagged AppImage releases and SHA256SUMS.minisig; development bytes are not eligible',issue=682)
     ctx.fixture('app-profile')
     # Validate on target; never transfer package bytes or a signing secret to

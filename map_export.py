@@ -89,14 +89,23 @@ def _audit(run, plan, done, oldest):
     return True
 
 
+def _run_path(run):
+    if results.private_path(run):
+        raise automated.ResultError('private trial cannot enter public evidence')
+    return run.resolve()
+
+
 def _rows(run):
-    plan = json.loads((run / 'run.json').read_bytes())
+    plan = results.read_summary(run / 'run.json')
     if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
         raise automated.ResultError('private builds cannot enter public evidence')
-    if plan['red'] or 'break' in plan or not (run / 'results.json').exists():
+    if plan['red'] or 'break' in plan:
         return []
-    attempts = json.loads((run / 'results.json').read_bytes())['results']
-    if results.private_trial(attempts):
+    attempts = results.read_summary(run / 'results.json')['results']
+    planned = plan.get('recipes', [])
+    if plan['red'] is not False or not isinstance(attempts, list) or not isinstance(planned, list):
+        raise automated.ResultError('invalid suite plan or attempts')
+    if results.private_trial(attempts, planned):
         return []
     admitted, oldest = set(), evidence_results.oldest()
     for done in attempts:
@@ -114,8 +123,8 @@ def _rows(run):
         admitted.add((done['recipe'], done['at'], done['result']))
     rows = [row for row in results.rows(run, None)
             if not row.get('red') and (row['recipe'], row['at'], row['result']) in admitted]
-    if (plan != json.loads((run / 'run.json').read_bytes())
-            or attempts != json.loads((run / 'results.json').read_bytes())['results']):
+    if (results.private_path(run) or plan != results.read_summary(run / 'run.json')
+            or attempts != results.read_summary(run / 'results.json')['results']):
         raise automated.ResultError('run changed during export')
     return rows
 
@@ -174,7 +183,7 @@ def export(runs: list[Path], output: Path) -> Path | None:
     uncover a pass. An identical retry reuses the record without overwriting it.
     """
     try:
-        rows = [row for run in sorted({p.resolve() for p in runs}) for row in _rows(run)]
+        rows = [row for run in sorted({_run_path(p) for p in runs}) for row in _rows(run)]
         checks, facts = _public(rows)
     except automated.ResultError:
         raise

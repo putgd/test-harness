@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from map_export import export
+from tools.lab.map_suite import results
 from tools.lab.map_suite.api import recipe_version, utc
 from tools.lab.surface_driver import collect, redact
 from tools.lab.surface_map import automated, evidence_results, proven
@@ -84,6 +85,64 @@ class MapExportTests(unittest.TestCase):
         with self.assertRaises(automated.ResultError):
             export([run], self.output)
         self.assertEqual((record / 'README.md').read_text(), 'changed')
+
+    def test_private_markers_refuse_even_a_complete_public_looking_run(self):
+        other = self.run_folder('ordinary')
+        for marker in ('private-plan.json', 'private-trial.json'):
+            run = self.run_folder(marker + '-run')
+            (run / marker).touch()
+            nested = self.run_folder(run.name + '/nested')
+            link = self.run_folder(marker + '-link')
+            (link / marker).symlink_to('missing')
+            for folder in (run, nested, link):
+                with self.subTest(folder=folder):
+                    self.assertEqual(list(results.rows(folder, None)), [])
+                    with self.assertRaisesRegex(automated.ResultError, 'private trial'):
+                        export([other, folder], self.output)
+                    self.assertFalse(self.output.exists())
+
+    def test_signed_trials_never_supply_checks_failures_or_blockers(self):
+        for name in ('appimage_update.zsync', 'appimage_update.whole'):
+            for outcome in ('passed', 'failed', 'couldnt-run', 'plan-only', 'red', 'breaks'):
+                with self.subTest(name=name, outcome=outcome):
+                    run = self.run_folder(name + '-' + outcome)
+                    if outcome == 'plan-only':
+                        plan = run / 'run.json'
+                        plan.write_text(json.dumps(dict(json.loads(plan.read_text()), recipes=[dict(name=name)])))
+                    else:
+                        path = run / 'results.json'
+                        doc = json.loads(path.read_text())
+                        trial = dict(doc['results'][0], recipe=name, evidence=name,
+                                     interactions=['settings.update-install', 'settings.update-restart'],
+                                     result='failed' if outcome in ('red', 'breaks') else outcome)
+                        if outcome == 'red':
+                            trial['red'] = True
+                        if outcome == 'breaks':
+                            trial = dict(doc['results'][0], breaks=[trial])
+                        self.assertTrue(results.private_trial([trial]))
+                        doc['results'].append(trial)
+                        path.write_text(json.dumps(doc))
+                    self.assertEqual(list(results.rows(run, None)), [])
+                    self.assertEqual(results.write([run], run / 'coverage.json', refused=[]), [])
+                    self.assertFalse((run / 'coverage.json').exists())
+                    self.assertIsNone(export([run], self.output))
+                    self.assertFalse(self.output.exists())
+
+    def test_linked_or_ambiguous_receipts_abort_the_batch(self):
+        other = self.run_folder('ordinary')
+        for filename in ('run.json', 'results.json'):
+            run = self.run_folder(filename + '-link')
+            path = run / filename
+            target = path.rename(run / 'elsewhere')
+            path.symlink_to(target)
+            with self.assertRaises(automated.ResultError):
+                export([other, run], self.output)
+        run = self.run_folder('duplicate')
+        path = run / 'results.json'
+        path.write_text('{"results":[{"recipe":"appimage_update.whole"}],' + path.read_text()[1:])
+        with self.assertRaisesRegex(automated.ResultError, 'duplicate receipt field'):
+            export([other, run], self.output)
+        self.assertFalse(self.output.exists())
 
     def test_redacted_frame_metadata_cannot_prove_a_pass_or_hide_a_failure(self):
         name = 'frames/show_secret.png'
