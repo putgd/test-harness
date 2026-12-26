@@ -439,6 +439,26 @@ class Mint(unittest.TestCase):
                 self.assertIsNotNone(found)
                 self.assertIsNone(pixels.mint_panel_menu(before, other, panel, icon, found))
 
+    def test_mint_panel_requires_the_same_icon_and_clear_desktop_before_the_click(self):
+        before, after, panel, icon, _ = self._popup()
+        faint = before.copy()
+        faint.paste((20, 20, 22), (175, 300, 310, 460))
+        two = after.copy()
+        two.paste('white', (175, 300, 310, 460))
+        for fault, current, rect in (('faint', faint, icon), ('two', two, icon),
+                                     ('moved', before, [480, 470, 16, 18])):
+            ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL),
+                     _input_poisoned=False, _press_open=False, shell_failure=lambda **kw: None,
+                     _dimensions=lambda head: before.size, _pointer_click=Mock(),
+                     target=NS(capture_image=lambda head: current, pointer=Mock()))
+            ctx.click_drawn = lambda *a, **kw: DriverContext.click_drawn(ctx, *a, **kw)
+            with self.subTest(fault=fault), patch.object(tray.tray_pixels, 'locate', return_value=dict(rect=rect)), \
+                    patch.object(tray, '_pixel_icon', return_value=(dict(rect=icon), panel, before)), \
+                    patch.object(tray, '_menu_activity', return_value={}):
+                with self.assertRaisesRegex(RecipeBlocked, 'before the input'):
+                    tray._pixel_menu(ctx, [], [])
+                ctx._pointer_click.assert_not_called()
+
     def test_mint_panel_reads_once_after_the_upper_rows_settle(self):
         from tools.lab.surface_driver.recipes import outcomes
         before, after, panel, icon, box = self._popup()
@@ -449,7 +469,6 @@ class Mint(unittest.TestCase):
         early.paste('white', (375, 320, 425, 460))  # the initial animation extends past the final left edge
         layout = outcomes.tray_layout()
         names = [label.replace('*', 'none') for label in layout]
-        served = dict(shows=1, rows=[dict(visible=True, label=name) for name in names])
 
         def wait(predicate, what, **kw):
             for _ in range(2):
@@ -457,20 +476,29 @@ class Mint(unittest.TestCase):
                     return result
             raise RecipeFailed(what)
 
-        def read(final, text, *, recipe=shell.PANEL, host='container', desktop=shell.MINT):
+        def read(final, text, *, rows=names, recipe=shell.PANEL, host='container', desktop=shell.MINT):
             # First detection, after parking, then two samples a quarter second apart.
             # Only the upper rows move between the first pair of settling samples.
-            frames = [before, early, early, partial, final, final, final]
+            frames = [before, early, early, partial, final, final, final, before]
+            served = dict(shows=1, rows=[dict(visible=True, label=name) for name in rows])
             ctx = NS(host=host, desktop=desktop, recipe=NS(name=recipe), profile={},
                      target=NS(capture_image=Mock(side_effect=frames)), wait=wait, expect=expect,
-                     click_drawn=Mock(), frame=Mock(), note=Mock(), blocked=lambda reason, issue: blocked(reason))
-            lines = [dict(text=s, rect=[24, 11 + i * 26, 86, 5]) for i, s in enumerate(text)]
+                     click_drawn=Mock(), key_drawn=Mock(), frame=Mock(), note=Mock(),
+                     blocked=lambda reason, issue: blocked(reason))
+            mint = (recipe, host, desktop) == (shell.PANEL, 'container', shell.MINT)
+            if not mint:
+                ctx.key_drawn.side_effect = RecipeBlocked('popup gone')
+            lines = [dict(text=s, rect=[24, 11 + i * 26, 86, 5]) for i, s in enumerate(text or [])]
+            entered = False
             with patch.multiple(tray, _published_glyphs=lambda ctx: ([], None), _tray_shown=lambda *a: nullcontext(),
                                 _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
-                                _menu_activity=Mock(side_effect=[{}, served]), _dismiss_drawn_menu=Mock()), \
+                                _menu_activity=Mock(side_effect=[{}, served])), \
                     patch('time.sleep'), patch.object(tray, '_ocr', return_value=lines) as ocr:
+                if text is None:
+                    ocr.side_effect = RecipeBlocked('OCR failed')
                 try:
                     with tray._drawn_menu(ctx) as opened:
+                        entered = True
                         self.assertIs(opened['image'], after)
                         self.assertEqual(opened['box'], box)
                         self.assertTrue(opened['escape_only'])
@@ -480,10 +508,19 @@ class Mint(unittest.TestCase):
                 finally:
                     self.assertEqual([call.kwargs['button'] for call in ctx.click_drawn.call_args_list],
                                      [None, 'right', None])
+                    if mint:
+                        self.assertEqual(ctx.click_drawn.call_args.args[:2], (320, 250))
+                    if mint and not entered:
+                        ctx.key_drawn.assert_not_called()
+                    else:
+                        ctx.key_drawn.assert_called_once()
                     ocr.assert_called_once()
 
         read(after, names)
+        with self.assertRaisesRegex(RecipeFailed, 'agreed rows'):
+            read(after, names, rows=names[::-1])
         for fault, final, text in (
+                ('OCR failed', after, None), ('blank', after, []),
                 ('partial', partial, names[-5:]), ('missing', after, names[1:]),
                 ('out of order', after, names[::-1]), ('unknown', after, names + ['Extra']),
                 ('duplicate', after, names + names[-1:])):
@@ -494,6 +531,63 @@ class Mint(unittest.TestCase):
                 with self.assertRaises(RecipeBlocked):
                     read(after, names[-5:], **other)
                 refine.assert_not_called()
+
+    def test_mint_panel_escape_requires_the_verified_view_and_restored_desktop(self):
+        from tools.lab.surface_driver.recipes import outcomes
+        before, after, panel, icon, _ = self._popup()
+        names = [label.replace('*', 'none') for label in outcomes.tray_layout()]
+        served = dict(shows=1, rows=[dict(visible=True, label=name) for name in names])
+        changed = after.copy()
+        changed.putpixel((5, 5), (46, 48, 50))  # outside the menu, above the panel
+        residue = before.copy()
+        residue.putpixel((5, 5), (46, 48, 50))
+        clock, closed = after.copy(), before.copy()
+        for image in (clock, closed):
+            image.putpixel((600, 480), (255, 255, 255))
+
+        def wait(predicate, what, *, timeout):
+            self.assertGreater(timeout, 0)
+            for _ in range(2):
+                if result := predicate():
+                    return result
+            raise RecipeFailed(what)
+
+        for fault, at_key, last, error in (
+                ('delayed close and clock tick', clock, closed, None),
+                ('changed before Esc', changed, before, 'before the key'),
+                ('ignored Esc', after, after, 'did not return'),
+                ('changed but open', after, changed, 'did not return'),
+                ('menu gone but desktop changed', after, residue, 'did not return'),
+                ('body failure', after, after, 'original error')):
+            # Size, initial move, click guard, detection, move guard, detection after parking,
+            # two settled samples, key guard and up to two closure samples.
+            frames = [before, before, closed, after, after, after, after, after, at_key, after, last]
+            target = NS(capture_image=Mock(side_effect=frames), pointer=Mock(), key=Mock())
+            ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL), profile={},
+                     target=target, wait=wait, expect=expect, frame=Mock(), note=Mock(),
+                     blocked=lambda reason, issue: blocked(reason), review=Mock(), shell_failure=lambda **kw: None,
+                     _dimensions=lambda head: before.size, _pointer_click=Mock(),
+                     _input_poisoned=False, _press_open=False, _held_codes=set())
+            ctx.click_drawn = lambda *a, **kw: DriverContext.click_drawn(ctx, *a, **kw)
+            ctx.key_drawn = lambda *a: DriverContext.key_drawn(ctx, *a)
+            lines = [dict(text=s, rect=[24, 11 + i * 26, 86, 5]) for i, s in enumerate(names)]
+            kind = RecipeFailed if fault == 'body failure' else RecipeBlocked
+            with self.subTest(fault=fault), patch('time.sleep'), \
+                    patch.object(tray.tray_pixels, 'locate', return_value=dict(rect=icon)), \
+                    patch.multiple(tray, _published_glyphs=lambda ctx: ([], None), _tray_shown=lambda *a: nullcontext(),
+                                   _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
+                                   _menu_activity=Mock(side_effect=[{}, served]), _ocr=Mock(return_value=lines)):
+                with self.assertRaisesRegex(kind, error) if error else nullcontext():
+                    with tray._drawn_menu(ctx):
+                        if fault == 'body failure':
+                            raise RecipeFailed('original error')
+                if at_key is changed:
+                    target.key.assert_not_called()
+                else:
+                    target.key.assert_called_once_with(['esc'])
+                    self.assertEqual(target.capture_image.call_count, len(frames))
+                ctx._pointer_click.assert_called_once_with(458, 479, 'right', 0, guarded=True)
+                self.assertEqual([c.args[:2] for c in target.pointer.call_args_list], [(320, 250)] * 2)
 
     def test_ambiguous_mint_menu_never_gets_another_click_or_dismissal(self):
         before, after, panel, icon, _ = self._popup()
@@ -507,18 +601,18 @@ class Mint(unittest.TestCase):
                 raise RecipeFailed(what)
 
             ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL),
-                     target=NS(capture_image=lambda head: other), wait=wait, click_drawn=Mock(),
+                     target=NS(capture_image=lambda head: other), wait=wait, click_drawn=Mock(), key_drawn=Mock(),
                      frame=Mock(), note=Mock(), blocked=lambda reason, issue: blocked(reason))
             with self.subTest(fault=fault), patch('time.sleep'), \
                     patch.multiple(tray, _pixel_icon=lambda *a: (dict(rect=icon), panel, before),
                                    _menu_activity=Mock(side_effect=[{}, dict(shows=1, rows=[])])), \
-                    patch.object(tray, '_ocr') as ocr, patch.object(tray, '_dismiss_drawn_menu') as dismiss:
+                    patch.object(tray, '_ocr') as ocr:
                 with self.assertRaises(RecipeBlocked):
                     tray._pixel_menu(ctx, [], [])
                 buttons = [c.kwargs['button'] for c in ctx.click_drawn.call_args_list]
                 self.assertEqual([button for button in buttons if button], ['right'])
                 ocr.assert_not_called()
-                dismiss.assert_not_called()
+                ctx.key_drawn.assert_not_called()
 
     def test_gtk_snapshot_must_be_usable_before_writing(self):
         for status, output in [(1, ''), (0, 'bad'), (0, '[]'), (0, '[null, null]'), (0, '["Mint-Y", 1]')]:
