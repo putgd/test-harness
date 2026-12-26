@@ -146,6 +146,25 @@ class OmarchyReplacementMenu(unittest.TestCase):
         self.ocr.side_effect = lambda *args: [{'text': '13 seconds', 'rect': [38, 91, 64, 8]}]
         self.assertEqual(tray._rows_by_pixels(ctx, '3 seconds'), [])
 
+    def test_one_detector_cell_of_horizontal_drift_only(self):
+        for shift in (4, 8):
+            for edge in ('left', 'right', 'top', 'bottom'):
+                with self.subTest(shift=shift, edge=edge):
+                    ctx = self.opened()
+                    menu = ctx._tray_drawn
+                    left, top, right, bottom = menu.replacement_box(self.card)
+                    menu.place = (left + shift if edge == 'left' else left,
+                                  top + shift if edge == 'top' else top,
+                                  right - shift if edge == 'right' else right,
+                                  bottom if edge == 'bottom' else 448)
+                    self.ocr.reset_mock()
+                    if shift == 4 and edge in ('left', 'right'):
+                        self.assertEqual(menu.find('3 seconds')[1]['rect'], [433, 122, 58, 8])
+                    else:
+                        with self.assertRaisesRegex(RecipeFailed, 'the menu is drawn'):
+                            menu._lines()
+                        self.ocr.assert_not_called()
+
     def test_the_usual_solid_mask_still_takes_precedence(self):
         ctx = self.opened()
         self.card.paste((80, 80, 90), (395, 31, 627, 212))

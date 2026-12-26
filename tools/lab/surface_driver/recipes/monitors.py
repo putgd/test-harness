@@ -1440,8 +1440,12 @@ class Menu:
                     # Require one shorter card in the original tray menu's place on both settling frames.
                     if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and not changed.getbbox():
                         replacement = self.replacement_box(two)
-                        if (not replacement or not _inside(replacement, self.place) or replacement[1] != self.place[1]
-                                or replacement[3] >= self.place[3] or replacement != self.replacement_box(one)):
+                        # tray_pixels.changed groups pixels in fours. A faint side border can
+                        # appear one cell farther out when the shorter card replaces its parent.
+                        left, top, right, bottom = self.place
+                        if (not replacement or replacement[0] < left - 4 or replacement[2] > right + 4
+                                or replacement[1] != top or replacement[3] >= bottom
+                                or replacement != self.replacement_box(one)):
                             return None
                         changed = popups
             place = replacement or (self.box() if hasattr(self, 'box') else None)
