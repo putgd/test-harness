@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from tools.lab.map_suite.proof import proves
 from tools.lab.surface_driver.api import Context, DriverFailed, RecipeBlocked, RecipeFailed, beside_the_failure, recipe
+from tools.lab.surface_driver.critical import armed, critical, entry
 from tools.lab.surface_driver.fixtures import checks_storage, shell_checks
 from tools.lab.surface_driver.fixtures.uploads import track
 from . import in_turn, selectors, tray
@@ -640,7 +641,7 @@ def panel_theme_changed(ctx: Context):
     """The desktop's theme changes between light and dark: the tray icon gets the colour for the new panel."""
     if getattr(ctx, 'host', None) == 'container':
         from ..fixtures import shell_checks
-        with shell_checks.session(ctx, shell_checks.PANEL):
+        with shell_checks.session(ctx, shell_checks.PANEL) as scope:
             # Never take write commands or paths from an override profile.
             source = shell_checks.HOME / '.config/dconf'
             if not source.is_dir() or source.resolve() != source or (source / 'user').is_symlink():
@@ -649,7 +650,9 @@ def panel_theme_changed(ctx: Context):
             command = ['env', '-u', 'XDG_CONFIG_HOME', 'gsettings']
             key = ['org.cinnamon.theme', 'name']
             spec = dict(light='Mint-Y', dark='Mint-Y-Dark', sessionDconf='.config/dconf', prove_light=True)
-            _panel_theme_event(ctx, spec, command + ['get', *key], command + ['set', *key], menu=True)
+            with _MintMenuTheme(ctx, scope) as select:
+                _panel_theme_event(ctx, spec, command + ['get', *key], command + ['set', *key],
+                                   menu_theme=select)
         return in_turn.end(ctx)
     if getattr(getattr(ctx, 'target', None), 'physical', None):
         ctx.blocked('panel changes need an owned guest or a disposable checks pod')
@@ -906,6 +909,99 @@ def _contrast(one, other):
     return (light + .05) / (dark + .05)
 
 
+class _MintMenuTheme:
+    """Cinnamon's Desktop and Applications themes are independent. XApp draws the menu with GTK."""
+    key = ['org.cinnamon.desktop.interface', 'gtk-theme']
+    label = 'restore the session GTK theme'
+
+    # Preserve the difference between the schema default and an explicit selection.
+    read = """from gi.repository import Gio
+import json
+settings = Gio.Settings.new('org.cinnamon.desktop.interface')
+value = settings.get_user_value('gtk-theme')
+print(json.dumps([settings.get_string('gtk-theme'), None if value is None else value.print_(True)]))
+"""
+    probe = """import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+print(Gtk.Settings.get_default().get_property('gtk-theme-name'))
+"""
+
+    def __init__(self, ctx, scope):
+        self.ctx, self.scope = ctx, scope
+        self.original = self._setting()
+        self.dirty = False
+        # run.py installs the recipe alarm after arming its outer fixture scope.
+        self.guard = armed(ctx.review, label=self.label)
+
+    def __enter__(self):
+        self.guard.__enter__()
+        return self.select
+
+    def _command(self, args, what, *, cleanup=False):
+        env = ['env', '-u', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR=' + str(shell_checks.RUNTIME)]
+        reply = self.ctx.shell(shlex.join(env + args), cleanup=cleanup)
+        if reply.get('returncode') != 0 or not isinstance(reply.get('stdout'), str):
+            raise RecipeBlocked('could not ' + what)
+        return reply['stdout']
+
+    def _setting(self, *, cleanup=False):
+        output = self._command(['python3', '-c', self.read], 'read the session GTK theme', cleanup=cleanup)
+        try:
+            state = json.loads(output)
+        except ValueError:
+            state = None
+        if not (isinstance(state, list) and len(state) == 2 and isinstance(state[0], str)
+                and (state[1] is None or isinstance(state[1], str) and state[1] and '\x00' not in state[1])):
+            raise RecipeBlocked('invalid session GTK theme response')
+        return state
+
+    def select(self, name):
+        if not self.dirty:
+            self.scope.defer('Cinnamon GTK theme', self._abandoned)
+            self.dirty = True
+        self._command(['gsettings', 'set', *self.key, name], 'set the session GTK theme')
+        if self._setting()[0] != name:
+            raise RecipeBlocked('Cinnamon did not take the selected GTK theme')
+        # Only the actual menu proves its colours. Wait for XSettings propagation first.
+        try:
+            self.ctx.wait(lambda: self._command(['python3', '-c', self.probe], 'read the GTK 3 theme').strip() == name,
+                          'GTK 3 received the selected theme')
+        except DriverFailed:
+            raise
+        except RecipeFailed as error:
+            raise RecipeBlocked('GTK 3 did not receive the selected theme') from error
+        self.ctx.note('Session GTK theme: ' + name)
+
+    def _restore(self, *, failed):
+        if not self.dirty:
+            return
+        self.dirty = False
+        saved = self.original[1]
+        args = ['reset', *self.key] if saved is None else ['set', *self.key, saved]
+        try:
+            self._command(['gsettings', *args], self.label, cleanup=True)
+            if self._setting(cleanup=True) != self.original:
+                raise RecipeBlocked('the original GTK theme and override were not restored')
+        except Exception as error:
+            if not failed:
+                raise
+            self.ctx.review('GTK cleanup also failed: ' + type(error).__name__)
+
+    def _abandoned(self):
+        # Scope.close already holds a critical section. Raising here would turn
+        # an earlier block into a failed assertion in shell_checks.isolated.
+        if self.dirty:
+            self.guard.abandon()
+            self.ctx.review('Restoring an unfinished GTK theme change at session cleanup')
+            self._restore(failed=True)
+
+    @entry
+    def __exit__(self, kind, value, traceback):
+        with critical(self.ctx.review, failed=kind is not None, label=self.label, release=self.guard):
+            self._restore(failed=kind is not None)
+
+
 def _menu_light(ctx, label):
     """Read the background of the actual, legible menu served after the right click."""
     from PIL import ImageStat
@@ -916,7 +1012,7 @@ def _menu_light(ctx, label):
         return _luminance(background) > .5
 
 
-def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
+def _panel_theme_event(ctx: Context, spec, read, write, *, menu_theme=None):
     original = _shell(ctx, shlex.join(read), 'read existing native panel theme').strip()
     # gsettings prints a GVariant string; parse it as one shell word, then quote
     # it again. Do not execute arbitrary output from a desktop setting.
@@ -942,10 +1038,11 @@ def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
         before = _result(ctx, 'ui.snapshot')['diagnostics']['trayTint']
     target = spec['light'] if before['panel'] == 'dark' else spec['dark']
     ctx.note('Panel theme original: ' + values[0] + '; target: ' + target + '; resident tint: ' + json.dumps(before, sort_keys=True))
-    if menu:
+    if menu_theme:
         ctx.clear_screen()
+        baseline = spec[before['panel']]
+        menu_theme(baseline)
         old_light = _menu_light(ctx, 'original-menu')
-        ctx.expect(old_light == (before['panel'] == 'light'), 'the original menu matches the original panel')
     else:
         _show_window(ctx, 'history')
     ctx.frame('before')
@@ -969,8 +1066,8 @@ def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
     icon, panel = look()
     ctx.note('before the change: icon %s, panel %s, contrast %.1f to 1' % (colour(icon), colour(panel), _contrast(icon, panel)))
     ctx.expect(near(icon, wanted(before)), 'before the change the icon on the panel has the colour for the old one')
-    if menu:
-        ctx.expect((_luminance(panel) > .5) == old_light, 'the original panel and menu have the same tone')
+    if menu_theme and (old_light != (before['panel'] == 'light') or old_light != (_luminance(panel) > .5)):
+        ctx.blocked('the GTK menu could not be aligned with the original panel before the change')
 
     def change():
         _shell(ctx, shlex.join(write + [target]), 'change real desktop panel theme')
@@ -998,13 +1095,15 @@ def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
             in_turn.found(ctx, putgd_wants=tint['color'], the_icon_on_the_panel=colour(icon), the_panel=colour(panel),
                           contrast='%.1f to 1' % _contrast(icon, panel))
             return (tint['panel'] != before['panel'] and tint['color'] != before['color']
-                    and (not menu or (_luminance(panel) > .5) == (target == spec['light']))
+                    and (not menu_theme or (_luminance(panel) > .5) == (target == spec['light']))
                     and near(icon, wanted(tint)) and not near(icon, wanted(before)))
         ctx.wait(other, 'the tray icon has the colour for the new panel', timeout=15)
     try:
         # Red: looked at before the theme changes.
         in_turn.act(ctx, change, recoloured, shows='the tray icon has the colour for the new panel', kept=in_turn.SCREEN)
-        if menu:
+        if menu_theme:
+            # Prove the icon followed the panel alone before a GTK notification could refresh it.
+            menu_theme(target)
             shows = 'the readable menu changed to the new panel colour'
             def check_menu():
                 light = _menu_light(ctx, 'unchanged-menu' if ctx.broken else 'changed-menu')
@@ -1018,10 +1117,13 @@ def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
                     icon, panel = look()
                     return (_luminance(panel) > .5) == old_light and near(icon, wanted(before))
                 ctx.wait(original_drawn, 'the original panel and tray icon are visible again', timeout=20)
+                menu_theme(baseline)
             def repair():
                 change()
                 recoloured()
+                menu_theme(target)
             in_turn.look(ctx, undo, check_menu, repair, shows=shows)
+            recoloured()  # The panel and icon must still agree after GTK changed.
         ctx.frame('after')
     except Exception:
         _failure_frame(ctx)
