@@ -2585,6 +2585,9 @@ def x11_windows(query):
                           'override_redirect': info['override_redirect'],
                           'states': {'active':wid==active, 'minimized': '_NET_WM_STATE_HIDDEN' in state,
                                      'maximized': all(v in state for v in ('MAXIMIZED_VERT', 'MAXIMIZED_HORZ'))}})
+            if query.get('placement_details'):
+                found[-1].update(start=process_start(pid), viewable=info['viewable'],
+                                 fullscreen='_NET_WM_STATE_FULLSCREEN' in state)
         except (subprocess.CalledProcessError, ValueError, OSError):
             continue  # A window can close during observation.
     return found
