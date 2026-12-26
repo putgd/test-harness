@@ -230,7 +230,7 @@
   {"id": "shell.version-link", "surface": "shell", "kind": "menu-item", "label": "Version link opens the GitHub release; Couldn't open the browser + Copy release link on failure", "source": "src/ui/MainWindow.cpp"},
   {"id": "shell.edit-chooser-failure", "surface": "shell", "kind": "state", "label": "Edit image chooser failure strip: Try again / dismiss", "source": "src/ui/MainWindow.cpp"},
   {"id": "shell.first-launch", "surface": "shell", "kind": "state", "label": "First launch (no config) opens on Settings with the no-output notices", "to": "settings-general", "source": "src/main.cpp"},
-  {"id": "shell.minimum-size", "surface": "shell", "kind": "state", "label": "Default window 1440×880; minimum 1060×680", "source": "src/ui/MainWindow.cpp"},
+  {"id": "shell.minimum-size", "surface": "shell", "kind": "state", "label": "Default window 1440×880 and minimum 620×560 fit the available screen", "source": "src/ui/MainWindow.cpp"},
 
   {"id": "history.categories", "surface": "history", "kind": "button", "label": "Category menu: All items, Images, Recordings, Shortened links, Other files, Failed uploads", "titleSince": "2026-12-22", "control": "historyCategoryMenu", "method": "history.list", "source": "src/ui/HistoryWindow.cpp"},
   {"id": "history.search", "surface": "history", "kind": "field", "label": "Search history (Return applies)", "control": "historySearch", "method": "history.list", "source": "src/ui/HistoryWindow.cpp"},

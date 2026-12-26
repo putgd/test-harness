@@ -1538,15 +1538,6 @@ def _beside(point):
     return point[0] - 3, point[1]
 
 
-def _large_again(ctx):
-    """Red run: the window has its old size again. It stops at its smallest size, so its corner is not where the pointer let go."""
-    before = ctx.old_box
-    small = ctx.wait(lambda: (g if (g := ctx.geometry('history'))['width'] != before['width'] and g == ctx.geometry('history') else None),
-                     'the window has stopped at another size')
-    ctx.drag(_resize_point(ctx, small), _resize_point(ctx, before))
-    ctx.wait(lambda: (now := ctx.geometry('history')) and (now['width'], now['height']) == (before['width'], before['height']), 'the window is as large as before')
-
-
 def _dragged_home(ctx, box, moved, drag):
     """DRAG, a second drag, takes the window from MOVED to its old rectangle BOX. Returns where it stands then."""
     # labwc keeps a window's place in whole pixels and cuts off the rest, and a guest's pointer is never quite on one. Two drags lose
@@ -1613,60 +1604,133 @@ def _resize_point(ctx, box):
                  for axis, extent, origin in (('x', 'width', 'screen_x'), ('y', 'height', 'screen_y')))
 
 
-def _not_the_minimum(ctx):
-    """Red run: the window stands at another size than the smallest one."""
-    box = ctx.geometry('history')
-    edge = _resize_point(ctx, box)
-    ctx.drag(edge, (edge[0] + 120, edge[1] + 90))
+def _history_room(ctx, box):
+    """Measure the same QScreen as ScreenFit.cpp, independently of the window's size."""
+    platform = 'xcb' if ctx.profile['session'] == 'x11' else 'wayland'
+    result = python(ctx, '''
+from PyQt6.QtGui import QGuiApplication
+platform, x, y = sys.argv[1:]
+app = QGuiApplication(['history-room', '-platform', platform])
+for screen in app.screens():
+    g = screen.geometry()
+    # X11's window probe gives framebuffer pixels. Wayland's gives logical coordinates.
+    ratio = screen.devicePixelRatio() if platform == 'xcb' else 1
+    if (0 <= x - g.x() < g.width() * ratio and 0 <= y - g.y() < g.height() * ratio):
+        area = screen.availableGeometry()
+        print(json.dumps([area.width(), area.height(), ratio]))
+''', platform, box['x'] + box['width'] // 2, box['y'] + box['height'] // 2)
+    try:
+        width, height, ratio = json.loads(result['stdout'])
+        if result['returncode'] or width <= 24 or height <= 48 or ratio <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        ctx.blocked("Qt could not identify the available area of History's screen")
+    # ScreenFit reserves room for panels and window decorations, even with a custom frame.
+    return width - 24, height - 48, ratio
 
 
-def _in_default_size(ctx):
-    """The place of the window, which put.gd opens at 1440 by 880. On Hyprland it is given that size here."""
+def _dimensions(box):
+    return box['width'], box['height']
+
+
+def _at_size(ctx, wanted, what):
+    """One intermediate configure event, even at the requested size, is not a settled resize."""
+    previous = None
+
+    def settled():
+        nonlocal previous
+        box = ctx.geometry('history')
+        now = _dimensions(box)
+        ready = previous == now == wanted
+        previous = now
+        return box if ready else None
+
+    try:
+        return ctx.wait(settled, what)
+    except DriverFailed:
+        raise
+    except RecipeFailed:
+        ctx.note('expected %s, last History size %s' % (wanted, previous))
+        raise
+
+
+def _large_again(ctx):
+    """Red run: put the window back at its opening size before checking the result of the drag."""
+    small = _at_size(ctx, ctx.minimum, 'the window is at its minimum before the red drag')
+    ctx.drag(_resize_point(ctx, small), _resize_point(ctx, ctx.old_box))
+    _at_size(ctx, _dimensions(ctx.old_box), 'the window is as large as before')
+
+
+def _drag_inwards(ctx):
     from .shell_menus import _as_wide_as, _tiled
+    _row(ctx)
+    box = ctx.geometry('history')
+    width, height, ratio = _history_room(ctx, box)
+
+    def fitted(w, h):
+        return round(min(w, width) * ratio), round(min(h, height) * ratio)
+
+    opening, minimum = fitted(1440, 880), fitted(620, 560)
     tiled = _tiled(ctx)
     if tiled:
-        # A tile has the size that the desktop gives it, and no edges to drag. Out of its row the window has both.
-        _as_wide_as(ctx, 1440, 880)
+        # The compositor chose the opening tile. Float it before testing its real corner grip.
+        _as_wide_as(ctx, *opening)
         ctx.note('the desktop opens windows as tiles, so the size that put.gd asks for was not looked at')
-    box = ctx.geometry('history')
-    ctx.expect((box['width'], box['height']) == tuple(round(size * box.get('scale', 1)) for size in (1440, 880)),
-               'the window is 1440 by 880' if tiled else 'the window opens in its default size, 1440 by 880')
-    return box
-
-
-@recipe('shell.minimum-size', needs=('history-row',), timeout=180, red=_not_the_minimum)
-def minimum_size(ctx):
-    """The window opens at 1440 by 880, and dragged far inwards it stops at 1060 by 680."""
-    _row(ctx)
-    box = _in_default_size(ctx)
-    scale = box.get('scale', 1)
+        box = ctx.geometry('history')
+    ctx.note('History has %d by %d logical pixels of room, measured window %s, expected %s' % (width, height, _dimensions(box), opening))
+    kind = 'floating' if tiled else 'opening'
+    ctx.expect(_dimensions(box) == opening, 'the %s size is %d by %d' % (kind, *opening))
+    if opening == minimum:
+        ctx.blocked('the fitted window is already at its minimum and cannot shrink')
     _frame(ctx, 'before')
-    edge = _resize_point(ctx, box)
-    ctx.drag(edge, (edge[0] - 600, edge[1] - 500))
-    ctx.wait(lambda: ctx.geometry('history')['width'] != box['width'], 'edge drag resizes shell')
+    ctx.old_box, ctx.minimum = box, minimum
+    # Aim well inside both limits. A fixed 600 px movement leaves a 1440 px window 840 px wide.
+    below = dict(box, width=minimum[0] // 2, height=minimum[1] // 2)
+    ctx.drag(_resize_point(ctx, box), _resize_point(ctx, below))
+    return ratio
+
+
+def _resized(ctx):
+    ctx.wait(lambda: _dimensions(ctx.geometry('history')) != _dimensions(ctx.old_box), 'edge drag resizes shell')
+
+
+def _minimum(ctx):
+    return _at_size(ctx, ctx.minimum, 'shell respects the screen-fitted 620 by 560 logical minimum')
+
+
+@recipe('shell.minimum-size', needs=('history-row',), timeout=180, red=_large_again)
+def minimum_size(ctx):
+    _drag_inwards(ctx)
+    _resized(ctx)
     ctx.break_here()
-    small = ctx.wait(lambda: (g if ((g := ctx.geometry('history'))['width'], g['height']) == (round(1060 * scale), round(680 * scale)) else None),
-                     'shell respects 1060 by 680 logical minimum')
+    small = _minimum(ctx)
     _frame(ctx, 'after', COMPACT)
-    ctx.drag(_resize_point(ctx, small), edge)
+    ctx.drag(_resize_point(ctx, small), _resize_point(ctx, ctx.old_box))
 
 
 @recipe('shell.edge-resize', needs=('history-row',), timeout=180, red=_large_again)
 def edge_resize(ctx):
-    _row(ctx)
-    box = _in_default_size(ctx)
-    _frame(ctx, 'before')
-    edge = _resize_point(ctx, box)
-    ctx.old_box = box
-    ctx.drag(edge, (edge[0] - 600, edge[1] - 500))
+    ratio = _drag_inwards(ctx)
     ctx.break_here()
-    resized = ctx.wait(lambda: (g if ((g := ctx.geometry('history'))['width'], g['height']) != (box['width'], box['height']) else None), 'edge drag resizes shell')
-    scale = box.get('scale', 1)
-    ctx.expect(resized['width'] == round(1060 * scale) and resized['height'] == round(680 * scale), 'shell respects 1060 by 680 logical minimum')
+    _resized(ctx)
+    small = _minimum(ctx)
     ctx.call('ui.viewState')
     _frame(ctx, 'after', COMPACT)
-    new_edge = _resize_point(ctx, resized)
-    ctx.drag(new_edge, edge)
+    box = ctx.old_box
+    # Also exercise a free resize above the minimum, at a laptop half-tile size from
+    # halfTiledWindowFitsLaptopWidthsWithAllControlsInside, if it fits under the original corner.
+    for width, height in ((640, 760), (683, 720)):
+        target = round(width * ratio), round(height * ratio)
+        if target[0] <= box['width'] and target[1] <= box['height']:
+            tile = dict(small, width=target[0], height=target[1])
+            ctx.drag(_resize_point(ctx, small), _resize_point(ctx, tile))
+            small = _at_size(ctx, target, 'corner drag reaches the %d by %d half-tile size' % (width, height))
+            _frame(ctx, 'half-tile', None)
+            break
+    else:
+        ctx.note('neither laptop half-tile size fits within the opening window')
+    # Move inside the grip before pressing again on Hyprland (see _beside).
+    ctx.drag(_beside(_resize_point(ctx, small)), _beside(_resize_point(ctx, box)))
 
 
 def _window_buttons_ready(ctx):
