@@ -1,0 +1,138 @@
+name: Full harness contracts
+on:
+  pull_request:
+  push:
+    branches: [trunk]
+
+permissions: {}
+
+jobs:
+  full-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DESKTOP: 759a4a3cb1c9584af9589986552123f4074d54e8
+      LAB: 46053a4ac3686bcf47a367112a8cb1237e43623e
+      LAB_SHA256: 603059616ed8148fb29f619e2ca5b9e32171004adc35588141a2ba6206f22dba
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Stage public commits without checking out pull request code
+        shell: bash
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/inputs"
+          cd "$RUNNER_TEMP/inputs"
+          git init -q --bare -b source harness.git
+          git -C harness.git fetch -q --depth=1 --no-tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA:refs/heads/source"
+          # Review the socket path helper before moving this pin. It runs in the pod.
+          git init -q --bare desktop.git
+          git -C desktop.git fetch -q --depth=1 --no-tags \
+            https://github.com/putgd/put.gd-desktop.git "$DESKTOP"
+          curl --fail --silent --show-error --max-time 60 \
+            "https://raw.githubusercontent.com/putgd/lab/$LAB/lab.json" -o lab.json
+          echo "$LAB_SHA256  lab.json" | sha256sum --check
+
+      - name: Prepare a disposable Kubernetes cluster on the hosted runner
+        shell: bash
+        run: |
+          kind create cluster --name contracts --wait 120s \
+            --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          docker build --quiet -t harness:local -f - "$RUNNER_TEMP/inputs" <<'DOCKER'
+          FROM debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              bash chromium fontconfig fonts-dejavu-core fonts-liberation fonts-noto-core git iproute2 nodejs \
+              openssh-client procps python3-cryptography python3-dbus python3-gi gir1.2-glib-2.0 \
+              python3-pil python3-pytest python3-yaml qemu-utils tesseract-ocr tesseract-ocr-eng tzdata \
+              && useradd -u 1000 -d /tmp/home runner
+          COPY --chown=1000:1000 . /inputs/
+          USER 1000:1000
+          DOCKER
+          kind load docker-image --name contracts harness:local
+
+      - name: Run every Python contract without network or credentials
+        shell: bash
+        run: |
+          kubectl create -f - <<POD
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: contracts
+          spec:
+            restartPolicy: Never
+            activeDeadlineSeconds: 1500
+            automountServiceAccountToken: false
+            enableServiceLinks: false
+            securityContext:
+              fsGroup: 1000
+              seccompProfile: {type: RuntimeDefault}
+            # Only this fixed command can change networking. Finish before opening any input.
+            initContainers:
+              - name: loopback-only
+                image: harness:local
+                imagePullPolicy: Never
+                command: ["/usr/sbin/ip", "link", "set", "eth0", "down"]
+                securityContext:
+                  runAsUser: 0
+                  allowPrivilegeEscalation: false
+                  capabilities: {drop: [ALL], add: [NET_ADMIN]}
+                resources: &limits
+                  requests: {cpu: "2", memory: 3Gi}
+                  limits: {cpu: "2", memory: 3Gi}
+            containers:
+              - name: contracts
+                image: harness:local
+                imagePullPolicy: Never
+                # Guaranteed QoS keeps the inherited oom_score_adj low enough for the guard tests.
+                resources: *limits
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 1000
+                  runAsGroup: 1000
+                  readOnlyRootFilesystem: true
+                  allowPrivilegeEscalation: false
+                  capabilities: {drop: [ALL]}
+                volumeMounts:
+                  - {name: scratch, mountPath: /tmp}
+                env:
+                  - {name: CI, value: "true"}
+                  - {name: HOME, value: /tmp/home}
+                  - {name: PATH, value: /usr/bin:/bin}
+                command: ["/bin/bash", "-euo", "pipefail", "-c"]
+                args:
+                  - |
+                    umask 077
+                    mkdir /tmp/home
+                    test "\$(ip -o link show up | cut -d: -f2)" = " lo"
+                    git clone -q --no-local /inputs/harness.git /tmp/h
+                    cd /tmp/h
+                    test "\$(git rev-parse HEAD)" = "$GITHUB_SHA"
+                    # The retention tests create a 0755 sibling. The runner makes its report roots 0700.
+                    umask 022
+                    python3 -B contracts.py --collect-only --output /tmp/inventory
+                    python3 -B contracts.py --output /tmp/results \
+                      --desktop /inputs/desktop.git --desktop-commit "$DESKTOP" \
+                      --lab-json /inputs/lab.json --lab-sha256 "$LAB_SHA256"
+                    python3 -I - <<'PY'
+                    import json
+                    from pathlib import Path
+
+                    def inventory(folder):
+                        root = Path(folder)
+                        suites = json.loads((root / 'summary.json').read_text())['suites']
+                        return {s['suite']: set(json.loads((root / s['suite']).with_suffix('.json').read_text()))
+                                for s in suites}
+
+                    if inventory('/tmp/inventory') != inventory('/tmp/results'):
+                        raise SystemExit('Collected and executed test IDs differ')
+                    PY
+            volumes:
+              - name: scratch
+                emptyDir: {sizeLimit: 4Gi}
+          POD
+          # Never copy pod logs, JUnit or fixture data into the public job.
+          kubectl wait --timeout=26m --for=jsonpath='{.status.containerStatuses[0].state.terminated}' pod/contracts
+          test "$(kubectl get pod contracts -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}')" = 0
+
+      - name: Remove the cluster and its private reports
+        if: always()
+        run: kind delete cluster --name contracts
