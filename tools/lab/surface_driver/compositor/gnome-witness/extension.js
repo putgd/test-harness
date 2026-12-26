@@ -19,6 +19,7 @@ const XML = `<node><interface name="org.putgd.LabWitness">
 <method name="Desktop"><arg type="s" direction="out"/></method>
 <method name="HideOverview"><arg type="b" direction="out"/></method>
 <method name="Pick"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
+<method name="TrayPick"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
 <method name="Selector"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="Activate"><arg type="t" direction="in"/><arg type="b" direction="out"/></method>
 <method name="Taken"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
@@ -77,6 +78,7 @@ function pickedShellNodes(picked, x, y) {
 export default class LabWitness extends Extension {
     enable() {
         this._epoch = GLib.uuid_string_random();
+        this._trayActors = new WeakMap();
         this._serial = 0;
         this._grabs = [];
         this._signals = ['grab-op-begin', 'grab-op-end'].map(signal =>
@@ -174,6 +176,58 @@ export default class LabWitness extends Extension {
             global.display.ungrab_accelerator(id);
             return false;
         }));
+    }
+
+    // A popup lives outside the panel. Follow the open menu back to its
+    // actual panel button, even when a different indicator has the same text.
+    TrayPick(x, y) {
+        if (Main.sessionMode.isLocked || Main.overview.visible || Main.overview.animationInProgress)
+            return '{}';
+        const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        if (!picked?.mapped || !picked.visible || !picked.reactive || picked === global.stage)
+            return '{}';
+        for (let actor = picked; actor; actor = actor.get_parent()) {
+            if (actor instanceof Meta.WindowActor)
+                return '{}';
+        }
+        const inside = actor => actor?.mapped && actor.visible && (actor === picked || actor.contains(picked));
+        const owners = Object.values(Main.panel.statusArea).filter(button =>
+            button?.mapped && button.visible && Main.panel.contains(button) &&
+            (inside(button) || (button.menu?.isOpen && inside(button.menu.actor))));
+        if (owners.length !== 1)
+            return '{}';
+        const button = owners[0];
+        // AppIndicator owns one GDBusProxy for the registered item. Never
+        // infer its identity from a matching title, icon or status-area key.
+        const proxy = button._indicator?._proxy;
+        const owner = proxy?.get_name_owner?.();
+        const path = proxy?.get_object_path?.();
+        if (!owner || !path || !button.reactive || !button.menu?.actor)
+            return '{}';
+        // Picking the popup background must not authorize a disabled label beneath it.
+        let rowRect = null;
+        if (!inside(button)) {
+            let row = picked;
+            while (row && row !== button.menu.actor) {
+                const accessible = row.get_accessible?.();
+                if (accessible && Atk.Object.prototype.get_role.call(accessible) === Atk.Role.MENU_ITEM)
+                    break;
+                row = row.get_parent();
+            }
+            if (!row?.reactive || !row.mapped || !row.visible || row.sensitive === false || row === button.menu.actor)
+                return '{}';
+            rowRect = actorDescription(row).rect;
+        }
+        const identity = actor => {
+            if (!this._trayActors.has(actor))
+                this._trayActors.set(actor, GLib.uuid_string_random());
+            return this._trayActors.get(actor);
+        };
+        return JSON.stringify({pid: Number(GLib.file_read_link('/proc/self')), window: null,
+            owner, path, source: identity(button) + '/' + identity(button.menu.actor),
+            actor: identity(picked), icon: actorDescription(button), rowRect,
+            open: Boolean(button.menu?.isOpen),
+            part: inside(button) ? 'icon' : 'row', shell_nodes: pickedShellNodes(picked, x, y)});
     }
 
     Pick(x, y) {
