@@ -215,6 +215,21 @@ class SuitePlanTests(unittest.TestCase):
         with patch.object(recipe.function, 'made_for', lambda *_: False, create=True):
             self.assertEqual('gated', planner.classify(recipe, MINT)[0])
 
+    def test_drop_image_keeps_the_mapped_gesture_and_the_local_recipe_gates(self):
+        desktop = 'kubuntu-kde-wayland'
+        recipe, = run.discover('shell_window.drop_image')
+        self.assertEqual(recipe.interactions, ('shell.drop-image',))
+        self.assertTrue(recipe.desktop_drawn)
+        self.assertIsNotNone(recipe.red)
+        self.assertEqual('local', planner.classify(recipe, desktop)[0])
+        for changed in (replace(recipe, needs=('extra',)), replace(recipe, destinations=('local', 's3')),
+                        replace(recipe, timeout=planner.MAX_SECONDS + 1)):
+            self.assertNotEqual('local', planner.classify(changed, desktop)[0])
+        with patch.object(planner.suite, 'parked', return_value='under repair'):
+            self.assertEqual(('gated', 'under repair'), planner.classify(recipe, desktop))
+        for name in ('shell_window.button_layout', 'shell_window.in_app_notices'):
+            self.assertNotEqual('local', planner.classify(run.discover(name)[0], desktop)[0])
+
     def test_profiles_and_filters(self):
         self.assertIn('scroll.esc', self.local)
         for name in ('scroll.esc', 'selectors.bar_drag', 'selectors.selector_is_a_layer'):
@@ -227,7 +242,8 @@ class SuitePlanTests(unittest.TestCase):
                              recordings if '-hyprland-' in desktop else set(), desktop)
             self.assertEqual('physical', planner._classified(desktop)['hyprland.rotated_monitor'][0])
             self.assertTrue(pool.isdisjoint({'monitors.menus', 'settings_effects.unlock_at_startup',
-                                             'history_links.unlock_for_a_link', 'shell_window.drop_image'}))
+                                             'history_links.unlock_for_a_link'}))
+            self.assertEqual('shell_window.drop_image' in pool, desktop == 'kubuntu-kde-wayland', desktop)
             for name in pool:
                 self.assertFalse(planner.suite.parked(name, desktop, 'container'), (desktop, name))
             batch = planner.plan(desktop, 'PR', 'build')

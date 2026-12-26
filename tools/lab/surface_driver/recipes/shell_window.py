@@ -1,6 +1,6 @@
 """put.gd's main window among other things on the desktop: the desktop's button order, a picture from the file manager, and a resident that doesn't answer.
 
-Guests only: a desktop setting is changed and put back, and put.gd's own resident is stopped for some seconds.
+Only the picture drop can also run in a disposable Kubuntu Wayland container.
 """
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import functools
 import glob
 import io
 import json
+import os
 import re
 import shlex
 import time
 from contextlib import contextmanager, nullcontext
 
+from tools.lab import dolphin_window
 from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import RecipeFailed, Stopped, beside_the_failure, recipe
 from tools.lab.surface_driver.fixtures.base import Scope
@@ -29,10 +31,14 @@ value = Gio.Settings.new('{}').get_user_value('button-layout')
 print('' if value is None else value.get_string())"'''
 
 
-@contextmanager
 def _guest(ctx):
     if ctx.placement not in ('boat', 'guest') or not ctx.profile.get('guest') or ctx.target.physical:
         ctx.blocked('this check changes the desktop it runs on, so it needs a disposable guest')
+    return _scope(ctx)
+
+
+@contextmanager
+def _scope(ctx):
     scope = Scope(ctx)
     scope.initialize()
     try:
@@ -223,6 +229,65 @@ def _close_manager(ctx, role, folder):
     ctx.wait(lambda: not shown(), 'the file manager is closed again', timeout=15)
 
 
+DROP_DESKTOP = 'kubuntu-kde-wayland'
+
+
+def _drop_scope(ctx):
+    if ctx.destination != 'local':
+        ctx.blocked('the image drop only uses a local destination')
+    if ctx.host != 'container':
+        return _guest(ctx)
+    target = ctx.target
+    session = ctx.environment.get('target', {})
+    # _plasma_vnc checks the lab marker, run.guard_target's endpoint binding
+    # and the local loopback transport. A host label alone grants no input.
+    if not (ctx.placement == target.placement == 'native'
+            and ctx.desktop == ctx.profile.get('desktop') == target.info.get('profile') == DROP_DESKTOP
+            and not ctx.profile.get('guest') and target.physical and target._plasma_vnc() and target._created_root
+            and not os.path.lexists(target.run / 'qmp.sock')
+            and session.get('session_type') == ctx.profile.get('session') == 'wayland'
+            and 'KDE' in (session.get('desktop') or '').split(':')
+            and ctx.profile.get('compositor', {}).get('kind') == 'kwin-script'
+            and ctx.profile.get('file_manager') == {'process': 'dolphin', 'command': ['dolphin', '--new-window']}):
+        ctx.blocked('the container drop needs the private local Kubuntu Wayland desktop with Dolphin')
+    try:
+        dolphin_window.pod()
+    except (KeyError, OSError, ValueError):
+        ctx.blocked('the disposable tokenless Plasma Wayland lab job could not be verified')
+    if any(w['wm_class'] == 'org.kde.dolphin' for w in _kwin(ctx)['windows']):
+        ctx.blocked('a Dolphin window is already open on this desktop')
+    return _scope(ctx)
+
+
+def _kwin(ctx):
+    return ctx._probe('compositor_windows', {'compositor': ctx.profile['compositor']})
+
+
+def _dolphin_file(ctx, role, source, name):
+    """One selected file in the exact window of the process Scope launched."""
+    from .outcomes import _node_point
+    pid, wid = source['pid'], source['window_id']
+
+    def selected():
+        rows = ctx.accessible({**ONE, 'pid': pid, 'name': glob.escape(name)})
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        if (row.get('window_id') == wid and row.get('coordinate_space') == 'desktop' and not row.get('popup')
+                and row.get('rect') and min(row['rect'][2:]) > 0 and row['states'].get('selected')):
+            return row
+    node = ctx.wait(selected, 'one selected PNG in the owned Dolphin window', timeout=15)
+    box, icon = _node_point(ctx, role, node)
+    if box['pid'] != pid or box.get('window_id') != wid or box.get('head', 0) != 0:
+        ctx.blocked('the Dolphin window changed while locating the file')
+    snapshot = _kwin(ctx)
+    try:
+        dolphin_window.owner(snapshot, pid, wid)
+    except RuntimeError:
+        ctx.blocked('the expected active native Dolphin window on the Kubuntu output could not be verified')
+    return box, icon, []
+
+
 @recipe('shell.drop-image', desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def drop_image(ctx):
@@ -232,30 +297,53 @@ def drop_image(ctx):
     manager = ctx.profile.get('file_manager')
     if not manager:
         ctx.blocked('this check knows no file manager on this desktop')
-    with _guest(ctx) as scope:
+    container = ctx.host == 'container'
+    with _drop_scope(ctx) as scope:
         picture, data = _picture()
         folder, name = 'pictures-' + re.sub('[^a-z0-9]', '', scope.token.lower())[:8], 'dropped.png'
         scope.write(scope.root + '/' + folder + '/' + name, data)
-        settings = ctx.call('settings.get')['document']
+        current = ctx.call('settings.get')
+        settings = current['document']
+        if container and (current.get('metadata', {}).get('path') != ctx.target.root + '/config/putgd/config.json'
+                          or settings.get('profiles') != []):
+            ctx.blocked('the image drop needs the private profile without provider accounts')
         scope.defer("put.gd's settings", lambda: scope.save(settings), priority=40, guest_only=True)
         scope.patch({'actions': {'edit': {'destination': 'local', 'profileId': None}}, 'archive': {'keepUploads': True}})
         ctx.view('ui.show', {'view': 'history'})
-        history._wait_window(ctx, 'history')
-        if manager.get('quit'):
+        original = history._wait_window(ctx, 'history')
+        if not container and manager.get('quit'):
             ctx.shell(shlex.join(manager['quit']))
-        scope.launch(manager['command'] + [scope.root + '/' + folder], name='file-manager')
+        path = scope.root + '/' + folder
+        args = ['--select', path + '/' + name] if container else [path]
+        process = scope.launch(manager['command'] + args, name='file-manager')
         role, windows = 'drop-file-manager', ctx.profile.get('windows', {})
-        ctx.profile['windows'] = {**windows, role: {'title': re.escape(folder), **manager.get('window', {})}}
+        spec = {'accessible': {'pid': process['pid'], 'owned': True}} if container else manager.get('window', {})
+        ctx.profile['windows'] = {**windows, role: {'title': re.escape(folder), **spec}}
         scope.defer('file manager input role', lambda: ctx.profile.__setitem__('windows', windows))
 
-        scope.defer('file manager window', lambda: _close_manager(ctx, role, folder), priority=100, guest_only=True)
-        history._wait_window(ctx, role)
+        # In a container Scope.stop closes just our PID and start time. Never
+        # send a close key to a window found by folder title during cleanup.
+        if not container:
+            scope.defer('file manager window', lambda: _close_manager(ctx, role, folder), priority=100, guest_only=True)
+        source = history._wait_window(ctx, role)
+        if container and (source['pid'] != process['pid'] or not source.get('window_id')):
+            ctx.blocked('Dolphin did not open the fixture in the process we launched')
 
         def places():
             """Where the picture is, and the edit button if the file manager doesn't cover it."""
-            _, _, button = history._window_node(ctx, 'history', EDIT)
-            box, icon, ctx.leaves_at = _file(ctx, scope, role, name, manager, button)
-            covered = all(box[at] - 10 <= value < box[at] + box[size] + 10 for value, at, size in zip(button, ('x', 'y'), ('width', 'height')))
+            target, edit, button = history._window_node(ctx, 'history', EDIT)
+            if container:
+                if (target.get('head', 0) != 0 or not target.get('window_id') or edit.get('window_id') != target['window_id']
+                        or any(target[k] != original.get(k) for k in ('pid', 'window_id'))):
+                    ctx.blocked('the edit button is not on the owned History window')
+                box, icon, ctx.leaves_at = _dolphin_file(ctx, role, source, name)
+                point = ctx._global_point(*button, 0)
+            else:
+                box, icon, ctx.leaves_at = _file(ctx, scope, role, name, manager, button)
+                point = button
+            covered = all(box[at] - 10 <= value < box[at] + box[size] + 10 for value, at, size in zip(point, ('x', 'y'), ('width', 'height')))
+            if container and not covered:
+                ctx._guard(window='history', geometry=target, point=point, looks_only=True)
             return icon, None if covered else button
         ctx.focus(role, raise_window=False)
         if manager.get('view_keys'):
@@ -295,9 +383,16 @@ def drop_image(ctx):
         held = lambda: in_turn.picture(ctx, 'just-before-the-drop', seen.screen(ctx))
         ctx.focus(role, raise_window=False)
         ctx.frame('two-windows')
-        # Red: looked at before the drag.
-        in_turn.act(ctx, lambda: (ctx.focus(role, raise_window=False), ctx.drag(icon, button, steps=40, leaves=True, held=held,
-                                                                                          through=[(x, y) for x, _ in ctx.leaves_at for y in (icon[1], button[1])])), opened, shows=shows)
+
+        def drag():
+            ctx.focus(role, raise_window=False)
+            # The frame or the red run's wait can outlive the original layout.
+            start, end = places() if container else (icon, button)
+            if not end:
+                ctx.blocked('Dolphin now covers the edit button')
+            ctx.drag(start, end, steps=40, leaves=True, held=held,
+                     through=[(x, y) for x, _ in ctx.leaves_at for y in (start[1], end[1])])
+        in_turn.act(ctx, drag, opened, shows=shows)
         ctx.frame('after')
     in_turn.end(ctx)
 
