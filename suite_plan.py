@@ -18,6 +18,7 @@ from pathlib import Path
 
 from tools.lab.map_suite import suite
 from tools.lab.surface_driver import profiles, run
+from tools.lab.surface_driver.recipes import scroll_pane
 from tools.lab.surface_map import automated
 
 ROOT = Path(__file__).resolve().parent
@@ -42,6 +43,7 @@ LOCAL_RECIPES = {
     'hyprland.record_window': ('every-monitor',),
     'menu_shortcut.closes_tray_menu': (),
     'scroll_inside.no_room': ('scroll',),
+    **{name: ("scroll",) for name in scroll_pane.TRIALS},
     'settings_effects.archive_root': ('diagnostics-upload',),
     'settings_effects.capture_after_upload': ('diagnostics-upload',),
     'settings_effects.capture_keep_copies': ('diagnostics-upload',),
@@ -308,6 +310,12 @@ def inventory(desktop, tier='pr', seed='0'):
         drivers.append(dict(row(r.name, *decisions[r.name], actions),
                             destinations=list(r.destinations), needs=list(r.needs), checks=list(r.checks),
                             timeout=r.timeout if isinstance(r.timeout, (int, float)) and math.isfinite(r.timeout) else None))
+    # Private source checks accept exact local IDs from this inventory. Keep
+    # these issue trials out of the registry, the rotation and the map.
+    if desktop in scroll_pane.PROFILES:
+        for r in scroll_pane.TRIALS.values():
+            drivers.append(dict(row(r.name, *classify(r, desktop), ()), destinations=list(r.destinations),
+                                needs=list(r.needs), checks=[], timeout=r.timeout))
     for name in sorted(claims.keys() - decisions.keys()):
         if name == 'update.feeds-agree':
             kind, reason = 'gated', 'Reads public release feeds outside the desktop.'
