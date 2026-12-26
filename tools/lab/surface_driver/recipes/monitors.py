@@ -657,9 +657,9 @@ def _afterwards(ctx, counted=True):
             (_nothing_over, (('afterwards a page on monitor 1 gets every click and key', selector, lambda: _cancel(ctx, left[0])),
                              ('afterwards nothing lies over monitor 2', lambda: setattr(ctx, 'bar', 1), lambda: setattr(ctx, 'bar', None)))),
             *(((_nothing_more, (('no other capture was started', another, lambda: None),
-                                ("the save folder has this check's pictures", *leave('touch ' + extra, 'rm -f ' + extra)))),) if counted else ()),
+                                ("the save folder has this check's pictures", *leave('touch ' + extra, 'rm -- ' + extra)))),) if counted else ()),
             (_no_work_files, (('no work file is left', *leave('mkdir ' + folder, 'rmdir ' + folder)),
-                              ('no work file is left', *leave('touch ' + hidden, 'rm -f ' + hidden))))):
+                              ('no work file is left', *leave('touch ' + hidden, 'rm -- ' + hidden))))):
         if ctx.red and look is _no_window and ctx.mine['windows'] is None:
             continue   # nothing lists windows on this desktop
         for words, spoil, mend in breaks if ctx.red else breaks[:1]:
@@ -1155,7 +1155,9 @@ def drag_across(ctx):
     with _keys(ctx, regionSelectionMode='live') as wall:
         first = wall.monitors[0]
         drags = [('the region on monitor %d' % (head + 1), head, [m['x'] + 240, m['y'] + 200, 301, 203]) for head, m in enumerate(wall.monitors)]
-        drags.append(('the region dragged across both monitors', 0, [first['x'] + 1000, 300, 700, 200]))
+        # Keep the original 280 pixels on the left even on the wider virtual outputs.
+        seam = first['x'] + first['width']
+        drags.append(('the region dragged across both monitors', 0, [seam - 280, 300, 700, 200]))
 
         def look():
             for name, head, rect in drags:

@@ -14,6 +14,7 @@ from ..critical import armed, critical, entry
 from .base import Scope
 from .checks_keyring import BUS, HOME, checks_job, require
 from .resident import identity
+from . import virtual_outputs
 
 LAYOUT = 'shell_window.button_layout'
 NOTICES = 'shell_window.in_app_notices'
@@ -68,7 +69,12 @@ def _job(run, target, recipe):
                 and not any(value and (name.upper().startswith('AWS_') or name.upper() in
                             ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'KUBECONFIG')) for name, value in os.environ.items()),
                 'the notification burst needs a dedicated Kubuntu Wayland job without provider or proxy settings')
-    require(recipe.name in NEEDS and recipe.needs == NEEDS[recipe.name] and recipe.destinations == ('local',)
+    if recipe.name in virtual_outputs.RECIPES:
+        virtual_outputs.check_job(run, settings)
+        needs = ('two-monitors',)
+    else:
+        needs = NEEDS.get(recipe.name)
+    require(needs is not None and recipe.needs == needs and recipe.destinations == ('local',)
             and settings.keys() <= {'profile', 'recipes', 'red', 'resultsId', 'privateSource', 'gpu', 'collectionSeconds'}
             and settings['recipes'] == recipe.name and type(run.red) is bool
             and not getattr(run, 'guest', None) and not target._lock and target.physical.endpoint == 'local', REASON)
