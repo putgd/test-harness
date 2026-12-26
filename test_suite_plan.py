@@ -304,6 +304,16 @@ class SuitePlanTests(unittest.TestCase):
             self.assertEqual(planner.classify(recipe, desktop)[0] == 'local', desktop == MINT)
             self.assertNotIn(recipe.name, planner._pool(desktop))
 
+    def test_reference_requirements_do_not_change_local_eligibility(self):
+        required = {'editor.held_modifiers', 'editor.ctrl_cursor', 'editor.mouse_pan',
+                    'editor.tool_line', 'history.categories'}
+        for desktop in (MINT, 'debian-kde-wayland'):
+            rows = planner.inventory(desktop)['recipes']
+            self.assertEqual({r['id'] for r in rows if r.get('requiresReference') is True}, required)
+            self.assertTrue(all('requiresReference' not in r for r in rows if r['id'] not in required))
+        self.assertTrue(set(planner.editor_input.RECIPES) <= self.local)
+        self.assertNotIn('requiresReference', self.recipes['settings_folders.config_file'])
+
     def test_shift_wheel_and_line_are_dedicated_mint_checks(self):
         for name in ('editor.mouse_pan', 'editor.tool_line'):
             recipe, = run.discover(name)

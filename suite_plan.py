@@ -27,6 +27,11 @@ LAB = ROOT.parent / 'lab/lab.json'
 LIMITS = {'pr': 2, 'commit': 4, 'nightly': 30, 'weekly': 32, 'stable': 64}
 MAX_SECONDS = 600
 
+# These dedicated jobs always ask for a reference frame when they open
+# the editor or history. Absence from this set makes no promise about
+# later steps. The driver still refuses any missing reference at runtime.
+REFERENCE_REQUIRED = frozenset((*editor_input.RECIPES, 'history.categories'))
+
 # Only these lanes use private test data and local or loopback destinations
 # in normal mode, subject to the exclusions below. New lanes need review.
 LOCAL_LANES = set("""
@@ -329,6 +334,7 @@ def inventory(desktop, tier='pr', seed='0'):
     for r in _recipes():
         actions = _driver_actions(r, declared)
         drivers.append(dict(row(r.name, *decisions[r.name], actions),
+                            **({'requiresReference': True} if r.name in REFERENCE_REQUIRED else {}),
                             destinations=list(r.destinations), needs=list(r.needs), checks=list(r.checks),
                             timeout=r.timeout if isinstance(r.timeout, (int, float)) and math.isfinite(r.timeout) else None))
     # Private source checks accept exact local IDs from this inventory. Keep
