@@ -3850,6 +3850,20 @@ class NotificationFilter:
         self.server, self.sender_owned = server, sender_owned
         self.pending, self.ids, self.given = {}, set(), set()
 
+    def filtered(self, block, burst_errors=False):
+        """Never forward an error name, message, or other raw error fields."""
+        if burst_errors and block.startswith('error '):
+            header = block.split('\n', 1)[0]
+            sender = re.search(r'\bsender=(\S+)', header)
+            destination = re.search(r'\bdestination=(:\d+\.\d+)\s', header)
+            serial = re.search(r'\breply_serial=(\d+)(?:\s|$)', header)
+            if sender and sender[1] == self.server and destination and serial:
+                key = destination[1], serial[1]
+                if self.pending.pop(key, None):
+                    return 'notify-error %s %s\n' % key
+            return ''
+        return block if self.keep(block) else ''
+
     def keep(self, block):
         header = block.split('\n', 1)[0]
         sender = re.search(r'\bsender=(\S+)', header)
@@ -4008,14 +4022,16 @@ def notification_monitor(query):
              "type='method_call',interface='" + NOTIFY_INTERFACE + "',member='CloseNotification'",
              "type='method_return',sender='" + query['server'] + "'",
              "type='signal',interface='" + NOTIFY_INTERFACE + "',sender='" + query['server'] + "'"]
+    if query.get('burst_errors'):
+        rules.append("type='error',sender='" + query['server'] + "'")
     child = subprocess.Popen(['dbus-monitor', '--session', *rules], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, preexec_fn=ending_with_this_process())
     children.append(child)
     buffer, block = b'', []
     def flush():
-        if block and keeper.keep(''.join(block)):
+        if block and (safe := keeper.filtered(''.join(block), query.get('burst_errors'))):
             with lock:
-                kept.append(''.join(block).encode()[:65536])
+                kept.append(safe.encode()[:65536])
         block.clear()
     while True:
         # dbus-monitor ends a message only by starting the next one; an idle

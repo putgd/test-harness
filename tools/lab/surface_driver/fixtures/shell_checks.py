@@ -1,4 +1,4 @@
-"""Admission and native pod fixtures for the two disruptive shell checks."""
+"""Admission and native pod fixtures for disruptive shell checks."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -17,7 +17,8 @@ from .resident import identity
 
 LAYOUT = 'shell_window.button_layout'
 NOTICES = 'shell_window.in_app_notices'
-NEEDS = {LAYOUT: (), NOTICES: ('destinations',)}
+BURST = 'tray.in_flight_limit'
+NEEDS = {LAYOUT: (), NOTICES: ('destinations',), BURST: ()}
 RUNTIME = Path('/run/user/1000')
 REASON = 'expected a fresh local checks pod dedicated to this shell check'
 
@@ -54,6 +55,12 @@ def _desktop():
 
 def _job(run, target, recipe):
     settings = checks_job(run, target, REASON)
+    if recipe.name == BURST:
+        require(run.desktop == 'kubuntu-kde-wayland' and 'privateSource' not in settings
+                and not getattr(run, '_live_admitted', False) and not getattr(run, 'boat_id', None)
+                and not any(value and (name.upper().startswith('AWS_') or name.upper() in
+                            ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'KUBECONFIG')) for name, value in os.environ.items()),
+                'the notification burst needs a dedicated Kubuntu Wayland job without provider or proxy settings')
     require(recipe.name in NEEDS and recipe.needs == NEEDS[recipe.name] and recipe.destinations == ('local',)
             and settings.keys() <= {'profile', 'recipes', 'red', 'resultsId', 'privateSource', 'gpu', 'collectionSeconds'}
             and settings['recipes'] == recipe.name and type(run.red) is bool

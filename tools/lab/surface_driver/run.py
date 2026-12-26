@@ -82,16 +82,48 @@ def native_endpoint(kind, address):
     return True
 
 
-def step_timeout(target, default):
-    """A transport step's seconds, clipped to the target's open release budget."""
+def step_timeout(target, default, deadline=None):
+    """Clip each transport step to both release and startup budgets."""
     budget = getattr(target, 'io_timeout', None)
-    return budget(default) if budget else default
+    seconds = budget(default) if budget else default
+    if deadline is None:
+        return seconds
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    return min(seconds, left)
 
 
-def verify_physical_endpoints(target):
+class NeonBindingError(RecipeBlocked):
+    """A fixed category from the local verifier, safe for the admission receipt."""
+
+
+class NoVncListener(NeonBindingError):
+    """Only a successful, completely empty port query can report absence."""
+
+
+def check_neon_listeners(reply, accepted):
+    # ss filters by port. Never discard an unexpected address or a row
+    # without an owner just because another row names a plausible PID.
+    if reply.stderr:
+        raise NeonBindingError('listener probe failed')
+    if reply.stdout == '':
+        raise NoVncListener('no listener')
+    for line in reply.stdout.splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) < 5 or fields[0] != 'LISTEN' or fields[3] not in accepted:
+            raise NeonBindingError('unexpected listener address')
+        if len(fields) != 6 or 'pid=' not in fields[5]:
+            raise NeonBindingError('listener PID unavailable')
+        if not re.fullmatch(r'users:\(\("x11vnc",pid=[1-9][0-9]*,fd=[0-9]+\)\)', fields[5].strip()):
+            raise NeonBindingError('unexpected or ambiguous listener owner')
+
+
+def verify_physical_endpoints(target, *, neon=False, deadline=None):
     """Bind local listeners to the pinned SSH host, never trust a port/path label."""
     from tools.lab import desktop_lock
     config = target.physical.config
+    reason = 'invalid endpoint configuration'
     try:
         port = config['vnc_port']
         if type(port) is not int or not 1024 <= port <= 65535:
@@ -99,9 +131,17 @@ def verify_physical_endpoints(target):
         remote_vnc = 5901 if config['host'] == '192.168.68.70' or config['host'] in ('127.0.0.1', '::1') else 5900
         endpoints = [('vnc', '127.0.0.1:'+str(port), '127.0.0.1:'+str(port)+':127.0.0.1:'+str(remote_vnc))]
         socket = target.run / 'qmp.sock'
-        if socket.is_symlink():
+        if neon:
+            reason = 'input socket probe failed'
+            try:
+                socket.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise NeonBindingError('unexpected input socket')
+        elif socket.is_symlink():
             raise ValueError('indirect input socket')
-        if socket.exists():
+        elif socket.exists():
             info = socket.stat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
                 raise ValueError('input socket is not owned')
@@ -110,21 +150,29 @@ def verify_physical_endpoints(target):
                 raise ValueError('unknown remote account')
             endpoints.append(('input', str(socket), str(socket)+':/run/user/'+uid+'/putgd-lab-input.sock'))
         for kind, address, forward in endpoints:
+            reason = 'listener probe failed'
             command = ['ss', '-H', '-ltnp', 'sport = :'+str(port)] if kind == 'vnc' else ['ss', '-H', '-lxnp']
             reply = subprocess.run(command, check=True, capture_output=True, text=True,
-                                   timeout=step_timeout(target, 10))
+                                   timeout=step_timeout(target, 10, deadline))
             accepted = {address}     # a desktop in a container shows its screen to the cluster too, not only to itself
             if kind == 'vnc' and config['host'] in ('127.0.0.1', '::1') and desktop_lock.in_container():
                 accepted |= {'0.0.0.0:'+str(port), '[::]:'+str(port), '*:'+str(port)}
+            if neon:
+                check_neon_listeners(reply, accepted)
             lines = [line for line in reply.stdout.splitlines() if accepted & set(line.split())]
             pids = {pid for line in lines for pid in re.findall(r'pid=(\d+)', line)}
+            reason = 'missing or multiple listener PIDs'
             if len(pids) != 1:
                 raise ValueError('listener owner unavailable or ambiguous')
             process = Path('/proc') / pids.pop()
+            reason = 'listener process unavailable'
             if process.stat().st_uid != os.getuid():
+                reason = 'wrong listener UID'
                 raise ValueError('listener is not owned')
             arguments = [value.decode() for value in (process/'cmdline').read_bytes().split(b'\0') if value]
             executable = (process/'exe').readlink().name.lower()
+            if neon and executable != 'x11vnc':
+                raise NeonBindingError('unexpected listener executable')
             if executable == 'ssh':
                 options, rest = getopt.getopt(arguments[1:], '1246AaCfGgKkMNnqsTtVvXxYyB:b:c:D:E:e:F:I:i:J:L:l:m:O:o:p:Q:R:S:W:w:')
                 values = dict(options)
@@ -169,9 +217,10 @@ def verify_physical_endpoints(target):
             else:
                 # Direct listeners are allowed only when the pinned SSH host
                 # is this runner, and the listener is a native desktop server.
+                reason = 'boot identity unavailable or mismatched'
                 boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
                 if not boot or target.physical.ssh(target.run, 'cat /proc/sys/kernel/random/boot_id',
-                                                  timeout=step_timeout(target, 60)).strip() != boot:
+                                                  timeout=step_timeout(target, 60, deadline)).strip() != boot:
                     raise ValueError('direct listener is on a different host')
                 if kind == 'vnc':
                     if executable not in ('x11vnc', 'x0vncserver', 'x0tigervnc', 'w0vncserver', 'wayvnc'):
@@ -182,6 +231,8 @@ def verify_physical_endpoints(target):
                     raise ValueError('unverified host-input server')
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, UnicodeError, getopt.GetoptError,
             subprocess.SubprocessError, lab.LabError) as error:
+        if neon:
+            raise NeonBindingError(reason) from None
         raise RecipeBlocked('physical VNC/input endpoint binding cannot be verified') from error
 
 
@@ -212,6 +263,59 @@ def endpoint_hosts(settings):
 def guard_physical_endpoints(target):
     verify_physical_endpoints(target)
     target._verify_endpoints = lambda: verify_physical_endpoints(target)
+
+
+def neon_checks_pod(args, target):
+    if (getattr(args, 'desktop', None) != 'neon-kde-wayland' or args.package != 'appimage'
+            or args.campaign != 'map-suite' or target.physical.endpoint != 'local'):
+        return False
+    from tools.lab.surface_driver.fixtures.checks_keyring import checks_pod
+    try:
+        job = checks_pod(args, target, 'unverified checks pod')
+    except RecipeBlocked:
+        return False  # No startup grace. The ordinary one-shot proof still applies.
+    return (job.keys() <= {'profile', 'recipes', 'red', 'resultsId', 'gpu', 'collectionSeconds'}
+            and args.recipes in job['recipes'].split(','))
+
+
+def reflector_state(target, deadline):
+    """Read only two systemd properties. Never quote the unit, its logs or probe output."""
+    try:
+        reply = subprocess.run(['systemctl', '--user', 'show', '-p', 'ActiveState', '-p', 'SubState',
+                                'lab-vnc-share.service'], check=True, capture_output=True, text=True,
+                               timeout=step_timeout(target, 1, deadline))
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return 'unknown'
+    states = (('activating', 'start-pre'), ('activating', 'start'), ('activating', 'start-post'),
+              ('activating', 'auto-restart'), ('active', 'running'), ('failed', 'failed'), ('inactive', 'dead'))
+    for active, sub in states:
+        if not reply.stderr and sorted(reply.stdout.splitlines()) == ['ActiveState='+active, 'SubState='+sub]:
+            return active + '/' + sub
+    return 'unknown'
+
+
+def guard_neon_endpoints(target):
+    """A reflector restart takes one second. Never retry an observed listener or an input operation."""
+    deadline = time.monotonic() + 6
+    while True:
+        try:
+            verify_physical_endpoints(target, neon=True, deadline=deadline)
+        except RecipeBlocked as error:
+            state = reflector_state(target, deadline)
+            category = error.reason if isinstance(error, NeonBindingError) else 'endpoint probe failed'
+            reason = 'physical VNC/input endpoint binding cannot be verified (%s, reflector %s)' % (category, state)
+            if not isinstance(error, NoVncListener) or not state.startswith('activating/'):
+                raise RecipeBlocked(reason) from None
+            left = deadline - time.monotonic()
+            if left > 0.25:
+                time.sleep(0.25)
+                if time.monotonic() < deadline:
+                    continue
+            raise RecipeBlocked(reason + ' after startup timeout') from None
+        if time.monotonic() >= deadline:
+            raise RecipeBlocked('physical VNC/input endpoint binding cannot be verified before startup timeout')
+        target._verify_endpoints = lambda: verify_physical_endpoints(target, neon=True)
+        return
 
 
 def resolve_boat_cli():
@@ -264,7 +368,10 @@ def guard_target(args, target):
         if args.host == 'container' and args.placement == 'native' and desktop_lock.in_container():
             if config.get('transport') != 'local' or config.get('host') not in ('127.0.0.1', '::1'):
                 raise RecipeBlocked('container host-profile must use local transport on loopback')
-            guard_physical_endpoints(target)
+            if neon_checks_pod(args, target):
+                guard_neon_endpoints(target)
+            else:
+                guard_physical_endpoints(target)
             return
         if args.host == 'boat' and args.placement == 'boat':
             prove_boat_head(target, args.boat_id, args.boat_cli)
