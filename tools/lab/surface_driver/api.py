@@ -180,8 +180,9 @@ class Context:
         """Optionally select the catalog state used to resolve this window's controls."""
         raise NotImplementedError
 
-    def click(self, control: str, window: str, button: str = 'left', offset: Optional[tuple] = None) -> None:
+    def click(self, control: str, window: str, button: str = 'left', offset: Optional[tuple] = None, *, expected: Optional[dict] = None) -> None:
         """Click a control resolved from the current build's NAME.controls.json, mapped onto the live window.
+        With expected, require the same owned AT-SPI target and bounds at dispatch.
 
         A profile's live_controls {control: {name, role}} names a control that no
         catalog exports (a view's rows): the live row with exactly that

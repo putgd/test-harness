@@ -80,6 +80,152 @@ def default_destination(ctx):
     _folder(ctx, None, 'without a destination nothing is uploaded again')
 
 
+def _inspect_exception(ctx, inherited, control=None):
+    """Inspect never opens a page. Its rows include the cards below the fold."""
+    page = ctx.call('ui.settingsPage', {'action': 'inspect'})
+    if page.get('page') != 'Output' or page.get('current') is not True or not page.get('columns'):
+        ctx.blocked('Save & share is not the visible Settings page', issue=856)
+    cards = [card['rows'] for card in page['cards'] if any(r.get('in') == 'captureExceptionDesktop' for r in card['rows'])]
+    headers = [r for rows in cards for r in rows if r.get('in') == 'captureExceptionDesktop']
+    if len(headers) > 1 or (headers and headers[0].get('label') != 'Capture desktop'):
+        ctx.blocked('Capture desktop exception header is ambiguous or inconsistent', issue=856)
+    state = settings.state(ctx).get('settings', {})
+    routing = state.get('captureRouting', {})
+    desktop = routing.get('desktop', {})
+    if state.get('section') != 'Output' or routing.get('default', {}).get('profileId') != 'surface-first':
+        return 'Save & share has not reported the first destination as the default'
+    if desktop.get('inherited') is not inherited:
+        return 'Capture desktop routing did not change as expected, card ' + ('present' if headers else 'absent')
+    if inherited:
+        return 'Capture desktop card is still present' if headers else None
+    if not headers:
+        return 'Capture desktop exception card is absent from Save & share'
+    if control != 'profileDesktop' and desktop.get('profileId') != 'surface-second':
+        return 'Capture desktop did not report the second destination'
+    if control == 'removeDesktopException':
+        matches = [b for b in headers[0].get('buttons', ()) if b.get('name') == control]
+    else:
+        matches = [r for r in cards[0] if r.get('control') == control]
+        if any(r.get('in') != 'captureEditorDesktop' or r.get('kind') != 'choice' for r in matches):
+            ctx.blocked('Wrong exception editor or control type for ' + control, issue=856)
+    if len(matches) > 1:
+        ctx.blocked('Duplicate Capture desktop control in Settings: ' + control, issue=856)
+    if not matches:
+        return 'Capture desktop card is missing ' + control
+    if matches[0].get('enabled') is not True:
+        return 'Capture desktop control is disabled: ' + control
+    return None
+
+
+def _confirm_exception(ctx, inherited, control=None):
+    for _ in range(12):
+        reason = _inspect_exception(ctx, inherited, control)
+        if not reason:
+            ctx.note('Capture desktop inherits the default' if inherited else 'Capture desktop exception contains ' + control)
+            return
+        time.sleep(.2)
+    ctx.blocked(reason, issue=856)
+
+
+def _exception_pane(ctx, rows, geometry):
+    """Find the viewport enclosing the taller page body, using placed controls only.
+
+    Qt calls the viewport a filler. Unplaced rows have window-relative ancestors,
+    so they cannot establish a desktop wheel point.
+    """
+    panes = set()
+    for row in rows:
+        if (row.get('owned') is not True or row.get('pid') != geometry['pid'] or
+                not row.get('rect') or not row.get('showing') or row.get('popup') or
+                row.get('window_id') != geometry['window_id'] or row.get('coordinate_space') != 'desktop' or
+                'captureExceptions' not in (row.get('accessibleId') or '').split('.')):
+            continue
+        parents = [p for p in row['ancestors'] if p['role'] not in ('application', 'desktop frame')]
+        if any(p.get('pid') != geometry['pid'] for p in parents):
+            ctx.blocked('Settings scroll pane has a different owner', issue=856)
+        for parent, child in zip(parents, parents[1:]):
+            if parent['role'] not in ('scroll pane', 'viewport', 'filler') or not parent.get('rect') or not child.get('rect'):
+                continue
+            x, y, w, h = parent['rect']
+            _, body_y, _, body_height = child['rect']
+            if body_height > h > 0 and w > 48 and body_y <= y and y+h <= body_y+body_height:
+                panes.add((x, y, w, h, child['rect'][1]))
+                break
+    if len(panes) != 1:
+        ctx.blocked('Capture desktop has no unique live Settings scroll viewport', issue=856)
+    return panes.pop()
+
+
+def _exception_click(ctx, owner, control, index=None):
+    """Scroll only the Output page. The ordinary click resolves and guards the same object again."""
+    _confirm_exception(ctx, False, control)
+    seen = set()
+    for step in range(20):
+        geometry = ctx.geometry('settings')
+        if not owner[0] or not owner[1] or (geometry.get('pid'), geometry.get('window_id')) != owner:
+            ctx.blocked('Settings owner changed during exception lookup', issue=856)
+        ctx.focus('settings')
+        query = {'owned': True, 'pid': owner[0], 'window': 'put.gd', 'visible': True}
+        rows = ctx.accessible(dict(query, role='combo box'))
+        if index is None:
+            rows += ctx.accessible(dict(query, role='push button'))
+        targets = [r for r in rows if r.get('objectName') == control]
+        if len(targets) > 1:
+            ctx.blocked('Duplicate accessible Capture desktop control: ' + control, issue=856)
+        x, y, w, h, offset = _exception_pane(ctx, rows, geometry)
+        if not (geometry['x'] <= x and x+w <= geometry['x']+geometry['width'] and
+                geometry['y'] <= y and y+h <= geometry['y']+geometry['height']):
+            ctx.blocked('Settings scroll pane is outside its window', issue=856)
+        target = targets[0] if targets else {}
+        rect = target.get('rect') or target.get('unclipped_rect')
+        ctx.note(f'{control} step {step}, pane {[x, y, w, h]}, page y {offset}, target {rect}')
+        if target:
+            path = (target.get('accessibleId') or '').split('.')
+            branch = ['captureExceptions', 'captureExceptionDesktop']
+            if index is not None:
+                branch.append('captureEditorDesktop')
+            roles = ('combo box',) if index is not None else ('button', 'push button')
+            if (target.get('owned') is not True or target.get('pid') != owner[0] or target.get('popup')
+                    or target.get('role') not in roles or target.get('enabled') is not True or path[-1] != control
+                    or not any(path[i:i+len(branch)] == branch for i in range(len(path)))):
+                ctx.blocked('Unverified Capture desktop control or card: ' + control, issue=856)
+            if not rect or min(rect[2:]) <= 0:
+                ctx.blocked('Capture desktop control has no desktop bounds: ' + control, issue=856)
+            left, top, width, height = rect
+            if left < x or left+width > x+w or height > h:
+                ctx.blocked('Capture desktop control cannot fit in the pane: ' + control, issue=856)
+            if y <= top and top+height <= y+h:
+                if (not target.get('rect') or not target.get('showing') or target.get('window_id') != owner[1]
+                        or target.get('coordinate_space') != 'desktop'
+                        or not any(a.get('rect') == [x, y, w, h] for a in target['ancestors'])):
+                    ctx.blocked('Capture desktop control is not placed in the owned pane: ' + control, issue=856)
+                # The probe checks every clipping ancestor again before the compositor hit test.
+                _confirm_exception(ctx, False, control)
+                ctx.click(control, window='settings', expected=target)
+                if index is not None:
+                    ctx.keys('Esc')
+                    focused = ctx.accessible({'owned': True, 'pid': owner[0], 'visible': True, 'showing': True,
+                                              'role': 'combo box', 'states': {'focused': True}})
+                    if len(focused) != 1 or any(focused[0].get(k) != target[k] for k in
+                                                ('window_id', 'a11y_bus', 'a11y_path', 'objectName')):
+                        ctx.blocked('Capture desktop choice did not receive focus: ' + control, issue=856)
+                    ctx.keys('Alt+Down', 'Home', *('Down',) * index, 'Return', 'Tab')
+                    ctx.frame('keys-after-' + control)
+                return
+        # An offscreen rectangle tells us which way to scroll, never where to click.
+        if offset in seen or step == 19:
+            break
+        seen.add(offset)
+        _confirm_exception(ctx, False, control)
+        if ctx.geometry('settings') != geometry:
+            ctx.blocked('Settings window changed before scrolling', issue=856)
+        scale = geometry.get('scale', 1)
+        ctx.scroll(round((x+w-24-geometry.get('screen_x', 0))*scale),
+                   round((y+h/2-geometry.get('screen_y', 0))*scale),
+                   3 if rect and rect[1] < y else -3, head=geometry.get('head'))
+    ctx.blocked('Capture desktop control remained ' + ('clipped: ' if target else 'absent from AT-SPI: ') + control, issue=856)
+
+
 @recipe('capture.exceptions', timeout=600, red=in_turn.red)
 @in_turn.check
 def exceptions(ctx):
@@ -89,16 +235,29 @@ def exceptions(ctx):
     _open(ctx)
     patch(ctx, {'captureDefaults': {'destination': 'upload', 'profileId': 'surface-first'}})
     _folder(ctx, 'first', 'at first a desktop capture goes to the default')
+    inspect = (ctx.profile.get('settings', {}).get('inspect_desktop_exception') and ctx.host == 'container'
+               and ctx.placement == 'native' and ctx.package == 'rpm' and ctx.destination == 'local'
+               and ctx.profile.get('session') == 'wayland')
+    if inspect:
+        _confirm_exception(ctx, True)
     if not ctx.accessible({'owned': True, 'name': 'Add an exception…', 'visible': True, 'showing': True}):
         live_click(ctx, 'captureExceptionsToggle')      # the list is open already when it has exceptions
     live_click(ctx, 'text:Add an exception…')
-    pid = ctx.geometry('settings')['pid']
+    geometry = ctx.geometry('settings')
+    pid = geometry['pid']
+    owner = (pid, geometry.get('window_id'))
     ctx.wait(lambda: ctx.accessible({'owned': True, 'pid': pid, 'role': 'menu item', 'name': 'Capture desktop', 'visible': True, 'showing': True}),
              'the menu shows Capture desktop')
     ctx.click('text:Capture desktop', window='settingsMenu')
-    choose(ctx, 'profileDesktop', 2)
+
+    def select(control, index):
+        if inspect:
+            return _exception_click(ctx, owner, control, index)
+        choose(ctx, control, index)
+
+    select('profileDesktop', 2)
     saved(ctx, 'actions.desktop.profileId', 'surface-second', 4)
-    choose(ctx, 'publicationDesktop', 1)
+    select('publicationDesktop', 1)
     saved(ctx, 'actions.desktop.publicationMode', 'share', 4)
     routing = lambda: settings.routing(ctx)
     ctx.wait(lambda: routing()['desktop']['publicationMode'] == 'share' and routing()['default']['publicationMode'] == 'default',
@@ -108,8 +267,13 @@ def exceptions(ctx):
     in_turn.setting(ctx, {'actions': {'desktop': INHERIT}}, lambda: _folder(ctx, 'second', shows), shows=shows)
     ctx.expect(_upload(ctx)[1]['object'].startswith('surface-fixture/first/'), 'an uploaded file still goes to the default')
     frame(ctx, 'exception', 4)
-    live_click(ctx, 'removeDesktopException')
+    if inspect:
+        _exception_click(ctx, owner, 'removeDesktopException')
+    else:
+        live_click(ctx, 'removeDesktopException')
     saved(ctx, 'actions.desktop.destination', 'default', 4)
+    if inspect:
+        _confirm_exception(ctx, True)
     again = 'without the exception a desktop capture goes to the default again'
     in_turn.setting(ctx, exception, lambda: _folder(ctx, 'first', again), shows=again)
     frame(ctx, 'after', 4)
