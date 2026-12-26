@@ -548,8 +548,7 @@ class DriverContext(Context):
         if not policy:
             return None
         since = time.time()
-        state = self._probe('shell_state', {'process': policy['process'], 'full': True,
-                                            'crash_windows': policy.get('crash_windows', []), 'since': since - 1})
+        state = self._probe('shell_state', {**policy, 'full': True, 'since': since - 1})
         if len(state['instances']) != 1:
             raise RecipeBlocked('desktop shell '+policy['process']+' is not running exactly once at run start')
         if state.get('crash_windows'):
@@ -574,8 +573,7 @@ class DriverContext(Context):
         if shell['failure']:
             return shell['failure']
         policy, baseline = shell['policy'], shell['instance']
-        state = self._probe('shell_state', {'process': policy['process'], 'full': full,
-                                            'crash_windows': policy.get('crash_windows', []), 'since': shell['since']})
+        state = self._probe('shell_state', {**policy, 'full': full, 'since': shell['since']})
         reasons = []
         same = [i for i in state['instances'] if (i['pid'], i['start']) == (baseline['pid'], baseline['start'])]
         if not same:
@@ -583,6 +581,8 @@ class DriverContext(Context):
             reasons.append(policy['process']+' pid '+str(baseline['pid'])+' ended (now: '+now+')')
         elif same[0].get('dumping'):
             reasons.append(policy['process']+' pid '+str(baseline['pid'])+' is dumping core')
+        if len(state['instances']) > 1:
+            reasons.append(policy['process']+' is not running exactly once')
         for window in state.get('crash_windows') or []:
             reasons.append('crash notice '+repr(window['name'])+' (window '+str(window['window_id'])+')')
         for core in state.get('cores') or []:

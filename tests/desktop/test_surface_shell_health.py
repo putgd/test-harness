@@ -4,6 +4,8 @@
 Fast host tests: no app, desktop, credentials, network or VM required.
 """
 import fnmatch
+from io import StringIO
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -181,6 +183,89 @@ class RawAccessibility(unittest.TestCase):
 def shell(pid,start=500,windows=(),cores=(),dumping=False):
     return {'process':'cinnamon','instances':[{'pid':pid,'start':start,'dumping':dumping}] if pid else [],
             'crash_windows':list(windows),'cores':list(cores)}
+
+
+class NixPlasmaHealth(unittest.TestCase):
+    wrapped = '/nix/store/hash-plasma-workspace-6.8.4/bin/.plasmashell-wrapped'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        desktop = 'nixos-kde-wayland'
+        env = dict(desktop=desktop, host='container', placement='native', package='appimage', destination='local')
+        self.ctx = DriverContext(FakeTarget(), env, load_profile(desktop), Path(temp.name), Path(temp.name))
+        self.ctx._probe = self.observe
+        self.processes = {42: ('.plasmashell-wr', self.wrapped, 1000)}
+        self.start, self.dumping = 500, False
+        self.cores = []
+
+    def observe(self, name, query):
+        self.assertEqual(name, 'shell_state')
+
+        def read(path):
+            _, _, pid, field = path.split('/')
+            comm = self.processes[int(pid)][0]
+            return StringIO({'comm': comm + '\n', 'stat': f'{pid} ({comm}) S ' + '0 ' * 18 + str(self.start),
+                             'status': f'CoreDumping:\t{int(self.dumping)}\n'}[field])
+
+        def listing(args, **kwargs):
+            rows = [row for row in self.cores if 'COREDUMP_COMM=' + row['comm'] in args]
+            return SimpleNamespace(returncode=0, stdout=json.dumps(rows))
+
+        proc = SimpleNamespace(getuid=lambda: 1000, environ={'XDG_SESSION_TYPE': 'wayland'},
+                               listdir=lambda path: list(map(str, self.processes)),
+                               stat=lambda path: SimpleNamespace(st_uid=self.processes[int(Path(path).name)][2]),
+                               readlink=lambda path: self.processes[int(Path(path).parent.name)][1])
+        with patch.object(probe, 'os', proc), patch.object(probe, 'open', read, create=True), \
+                patch('pwd.getpwuid', return_value=SimpleNamespace(pw_name='lab')), \
+                patch.object(probe.subprocess, 'run', listing):
+            return probe.shell_state(query)
+
+    def test_wrapped_shell_keeps_its_pid_and_start_time_before_input(self):
+        self.assertEqual(self.ctx.shell_baseline(), dict(process='plasmashell', pid=42, start=500, cores_readable=True))
+        self.assertIsNone(self.ctx.shell_failure(full=False))
+        self.start += 1
+        self.assertIn('pid 42 ended', self.ctx.shell_failure(full=False))
+
+    def test_short_name_requires_the_right_executable_user_and_profile(self):
+        for path, uid in (('/tmp/.plasmashell-wrapped', 1000), (self.wrapped + '-other', 1000),
+                          (self.wrapped.replace('plasma-workspace', 'other'), 1000), (self.wrapped, 1001)):
+            with self.subTest(path=path, uid=uid), self.assertRaisesRegex(RecipeBlocked, 'exactly once'):
+                self.processes[42] = ('.plasmashell-wr', path, uid)
+                self.ctx.shell_baseline()
+        self.processes[42] = ('.plasmashell-wr', self.wrapped, 1000)
+        self.ctx.profile = load_profile('kubuntu-kde-wayland')
+        with self.assertRaisesRegex(RecipeBlocked, 'exactly once'):
+            self.ctx.shell_baseline()
+
+    def test_guard_rechecks_the_executable_even_if_pid_and_start_are_unchanged(self):
+        self.ctx.shell_baseline()
+        self.processes[42] = ('.plasmashell-wr', '/tmp/.plasmashell-wrapped', 1000)
+        with self.assertRaisesRegex(RecipeBlocked, 'pid 42 ended'):
+            self.ctx._guard(window='settings')
+
+    def test_count_both_names_together(self):
+        self.processes[43] = self.processes[42]
+        with self.assertRaisesRegex(RecipeBlocked, 'exactly once'):
+            self.ctx.shell_baseline()
+        self.processes[43] = ('plasmashell', '/usr/bin/plasmashell', 1000)
+        with self.assertRaisesRegex(RecipeBlocked, 'exactly once'):
+            self.ctx.shell_baseline()
+        wrapped = self.processes.pop(42)
+        self.assertEqual(self.ctx.shell_baseline()['pid'], 43)
+        self.processes[42] = wrapped
+        self.assertIn('exactly once', self.ctx.shell_failure(full=False))
+
+    def test_wrapped_shell_dumping_or_dumped_core(self):
+        self.dumping = True
+        with self.assertRaisesRegex(RecipeBlocked, 'dumping core'):
+            self.ctx.shell_baseline()
+        self.dumping = False
+        self.ctx.shell_baseline()
+        self.cores = [dict(comm='.plasmashell-wr', pid=41, uid=1001, sig=11)]
+        self.assertIsNone(self.ctx.shell_failure())
+        self.cores.append(dict(comm='.plasmashell-wr', pid=42, uid=1000, sig=11))
+        self.assertIn('pid 42 dumped core', self.ctx.shell_failure())
 
 
 class ShellCrashDetector(unittest.TestCase):

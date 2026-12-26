@@ -3262,22 +3262,30 @@ def plasma_pid():
 def shell_state(query):
     """The desktop shell process this run started on, and signs that it crashed.
 
-    query: {'process': comm name, 'crash_windows': [title regexes],
+    query: {'process': comm name, 'wrapped': optional {comm, exe} alias, 'crash_windows': [title regexes],
     'since': epoch seconds for core dumps, 'full': also read windows/cores}.
     A crashed Cinnamon is restarted by cinnamon-launcher under a new PID and
     shows "Cinnamon just crashed" in fallback mode (#814); input on that
     desktop proves nothing. Only processes of this user are considered.
     """
     import pwd
+    from pathlib import Path
     name, uid = query['process'], os.getuid()
+    wrapped = query.get('wrapped')
+    names = [name, wrapped['comm']] if wrapped else [name]
     found = []
     for entry in os.listdir('/proc'):
         if not entry.isdigit():
             continue
         try:
             with open('/proc/' + entry + '/comm') as stream:
-                if stream.read().strip() != name or os.stat('/proc/' + entry).st_uid != uid:
-                    continue
+                comm = stream.read().removesuffix('\n')
+            if comm not in names or os.stat('/proc/' + entry).st_uid != uid:
+                continue
+            # As in record_run.session_environment, the kernel's 15-byte name
+            # alone cannot distinguish .plasmashell-wrapped from a lookalike.
+            if comm != name and not Path(os.readlink('/proc/' + entry + '/exe')).match(wrapped['exe']):
+                continue
             with open('/proc/' + entry + '/stat') as stream:
                 start = int(stream.read().rsplit(')', 1)[1].split()[19])  # field 22, starttime
             # A crashing shell keeps its PID while the kernel writes its core
@@ -3304,8 +3312,10 @@ def shell_state(query):
     cores = None
     if query.get('since') is not None:
         try:
+            # Journal matches on the same field are alternatives.
+            matches = ['COREDUMP_COMM=' + comm for comm in names]
             listing = subprocess.run(['coredumpctl', '--no-pager', '--json=short', 'list',
-                                      '--since=@' + str(int(query['since'])), 'COREDUMP_COMM=' + name],
+                                      '--since=@' + str(int(query['since'])), *matches],
                                      text=True, capture_output=True, timeout=10)
             if listing.returncode == 0:
                 cores = [{'pid': int(c.get('pid', 0)), 'time': c.get('time'), 'signal': c.get('sig')}
