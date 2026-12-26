@@ -176,6 +176,9 @@ def click(ctx, control, *, after_window=None):
         # Qt omits fully clipped controls and the native guard refuses partly
         # clipped rectangles. Scroll the page, then resolve the control again;
         # never reuse a refused rectangle or relax compositor ownership.
+        section = None
+        alias = settings_alias(ctx, control) if ctx.profile.get('settings_aliases') else None
+        under = (alias or {}).get('under')
         for attempt in range(20):
             try:
                 if ctx.profile.get('session') == 'wayland' and not control.startswith('settingsSection'):
@@ -185,14 +188,22 @@ def click(ctx, control, *, after_window=None):
                         ctx.note('Scrolling a clipped native Settings control before input: ' + control)
                         native_wheel(ctx, geometry, direction, control)
                         continue
-                return ctx.click(control, window='settings')
+                if section is None:
+                    return ctx.click(control, window='settings')
+                # Only the next lookup in this wheel search may use the live
+                # section identity. Never carry it into a second click.
+                ctx._settings_section = section
+                try:
+                    return ctx.click(control, window='settings')
+                finally:
+                    del ctx._settings_section
             except RecipeBlocked as error:
                 if not any(reason in error.reason for reason in
                            ('0 matches', 'falls outside compositor frame', 'clipped by ancestor')):
                     raise
                 if control.startswith('settingsSection'):
                     raise
-                if attempt == 0 and settings_alias(ctx, control):
+                if attempt == 0 and alias:
                     # The final wheel search hides the first rejection. Keep only counts or a fixed reason.
                     miss = re.search(r'Settings control \(0 matches\) among [0-9]{1,5} of the expected role, [0-9]{1,5} with IDs', error.reason)
                     if miss:
@@ -201,7 +212,11 @@ def click(ctx, control, *, after_window=None):
                         ctx.note('First Settings target was clipped by an ancestor')
                 geometry = live_geometry(ctx)
                 ctx.note('Searching the native Settings page for ' + control)
-                native_wheel(ctx, geometry, 60 if attempt == 0 else SEARCH, control)
+                section = getattr(error, 'settings_section', None) if under and attempt else None
+                # Smaller steps keep the heading in view long enough to
+                # identify its section even on a short Settings page.
+                direction = -3 if under else SEARCH
+                native_wheel(ctx, geometry, 60 if attempt == 0 else direction, control)
         ctx.blocked('Settings control remains clipped or absent after bounded wheel search: ' + control, issue=856)
     query = options.get('live_controls', {}).get(control)
     if not query:

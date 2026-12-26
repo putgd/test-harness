@@ -78,28 +78,58 @@ def _worker():
             print('ok', flush=True)
 
 
-def _focused_marker(page):
+def _owned_marker(page):
     identity = page.identity
     windows = probe.x11_windows(dict(title='^putgd marker$', owned=False, placement_details=True))
     require(len(windows) == 1, 'expected one visible marker window')
     window, = windows
     require(identity['pid'] > 1 and identity['start'] and window['pid'] == identity['pid']
-            and window['start'] == identity['start'] and window['states']['active']
+            and window['start'] == identity['start'] and int(window['window_id']) > 1
             and window['viewable'] and window['fullscreen'] and not window['override_redirect'],
-            'the owned fullscreen marker lost focus')
-    return int(window['window_id'])
+            'expected the owned fullscreen marker')
+    return window
 
 
-def press(ctx, page, visible):
+def _focused_marker(page):
+    window = _owned_marker(page)
+    require(window['states']['active'], 'the owned fullscreen marker lost focus')
+    wid = window['window_id']
+    focus = probe.x11_focus_owner()
+    # GTK 3 on Cinnamon gives X keyboard focus to a direct child of its active window.
+    require(int(focus) > 1 and (focus == wid or probe.x11_ancestors(focus)[1:2] == [wid]),
+            'the keyboard focus is outside the marker')
+    return int(wid), int(focus)
+
+
+def prepare_marker(ctx, page):
+    """Cinnamon can show the whole marker without giving it keyboard focus."""
+    guard(ctx)
+    ctx._input_poisoned = True
+    with editor_input._display() as device:
+        device.check(require_focus=False)
+        window = _owned_marker(page)
+        wid = int(window['window_id'])
+        if not window['states']['active']:
+            probe.run('xdotool', 'windowactivate', '--sync', str(wid))
+        target = _focused_marker(page)
+        require(target[0] == wid, 'the marker changed during activation')
+        device.focus = target[1]
+        device.check()
+    ctx._input_poisoned = False
+    return target
+
+
+def press(ctx, page, target, visible):
     """Keep the existing complete chord transport. Verify its target and release independently."""
     guard(ctx)
     try:
         with editor_input._display() as device:
-            device.focus = _focused_marker(page)
+            require(_focused_marker(page) == target, 'the prepared marker changed before the keypress')
+            device.focus = target[1]
             device.check()
 
             def ready(image):
-                if not visible(image) or _focused_marker(page) != device.focus:
+                if not visible(image) or _focused_marker(page) != target:
                     return False
                 device.check()
                 return True
@@ -108,7 +138,7 @@ def press(ctx, page, visible):
             # Wait through the RFB release and confirm the X server is neutral.
             time.sleep(.25)
             device.check()
-            require(_focused_marker(page) == device.focus, 'the shortcut changed the active window')
+            require(_focused_marker(page) == target, 'the shortcut changed the active window')
             device.check()
         ctx.note('verified marker focus and released X11 keys, modifiers and buttons')
     except BaseException:
