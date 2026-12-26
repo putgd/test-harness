@@ -1093,6 +1093,43 @@ def grim(identifier=None):
     return parse_ppm(reply.stdout)
 
 
+class BufferNotReady(RuntimeError):
+    """AT-SPI may see a new or resized window before it submits its first matching buffer."""
+
+
+def window_pixels(compositor, wid, pid, size, title=None):
+    """Independent content of this toplevel. Never use a crop of the outputs as its own witness."""
+    if not compositor.get('qt_buffers'):
+        return grim(wid)
+    import socket
+    if not wid or not owned(pid) or 'putgd-ui' not in executable(pid):
+        raise RuntimeError('labwc has no window capture and this is not the private Qt client')
+    windows = toplevel_pixel_windows(compositor)['windows']
+    matches = [w for w in windows if w['id'] == wid and w['wm_class'] == 'putgd-ui' and not w['minimized']]
+    if len(matches) != 1 or not matches[0]['title']:
+        raise RuntimeError('Qt toplevel is gone or minimized')
+    current = matches[0]['title']
+    if title and current not in (title, title + ' — put.gd'):
+        raise RuntimeError('Qt toplevel title changed')
+    if sum(w['wm_class'] == 'putgd-ui' and w['title'] == current for w in windows) != 1:
+        raise RuntimeError('no unique Qt toplevel for the committed buffer')
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(3)
+            peer.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'pixels'))
+            peer.sendall(json.dumps([pid, current]).encode() + b'\n')
+            with peer.makefile('rb') as reply:
+                data = reply.read(4096 * 4096 * 3 + 64)
+    except OSError:
+        raise RuntimeError('Qt window witness unavailable') from None
+    if not data:
+        raise BufferNotReady('no unique committed Qt window buffer on labwc without toplevel capture')
+    image = parse_ppm(data)
+    if image[:2] != size:
+        raise BufferNotReady('committed Qt window does not match its accessible size')
+    return image
+
+
 def _detail(data):
     import zlib
     return len(zlib.compress(data, 1))
@@ -1539,8 +1576,13 @@ def toplevel_pixels_foreground(compositor, target, point, attempts=3, display=No
     for attempt in range(attempts):
         if attempt:
             time.sleep(.2)
-        window, screen = grim(wid), display_screen(display) if display else grim()
         size = (target.get('width'), target.get('height'))
+        try:
+            window = window_pixels(compositor, wid, target.get('pid'), size, target.get('name'))
+        except BufferNotReady as error:
+            reason = str(error)
+            continue
+        screen = display_screen(display) if display else grim()
         try:
             me = next(w for w in toplevel_pixel_windows(compositor)['windows'] if w['id'] == wid)
         except StopIteration:
@@ -1796,7 +1838,15 @@ class WaylandPlacement:
         ruled = popups and rule_rect(self.compositor, title, found[0]['wm_class'], (width, height))
 
         def capture():
-            image = grim(found[0]['id'])
+            while True:
+                try:
+                    image = window_pixels(self.compositor, found[0]['id'], pid, (width, height), title)
+                    break
+                except BufferNotReady:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.2)
+                    self._screen = None
             if popups:
                 return image if ruled else own_pixels(self.compositor, image, width, height)
             larger = image[0] >= width and image[1] >= height and image[:2] != (width, height)

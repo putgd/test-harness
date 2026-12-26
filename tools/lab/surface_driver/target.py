@@ -349,6 +349,7 @@ class Target:
         self.started = False
         self.bin_dir = bin_dir
         self.app_executable = app_executable
+        self.buffer_witness = None
         self.monitor_pid = None
         self._rfb = None
         self.before_picture = None      # what must happen before the display is read; it returns what must happen after (recordings.viewer_away)
@@ -523,7 +524,15 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             seeded = self.execute("python3 - <<'SD_SEED'\n"+code+'SD_SEED\n')
             if seeded['returncode']:
                 raise RecipeBlocked('cannot seed private local-only configuration before resident launch')
-        result = self.execute('nohup env PUTGD_VERSION_COUNT=0 '+shlex.quote(self.app_executable)+' --background > '+shlex.quote(self.root+'/app.log')+' 2>&1 < /dev/null &')
+        # Only the resident and its children use this socket. Probes, grim
+        # and the independent clipboard witness keep their direct connections.
+        display = ''
+        if self.buffer_witness:
+            checked_socket(self.buffer_witness.query)
+            checked_socket(self.buffer_witness.path)
+            self.buffer_witness.start()
+            display = 'WAYLAND_DISPLAY=' + shlex.quote(self.buffer_witness.path) + ' '
+        result = self.execute('nohup env PUTGD_VERSION_COUNT=0 '+display+shlex.quote(self.app_executable)+' --background > '+shlex.quote(self.root+'/app.log')+' 2>&1 < /dev/null &')
         if result['returncode']:
             raise RecipeBlocked('could not start isolated resident')
         self.started = True

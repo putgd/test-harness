@@ -228,7 +228,10 @@ except (ProcessLookupError,FileNotFoundError):pass
         self.ctx.wait(lambda: self.ctx.shell('test ! -e '+shlex.quote(target.socket))['returncode']==0,
                       'private resident releases socket before relaunch', timeout=15)
         # No lab resident may add to the public version count, whatever the fixture sets.
-        env = ' '.join(shlex.quote(k+'='+v) for k,v in {**self._environment, 'PUTGD_VERSION_COUNT': '0'}.items())
+        launch = {**self._environment, 'PUTGD_VERSION_COUNT': '0'}
+        if getattr(target, 'buffer_witness', None):
+            launch['WAYLAND_DISPLAY'] = target.buffer_witness.path
+        env = ' '.join(shlex.quote(k+'='+v) for k,v in launch.items())
         log = self.root+'/resident.log' if self._environment else target.root+'/app.log'
         command = 'nohup env '+env+' '+shlex.quote(target.app_executable)+' --background >> '+shlex.quote(log)+' 2>&1 < /dev/null &'
         if self.ctx.shell(command)['returncode']:
