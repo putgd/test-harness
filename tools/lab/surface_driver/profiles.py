@@ -33,6 +33,25 @@ def merge(base, fragment):
     return result
 
 
+def _x11_selectors(directory, desktop):
+    """Share put.gd's X11 windows without Cinnamon's placement, scripts or shortcuts."""
+    selectors = {}
+    fields = ('window_titles', 'windows', 'control_names', 'catalog_windows')
+    for name in OWN_WINDOWS:
+        path = directory / 'mint-cinnamon-x11.d' / name
+        if path.exists():
+            fragment = json.loads(path.read_text())
+            selectors = merge(selectors, {key: fragment[key] for key in fields if key in fragment})
+    # These desktops use the driver's exact name/role lookup, like their
+    # Wayland counterparts. Mint's nested queries require its own input scripts.
+    path = directory / (desktop.removesuffix('-x11') + '-wayland.d') / 'settings.json'
+    if path.exists():
+        selectors['live_controls'] = json.loads(path.read_text()).get('live_controls', {})
+    # Keep the exact main window expression from this desktop.
+    selectors.get('window_titles', {}).pop('settings', None)
+    return selectors
+
+
 def load_profile(desktop, directory=None):
     directory = Path(directory or HERE / 'profiles')
     if Path(desktop).name != desktop:
@@ -54,6 +73,8 @@ def load_profile(desktop, directory=None):
         for key in ('notifications', 'file_manager', 'tray', 'dialogs'):
             base.pop(key, None)
         value = merge(base, value)
+    if desktop in ('kubuntu-kde-x11', 'ubuntu-gnome-x11'):
+        value = merge(value, _x11_selectors(directory, desktop))
     fragments = {path.name: path for path in (directory / (desktop + '.d')).glob('*.json')}
     if desktop in OWN_WINDOWS_AS:
         for name in OWN_WINDOWS:
