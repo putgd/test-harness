@@ -306,6 +306,53 @@ class LookField(unittest.TestCase):
                 self.assertFalse(editor._same_words(self.ink('', paper, pen), self.ink('', paper, pen)))
 
 
+class MintEditorControls(unittest.TestCase):
+    def test_blur_style_does_not_also_match_the_blur_tool(self):
+        from tools.lab.surface_driver.context import DriverContext
+        ctx = DriverContext.__new__(DriverContext)
+        ctx.profile = load_profile('mint-cinnamon-x11')
+        ctx._probe = lambda kind, query: probe.control_geometry(query)
+        candidate = {'name': 'blurStyleBlur', 'text': 'Blur', 'accessibleNames': ['Blur style: blur'], 'class': 'QToolButton'}
+        tool = dict(name='Blur', role='check box', window='Edit image', pid=7, owned=True, objectName='',
+                    visible=True, showing=True, enabled=True, popup=False, rect=[520, 64, 84, 36])
+        style = dict(tool, name='Blur style: blur', rect=[676, 370, 60, 32])
+        rows = [tool, style, dict(style, role='label')]
+
+        def accessible(query, detail):
+            return [row for row in rows if probe.matches(row, query)]
+
+        def find():
+            return ctx._live_control('blurStyleBlur', 'editor', {'pid': 7}, [candidate])
+
+        with mock.patch.object(probe, 'accessible', accessible):
+            self.assertIs(find(), style)
+            rows.remove(style)
+            with self.assertRaisesRegex(RuntimeError, '0 matches'):
+                find()
+            rows.extend([style, dict(style)])
+            with self.assertRaisesRegex(RuntimeError, '2 matches'):
+                find()
+
+    def test_only_the_local_archive_button_can_finish_the_local_edit(self):
+        ctx = Context()
+        ctx.geometry = lambda window: dict(x=0, y=0, width=900, height=620, pid=7)
+        ctx.note, ctx.click_at = mock.Mock(), mock.Mock()
+        button = dict(name='Keep in archive', role='push button', pid=7, owned=True, visible=True, showing=True,
+                      enabled=True, popup=False, rect=[728, 576, 156, 36])
+        rows = [dict(button, name=name) for name in ('Upload', 'Save a copy…', 'Save to the local archive')]
+        rows.extend([dict(button, role='label'), dict(button, enabled=False), dict(button, pid=8), dict(button, showing=False)])
+        ctx.accessible = lambda query: [row for row in rows if probe.matches(row, query)]
+        with self.assertRaises(RecipeBlocked):
+            editor._keep_in_archive(ctx)
+        rows.extend([button, dict(button)])
+        with self.assertRaises(RecipeBlocked):
+            editor._keep_in_archive(ctx)
+        ctx.click_at.assert_not_called()
+        rows.pop()
+        editor._keep_in_archive(ctx)
+        ctx.click_at.assert_called_once_with(806, 594, head=0)
+
+
 class Names(unittest.TestCase):
     def test_mint_finds_a_button_whatever_it_says_now(self):
         """Mint's Qt gives no object names, and one catalog picture knows one state of a control only."""
