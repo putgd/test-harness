@@ -1,6 +1,7 @@
 """The save folders chosen in a dialog: a copy that an earlier upload left there proves nothing."""
 import shutil
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,8 +11,26 @@ from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.recipes import dialogs
 
 
+@pytest.fixture
+def output_ctx(tmp_path, monkeypatch):
+    # Exercise the actual target script with Python available but no cmp.
+    (tmp_path / 'python3').symlink_to(sys.executable)
+
+    def shell(script, timeout=60):
+        done = subprocess.run(['/bin/sh', '-s'], input=script, env={'PATH': str(tmp_path)},
+                              capture_output=True, text=True, timeout=timeout)
+        return dict(returncode=done.returncode, stdout=done.stdout, stderr=done.stderr)
+
+    def expect(condition, words):
+        if not condition:
+            raise RecipeFailed(words)
+
+    monkeypatch.setattr(dialogs.in_turn, 'found', lambda ctx, **what: ctx.observed.append(what))
+    return SimpleNamespace(shell=shell, expect=expect, observed=[], wait=lambda look, words, timeout: expect(look(), words))
+
+
 @pytest.mark.parametrize('there', [0, 1])
-def test_only_a_new_copy_counts(tmp_path, monkeypatch, there):
+def test_only_a_new_copy_counts(tmp_path, output_ctx, there):
     sent, folder = tmp_path / 'Sent', tmp_path / 'Chosen folder root' / 'text'
     sent.mkdir()
     (sent / 'text.txt').write_text('words')
@@ -26,20 +45,90 @@ def test_only_a_new_copy_counts(tmp_path, monkeypatch, there):
             shutil.copy(params['paths'][0], folder / 'text-new.txt')
         return {'operationId': 'one'} if method == 'upload.files' else {'state': 'completed'}
 
-    def expect(condition, words):
-        if not condition:
-            raise RecipeFailed(words)
-
-    def shell(script):
-        done = subprocess.run(['sh', '-c', script], capture_output=True, text=True)
-        return dict(returncode=done.returncode, stdout=done.stdout)
-    ctx = SimpleNamespace(call=call, expect=expect, shell=shell, wait=lambda look, words, timeout: expect(look(), words))
-    monkeypatch.setattr(dialogs.in_turn, 'found', lambda ctx, **what: None)
-    lands = lambda: dialogs._lands(ctx, {'profile_id': 'x'}, str(sent), 'text', str(folder), 'the text file is saved there')
+    output_ctx.call = call
+    lands = lambda: dialogs._lands(output_ctx, {'profile_id': 'x'}, str(sent), 'text', str(folder), 'the text file is saved there')
     with pytest.raises(RecipeFailed, match='the text file is saved there'):
         lands()
+    assert output_ctx.observed[-1]['matches_after'] == (1 if there else 'folder absent')
     saves.append(True)
     lands()
+    assert output_ctx.observed[-1]['matches_after'] == there + 1
+
+
+@pytest.mark.parametrize('outcome', ['empty before', 'one', 'different', 'two', 'overwrite', 'lose one and add two'])
+def test_exactly_one_new_image_without_cmp(tmp_path, output_ctx, outcome):
+    sent, folder = tmp_path / 'Sent', tmp_path / "Chosen folder images ' [1]"
+    sent.mkdir()
+    folder.mkdir()
+    image = b'\x89PNG\0\xff'
+    (sent / 'images.png').write_bytes(image)
+    if outcome != 'empty before':
+        (folder / 'earlier').write_bytes(image)
+        (folder / 'different').write_bytes(image[:-1] + b'x')
+
+    def call(method, params):
+        if method == 'upload.files':
+            assert params == {'paths': [str(sent / 'images.png')], 'profileId': 'x'}
+            return {'operationId': 'one'}
+        assert (method, params) == ('operation.inspect', {'id': 'one'})
+        (folder / '.hidden').write_bytes(image)
+        (folder / 'nested').mkdir()
+        (folder / 'nested' / 'copy').write_bytes(image)
+        (folder / 'link').symlink_to(sent / 'images.png')
+        if outcome == 'overwrite':
+            (folder / 'different').write_bytes(image)
+        else:
+            (folder / 'new image').write_bytes(image if outcome != 'different' else image[:-1] + b'y')
+        if outcome in ('two', 'lose one and add two'):
+            (folder / 'second').write_bytes(image)
+        if outcome == 'lose one and add two':
+            (folder / 'earlier').unlink()
+        return {'state': 'completed'}
+
+    output_ctx.call = call
+
+    def lands():
+        dialogs._lands(output_ctx, {'profile_id': 'x'}, str(sent), 'images', str(folder), 'the images file is saved there')
+
+    if outcome in ('empty before', 'one'):
+        lands()
+        assert output_ctx.observed[-1]['new_matches'] == 1
+    else:
+        with pytest.raises(RecipeFailed, match='the images file is saved there'):
+            lands()
+        if outcome == 'different':
+            assert output_ctx.observed[-1]['different_files_after'] == 2
+
+
+def test_output_comparison_errors_are_not_misses(tmp_path, output_ctx):
+    sample, folder = tmp_path / 'sample', tmp_path / 'folder'
+
+    def scan():
+        return dialogs._output_files(output_ctx, str(sample), str(folder))
+
+    with pytest.raises(RecipeBlocked, match='read the upload sample .*FileNotFoundError'):
+        scan()
+    sample.write_bytes(b'sample')
+    folder.write_bytes(b'not a folder')
+    with pytest.raises(RecipeBlocked, match='list the output folder .*NotADirectoryError'):
+        scan()
+
+
+def test_an_unreadable_entry_blocks_even_with_a_match(tmp_path, output_ctx, monkeypatch):
+    sample, folder = tmp_path / 'sample', tmp_path / 'folder'
+    folder.mkdir()
+    sample.write_bytes(b'sample')
+    (folder / 'copy').write_bytes(b'sample')
+    (folder / 'unreadable').write_bytes(b'other')
+    # Inject a read error in the target interpreter even in a pod running as root.
+    deny = """def deny(event, args):
+    if event == 'open' and args[0] == sys.argv[2] + '/unreadable':
+        raise PermissionError
+sys.addaudithook(deny)
+"""
+    monkeypatch.setattr(dialogs, 'OUTPUT_FILES', deny + dialogs.OUTPUT_FILES)
+    with pytest.raises(RecipeBlocked, match='read an output file .*PermissionError'):
+        dialogs._output_files(output_ctx, str(sample), str(folder))
 
 
 @pytest.mark.parametrize('session, clicked', [('wayland', (300, 450)), ('x11', (200, 300))])
