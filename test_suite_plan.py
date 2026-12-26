@@ -48,7 +48,9 @@ class SuitePlanTests(unittest.TestCase):
         self.assertIn('outcomes.region_upload', self.local)
         self.assertIn('editor.undo', self.local)  # has a separate red callback
         self.assertEqual('physical', self.recipes['monitors.capture_monitor']['category'])
-        for name in ('core_demo.text_tool', 'events.update_links', 'tray.locked_session',
+        for name in ('update_browser.update_links', 'update_browser.update_notification'):
+            self.assertEqual('gated', self.recipes[name]['category'])
+        for name in ('core_demo.text_tool', 'tray.locked_session',
                      'history.blocked_cli_launcher_background', 'links.history_copy_link',
                      'scroll.real_pages', 'outcomes_live.s3_region_upload', 'text.redact_runaway',
                      'update_buttons.open_updater', 'upload_limit.upload_limit', 'recording_long.whole_screen'):

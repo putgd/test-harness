@@ -67,7 +67,7 @@ LOCAL_RECIPES = {
     'tray_rows.repeat_region': (),
 }
 GATED = {
-    'about_website', 'links', 'settings_updates', 'update_buttons',
+    'about_website', 'links', 'settings_updates', 'update_browser', 'update_buttons',
     'scroll.real_pages', 'scroll.browsers', 'outcomes.link_browser',
     'tray.update_available', 'tray_rows.update_row', 'tray.upload_complete',
 }
@@ -117,8 +117,7 @@ def classify(recipe, desktop):
         return 'gated', 'Hyprland does not minimize windows.'
     if name == 'selectors.bar_drag' and not profiles.load_profile(desktop).get('selectors', {}).get('bar_drag'):
         return 'gated', 'This profile does not support dragging the recording bar.'
-    if set(recipe.needs) & {'release', 'events.browser-handler', 'settings-update-feed', 'events.update-feed',
-                            'events.update-notification', 'open-wallet'}:
+    if set(recipe.needs) & {'release', 'settings-update-feed', 'events.update-feed', 'open-wallet'}:
         return 'gated', 'Needs a release, browser, update service or desktop wallet fixture.'
     if {lane, name} & GATED:
         return 'gated', 'Needs a browser, external site or update service.'
