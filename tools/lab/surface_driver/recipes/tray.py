@@ -1261,13 +1261,14 @@ def _banners_gone(ctx):
     _banners_off(ctx, 'the desktop still shows the banner that the red run took away')
 
 
-def _banners_off(ctx, otherwise):
+def _banners_off(ctx, otherwise, notifications=None):
     """Every banner of put.gd's is off the screen. Where one stays, the check couldn't run, with the words OTHERWISE."""
     ctx.clear_screen()
     policy = ctx.profile.get('notifications', {}).get('accessible')
     if not policy:
         return
-    titles = {'*' + glob.escape(notice['summary']) + '*' for notice in ctx.notifications() if notice.get('summary')}
+    rows = (notifications or ctx.notifications)()
+    titles = {'*' + glob.escape(notice['summary']) + '*' for notice in rows if notice.get('summary')}
     shown = lambda: any(ctx.accessible({**policy, 'name': title, 'visible': True, 'showing': True}) for title in titles)
     began, side = time.monotonic(), 0
     while shown():
@@ -2745,12 +2746,37 @@ class _DiagnosticsCards:
         self.ctx = ctx
         self.server = getattr(ctx, '_notification_server', None)
         self.sender = None
+        self.accepted = []
         policy = ctx.profile.get('notifications', {})
         if (not self.server or policy.get('actions_available') is False or policy.get('placement') != 'unplaced'
                 or policy.get('accessible', {}).get('application') != 'quickshell'
                 or policy.get('ocr_area') != {'anchor': 'top-right', 'width': 400, 'height': .5}
                 or _profile(ctx).get('notification_prepare_cli')):
             ctx.blocked('the monitored Quickshell card profile is unavailable')
+
+    def _same_generation(self, rows, notice):
+        same = [n for n in rows if n['id'] == notice['id']]
+        fields = ('at', 'sender', 'server', 'summary', 'actions', 'replaces_id')
+        if len(same) != 1 or any(same[0][k] != notice[k] for k in fields):
+            self.ctx.blocked('the notification generation or its action changed')
+        return same[0]
+
+    def notifications(self):
+        # The monitor is cumulative. A later read can reveal a second signal
+        # even after the next card appears or the first banner closes.
+        rows = self.ctx.notifications()
+        for notice, event in self.accepted:
+            row = self._same_generation(rows, notice)
+            self.ctx.expect(row['action_events'] == [event],
+                            'exactly one unchanged ActionInvoked for Quickshell notification %d' % notice['id'])
+        return rows
+
+    def confirm(self):
+        # The observer flushes a trailing dbus-monitor block after 50 ms
+        # of idle time. Recheck after a full driver polling interval.
+        self.notifications()
+        time.sleep(.2)
+        self.notifications()
 
     def arm(self):
         ctx = self.ctx
@@ -2760,7 +2786,7 @@ class _DiagnosticsCards:
         self.area = (image.width - 400, 30, image.width, image.height // 2)
         self.empty = image.crop(self.area).convert('RGB')
         self.owner = ctx._probe('quickshell_card', {'server': self.server, 'size': self.size, 'count': 0})
-        self.known = {n['id'] for n in ctx.notifications()}
+        self.known = {n['id'] for n in self.notifications()}
         if None in self.known:
             ctx.blocked('a notification was still awaiting its ID before the clipboard input')
         self.since = time.time()
@@ -2769,7 +2795,7 @@ class _DiagnosticsCards:
         ctx = self.ctx
 
         def fresh():
-            rows = [n for n in ctx.notifications() if n['summary'] == summary and n['at'] >= self.since]
+            rows = [n for n in self.notifications() if n['summary'] == summary and n['at'] >= self.since]
             if len(rows) > 1:
                 ctx.blocked('ambiguous new notification for ' + summary)
             if not rows or rows[0]['id'] is None:
@@ -2842,16 +2868,14 @@ class _DiagnosticsCards:
             return elapsed
 
         def current(before):
-            rows = ctx.notifications()
+            rows = self.notifications()
             if before:
                 _banner_open(ctx, notice, rows)
-            same = [n for n in rows if n['id'] == notice['id']]
-            if len(same) != 1 or any(same[0][k] != notice[k] for k in ('at', 'sender', 'server', 'summary', 'actions', 'replaces_id')):
-                ctx.blocked('the notification generation or its action changed')
-            if before and (same[0]['action_events'] or same[0]['close_calls'] or any(
+            row = self._same_generation(rows, notice)
+            if before and (row['action_events'] or row['close_calls'] or any(
                     n['id'] != notice['id'] and n['at'] >= self.since and n['summary'] == notice['summary'] for n in rows)):
                 ctx.blocked('the card was already used, closing or ambiguous')
-            return same[0]
+            return row
 
         def look():
             current(True)
@@ -2907,6 +2931,7 @@ class _DiagnosticsCards:
             _click_unreported(ctx, notice, point, self.since)
             raise
         self.since = row['action_events'][0]['at']
+        self.accepted.append((notice, row['action_events'][0].copy()))
         _reported_action(ctx, row, action)
         in_turn.picture(ctx, 'clicked-' + action, corner)
 
@@ -3050,7 +3075,8 @@ def diagnostics_not_saved(ctx):
     cards = _DiagnosticsCards(ctx) if _omarchy_diagnostics(ctx) else None
     _diagnostics(ctx, denied=True, cards=cards)
     # GNOME shows one banner at a time: the next one waits behind this warning.
-    _banners_off(ctx, 'the desktop still shows the first warning, and the next banner waits behind it')
+    _banners_off(ctx, 'the desktop still shows the first warning, and the next banner waits behind it',
+                 cards.notifications if cards else None)
     ctx.call('ui.show', {'view': 'settings'})
     folder = ctx._tray_folder
     _shell(ctx, 'chmod 700 -- ' + shlex.quote(folder))
@@ -3065,6 +3091,7 @@ def diagnostics_not_saved(ctx):
         cards.click(saved, 'show-in-folder')
         _drawn_notice(ctx, cards.notice('Show in folder failed'))
         _frame(ctx, 'show-in-folder-failed')
+        cards.confirm()
         return
     known = {n['id'] for n in ctx.notifications()}
     ctx.call('action.invoke', {'action': 'clipboard'})

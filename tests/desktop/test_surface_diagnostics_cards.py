@@ -45,6 +45,15 @@ class Desktop(Context):
     def notifications(self):
         return deepcopy(self.rows)
 
+    def clear_screen(self):
+        self.image.paste(0, (0, 0, 800, 600))
+
+    def accessible(self, selector):
+        return []
+
+    def sleep(self, seconds):
+        self.now += seconds
+
     def _probe(self, name, query):
         assert name == 'quickshell_card' and query['server'] == self._notification_server
         self.order.append(query['count'])
@@ -115,7 +124,7 @@ class Desktop(Context):
 @pytest.fixture
 def desktop(monkeypatch):
     ctx = Desktop()
-    monkeypatch.setattr(tray, 'time', SimpleNamespace(time=lambda: ctx.now))
+    monkeypatch.setattr(tray, 'time', SimpleNamespace(time=lambda: ctx.now, monotonic=lambda: ctx.now, sleep=ctx.sleep))
     monkeypatch.setattr(tray, '_local', lambda *a, **kw: nullcontext('/synthetic'))
     monkeypatch.setattr(tray, '_patch', lambda *_: None)
     monkeypatch.setattr(tray, '_clipboard', lambda *_: None)
@@ -124,7 +133,6 @@ def desktop(monkeypatch):
     monkeypatch.setattr(tray, '_settled', lambda _, op: op)
     monkeypatch.setattr(tray, '_frame', lambda *_: None)
     monkeypatch.setattr(tray, '_drawn_notice', lambda _, row: ctx.drawn.append(row['summary']))
-    monkeypatch.setattr(tray, '_banners_off', lambda *_: ctx.image.paste(0, (0, 0, 800, 600)))
     monkeypatch.setattr(tray, '_click_unreported', lambda *_: None)
     monkeypatch.setattr(tray.in_turn, 'picture', lambda *_: None)
     monkeypatch.setattr(tray, '_ocr', lambda *a, **kw: [
@@ -262,6 +270,91 @@ def test_a_recycled_id_cannot_supply_the_action_after_input(desktop):
     with pytest.raises(RecipeBlocked, match='generation'):
         tray.diagnostics_not_saved(desktop)
     assert len(desktop.clicks) == 1 and not desktop.drawn
+
+
+def duplicate(rows, identity, at):
+    events = next(row['action_events'] for row in rows if row['id'] == identity)
+    events.append(dict(events[0], at=at))
+
+
+@pytest.mark.parametrize('click', [1, 2, 3])
+def test_duplicate_arrives_on_the_next_monitor_read(desktop, click):
+    read = desktop.notifications
+
+    def notifications():
+        rows = read()
+        if len(desktop.clicks) == click:
+            # This snapshot has one signal. The next read sees both.
+            desktop.notifications = read
+            duplicate(desktop.rows, desktop.clicks[-1][0], desktop.now)
+        return rows
+
+    desktop.notifications = notifications
+    with pytest.raises(RecipeFailed, match='ActionInvoked'):
+        tray.diagnostics_not_saved(desktop)
+    assert len(desktop.clicks) == click
+    assert desktop.drawn == ([] if click == 1 else ['Diagnostics not saved'])
+    assert desktop.deleted == (click == 3)
+
+
+def test_duplicate_while_clearing_the_warning_stops_before_retry_setup(desktop):
+    desktop.clear_screen = lambda: duplicate(desktop.rows, desktop.clicks[0][0], desktop.now)
+    with pytest.raises(RecipeFailed, match='ActionInvoked'):
+        tray.diagnostics_not_saved(desktop)
+    assert desktop.drawn == ['Diagnostics not saved'] and not desktop.writable
+
+
+@pytest.mark.parametrize('click', [1, 2, 3])
+def test_final_confirmation_catches_a_buffered_duplicate_for_any_click(desktop, monkeypatch, click):
+    read = desktop.notifications
+    framed = None
+
+    def frame(ctx, label):
+        nonlocal framed
+        if label == 'show-in-folder-failed':
+            framed = ctx.now
+
+    def notifications():
+        rows = read()
+        if framed is not None and desktop.now - framed >= .05:
+            duplicate(rows, desktop.clicks[click - 1][0], framed)
+        return rows
+
+    monkeypatch.setattr(tray, '_frame', frame)
+    desktop.notifications = notifications
+    with pytest.raises(RecipeFailed, match='ActionInvoked'):
+        tray.diagnostics_not_saved(desktop)
+    assert desktop.drawn == ['Diagnostics not saved', 'Show in folder failed']
+
+
+@pytest.mark.parametrize('fault', ['generation', 'timestamp', 'missing'])
+def test_recheck_the_first_save_before_dispatching_the_retry(desktop, fault):
+    def before():
+        if len(desktop.clicks) == 1:
+            row = desktop.rows[0]
+            if fault == 'generation':
+                row['sender'] = ':1.99'
+            elif fault == 'timestamp':
+                row['action_events'][0]['at'] = desktop.now
+            else:
+                row['action_events'].clear()
+
+    desktop.before = before
+    with pytest.raises(RecipeBlocked if fault == 'generation' else RecipeFailed, match='generation|ActionInvoked'):
+        tray.diagnostics_not_saved(desktop)
+    assert len(desktop.clicks) == 1
+
+
+def test_closing_an_already_clicked_card_preserves_its_signal(desktop):
+    clear = desktop.clear_screen
+
+    def clear_screen():
+        desktop.rows[0].update(closed={'reason': 2, 'at': desktop.now})
+        clear()
+
+    desktop.clear_screen = clear_screen
+    tray.diagnostics_not_saved(desktop)
+    assert len(desktop.clicks) == 3
 
 
 @pytest.mark.parametrize('fault', [None, 'owner', 'count', 'pid', 'scale', 'clip', 'cover'])
