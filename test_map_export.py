@@ -210,7 +210,7 @@ class MapExportTests(unittest.TestCase):
         sibling = self.run_folder('clean', desktop='debian-kde-wayland')
         for location in ('plan', 'planned-recipe', 'summary', 'row', 'red-row', 'break', 'run-result',
                          'result', 'terminal', 'receipt', 'environment', 'interaction', 'coverage',
-                         'no-terminal', 'red-plan', 'trial', 'miss-receipt'):
+                         'no-terminal', 'coverage-entry', 'miss-receipt'):
             for pin in (None, 'd' * 64):
                 with self.subTest(location=location, null=pin is None):
                     run = self.run_folder(f'marked-{location}-{pin is None}', result='couldnt-run', exit_code=2)
@@ -225,10 +225,6 @@ class MapExportTests(unittest.TestCase):
                     if location == 'miss-receipt':
                         miss['evidence'] = 'review.trim-red'
                         out = out.rename(run / 'recipes' / miss['evidence'])
-                    if location == 'red-plan':
-                        plan['red'] = True
-                    if location == 'trial':
-                        plan['recipes'].append(dict(name='appimage_update.whole'))
                     terminal = json.loads((out / 'terminal.json').read_bytes())
                     receipt = json.loads((out / 'receipt.json').read_bytes())
                     coverage = json.loads((out / 'coverage.json').read_bytes())
@@ -239,7 +235,7 @@ class MapExportTests(unittest.TestCase):
                         'result': result, 'terminal': terminal, 'receipt': receipt,
                         'environment': receipt['environment'], 'interaction': receipt['interactions'][0],
                         'coverage': coverage, 'no-terminal': receipt['environment'],
-                        'red-plan': receipt, 'trial': terminal, 'miss-receipt': receipt,
+                        'coverage-entry': coverage['entries'][0], 'miss-receipt': receipt,
                     }
                     targets[location]['inventorySha256'] = pin
                     (run / 'run.json').write_text(json.dumps(plan))
@@ -249,7 +245,6 @@ class MapExportTests(unittest.TestCase):
                     if result:
                         (out / 'result.json').write_text(json.dumps(result))
                     (out / 'receipt.json').write_text(json.dumps(receipt))
-                    coverage['entries'] = receipt['interactions']
                     (out / 'coverage.json').write_text(json.dumps(coverage))
                     if location == 'no-terminal':
                         (out / 'terminal.json').unlink()
@@ -257,6 +252,68 @@ class MapExportTests(unittest.TestCase):
                         terminal['files'] = {name: collect.digest(out / name) for name in terminal['files']}
                         (out / 'terminal.json').write_text(json.dumps(terminal))
                     self.assert_inventory_refused(sibling, run)
+
+    def test_unindexed_evidence_and_coverage_are_checked(self):
+        sibling = self.run_folder('clean')
+        for name in ('coverage.json', 'recipes/review.trim-coverage.json',
+                     'recipes/review.trim.abcdef/terminal.json', 'recipes/forgotten/receipt.json',
+                     'review.trim-red/result.json'):
+            with self.subTest(name=name):
+                run = self.run_folder('unindexed-' + name.replace('/', '-'))
+                path = run / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(dict(entries=[dict(inventorySha256=None)])))
+                self.assert_inventory_refused(sibling, run)
+
+    def test_skipped_runs_check_driver_metadata_even_without_a_summary_row(self):
+        sibling = self.run_folder('clean')
+        for case in ('trial', 'plan-only', 'red', 'red-incomplete', 'break-incomplete'):
+            with self.subTest(case=case):
+                run = self.run_folder(case)
+                red = case.startswith('red')
+                trial = case in ('trial', 'plan-only')
+                recipe = 'appimage_update.whole' if trial else 'review.trim'
+                evidence = recipe + ('-red' if red else '')
+                plan = json.loads((run / 'run.json').read_bytes())
+                plan.update(red=red, recipes=[dict(name=recipe)])
+                if case == 'break-incomplete':
+                    plan['break'] = recipe
+                (run / 'run.json').write_text(json.dumps(plan))
+                summary = run / 'results.json'
+                row, = json.loads(summary.read_bytes())['results']
+                row.update(recipe=recipe, evidence=evidence, red=red)
+                if case.endswith('-incomplete'):
+                    summary.unlink()
+                else:
+                    summary.write_text(json.dumps(dict(results=[] if case == 'plan-only' else [row])))
+                out = (run / 'recipes/review.trim').rename(run / 'recipes' / evidence)
+                receipt = json.loads((out / 'receipt.json').read_bytes())
+                receipt['environment']['red_run'] = red
+                for entry in receipt['interactions']:
+                    entry['recipe'] = recipe
+                (out / 'receipt.json').write_text(json.dumps(receipt))
+                (out / 'coverage.json').write_text(json.dumps(dict(schemaVersion=2, entries=receipt['interactions'])))
+                collect.mark_terminal(out, 0)
+                with patch.object(self, 'output', run.parent / ('clean-' + case) / 'records'):
+                    self.assertEqual(self.record([sibling, run]), self.record([sibling]))
+                receipt['environment']['inventorySha256'] = 'd' * 64
+                (out / 'receipt.json').write_text(json.dumps(receipt))
+                collect.mark_terminal(out, 0)
+                self.assert_inventory_refused(sibling, run)
+
+    def test_skipped_plan_refuses_linked_evidence_and_non_boolean_red(self):
+        sibling = self.run_folder('clean')
+        for case in ('recipes', 'recipes/unlisted', 'bad-red'):
+            with self.subTest(case=case):
+                run = self.base / case.replace('/', '-')
+                run.mkdir()
+                (run / 'run.json').write_text(json.dumps(dict(red='false' if case == 'bad-red' else True)))
+                if case != 'bad-red':
+                    (run / case).parent.mkdir(exist_ok=True)
+                    (run / case).symlink_to(sibling / 'recipes')
+                with self.assertRaises(automated.ResultError):
+                    export([sibling, run], self.output)
+                self.assertFalse(self.output.exists())
 
     def test_matching_private_proof_cannot_export_with_a_public_sibling(self):
         sibling = self.run_folder('clean', desktop='debian-kde-wayland')

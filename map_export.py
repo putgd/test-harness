@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -52,14 +53,27 @@ def _evidence_dir(run, name):
     return out
 
 
-def _check_attempt(run, done):
-    # Even a skipped deliberate miss or a blocker without a terminal can have
-    # a receipt. Check it before filtering any of the attempts.
-    out = _evidence_dir(run, done.get('evidence', done['recipe']))
-    for filename in ('result.json', 'terminal.json', 'receipt.json', 'coverage.json'):
-        _metadata(out / filename, optional=True)
-    for part in done.get('breaks') or ():
-        _check_attempt(run, part)
+def _check_evidence(run):
+    # A driver may have finished before its row was recorded, or the suite
+    # may have renamed an interrupted attempt. Guest attempts sit at the root.
+    def check_folder(folder):
+        for filename in ('result.json', 'terminal.json', 'receipt.json', 'coverage.json'):
+            _metadata(folder / filename, optional=True)
+
+    def check_children(parent):
+        for path in parent.iterdir():
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise automated.ResultError('linked driver evidence')
+            if path == run / 'recipes':
+                check_children(path)
+            elif parent != run and path.name.endswith('-coverage.json'):
+                _metadata(path)
+            elif stat.S_ISDIR(mode):
+                check_folder(path)
+
+    check_folder(run)
+    check_children(run)
 
 
 def _audit(run, plan, done, oldest):
@@ -160,20 +174,16 @@ def _rows(run, harness):
     plan = _metadata(run / 'run.json')
     if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
         raise automated.ResultError('private builds cannot enter public evidence')
-    _metadata(run / 'result.json', optional=True)
+    _check_evidence(run)
+    if not isinstance(plan['red'], bool):
+        raise automated.ResultError('invalid suite plan or attempts')
     skipped = plan['red'] or 'break' in plan
     summary = _metadata(run / 'results.json', optional=skipped)
-    if skipped and summary is None:
+    if skipped:
         return []
     attempts = summary['results']
     planned = plan.get('recipes', [])
     if not isinstance(attempts, list) or not isinstance(planned, list):
-        raise automated.ResultError('invalid suite plan or attempts')
-    for done in attempts:
-        _check_attempt(run, done)
-    if skipped:
-        return []
-    if plan['red'] is not False:
         raise automated.ResultError('invalid suite plan or attempts')
     if results.private_trial(attempts, planned):
         return []
