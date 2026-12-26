@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
-from tools.lab.surface_driver import editor_input as held, run
+from tools.lab.surface_driver import editor_input as held, review_input, run
 from tools.lab.surface_driver.api import Context, DriverFailed, RecipeBlocked, RecipeFailed, Stopped
 from tools.lab.surface_driver.context import DriverContext
 from tools.lab.surface_driver.fixtures import checks_keyring
@@ -47,6 +47,21 @@ class Admission(unittest.TestCase):
             with patch.dict(settings, gpu=gpu, collectionSeconds=300):
                 held.guard(args, target)
         self.assertEqual(target._verify_endpoints.call_count, 3)
+        with patch.dict(vars(args), package='deb'), patch.dict(settings, recipes=review_input.RECIPE):
+            for red in (False, True):
+                with patch.dict(settings, red=red, gpu='intel', collectionSeconds=300), patch.dict(vars(args), red=red):
+                    review_input.guard(args, target)
+            for where, key, value in (
+                    (settings, 'recipes', held.RECIPE), (settings, 'recipes', 'review.frame'),
+                    (settings, 'recipes', 'review.*'), (settings, 'recipes', review_input.RECIPE + ',review.trim'),
+                    (settings, 'provider', True), (settings, 'red', True), (settings, 'gpu', 'unknown'),
+                    (settings, 'collectionSeconds', 1321), (vars(args), 'package', 'appimage'),
+                    (vars(args), 'host', 'm74'), (vars(args), 'placement', 'guest'),
+                    (vars(args), 'destination', 's3'), (vars(args), 'desktop', 'ubuntu-gnome-x11'),
+                    (os.environ, 'WAYLAND_DISPLAY', 'wayland-0'), (os.environ, 'DISPLAY', ':1')):
+                with self.subTest(key=key), patch.dict(where, {key: value}), self.assertRaises(RecipeBlocked):
+                    review_input.guard(args, target)
+            self.assertEqual(target._verify_endpoints.call_count, 5)
         target._verify_endpoints.reset_mock()
         for where, key, value in (
                 (settings, 'recipes', '*'), (settings, 'recipes', held.RECIPE + ',editor.undo'),
@@ -68,11 +83,17 @@ class Admission(unittest.TestCase):
         target._verify_endpoints.assert_not_called()
 
     def test_denied_before_desktop_start_even_for_an_interaction_alias(self):
-        for request in (held.RECIPE, held.CURSOR, 'editor.key-ctrl-cursor', held.CURSOR + ',' + held.RECIPE,
-                        'editor.mouse-square', held.RECIPE + ',editor.undo'):
+        for module, alias in ((held, 'editor.mouse-square'), (review_input, 'review.frame')):
+            self._denied(module, alias)
+
+    def _denied(self, module, alias):
+        requests = [module.RECIPE, alias, module.RECIPE + ",editor.undo"]
+        if module is held:
+            requests.extend((held.CURSOR, "editor.key-ctrl-cursor", held.CURSOR + "," + held.RECIPE))
+        for request in requests:
             with self.subTest(request=request), tempfile.TemporaryDirectory() as folder, \
                     patch.object(run, 'Target') as target, patch.object(run, 'guard_target'), \
-                    patch.object(held, 'guard', side_effect=RecipeBlocked('denied job')) as guard:
+                    patch.object(module, 'guard', side_effect=RecipeBlocked('denied job')) as guard:
                 out = Path(folder) / 'out'
                 target.return_value.run = Path(folder)
                 target.return_value.close.return_value = []
@@ -83,7 +104,8 @@ class Admission(unittest.TestCase):
                         '--recipes', request, '--catalog', folder, '--build', 'abcdef012345',
                         '--out', str(out), '--coverage', str(out / 'coverage.json')]
                 self.assertNotEqual(run.main(args), 0)
-                self.assertEqual(guard.call_count, int(request in held.RECIPES))
+                named = request in held.RECIPES if module is held else request == module.RECIPE
+                self.assertEqual(guard.call_count, int(named))
                 target.return_value.identity.assert_not_called()
                 target.return_value.start.assert_not_called()
                 target.return_value.capture_image.assert_not_called()

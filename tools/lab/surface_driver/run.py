@@ -995,6 +995,11 @@ def main(argv=None):
             if len(recipes) != 1 or args.recipes != recipes[0].name:
                 raise RecipeBlocked('held editor gestures need their own named job')
             editor_input.guard(args, target, args.recipes)
+        from tools.lab.surface_driver import review_input
+        if review_input.on_mint(args) and any(r.name == review_input.RECIPE for r in recipes):
+            if len(recipes) != 1 or args.recipes != review_input.RECIPE:
+                raise RecipeBlocked('held Review input needs its own named job')
+            review_input.guard(args, target)
         from tools.lab.surface_driver.fixtures import checks_links
         local_browser = args.host == 'container' or args.placement == 'native' or args.recipes == checks_links.ABOUT
         if local_browser and any(r.name in checks_links.RECIPES for r in recipes):
