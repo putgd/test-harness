@@ -36,7 +36,7 @@ def _audit(run, plan, done, oldest):
         raise automated.ResultError('expected a Kubernetes desktop')
     placement = 'native'
     identity = dict(desktop=plan['desktop'], package=plan['package'], host=plan['host'],
-                    placement=placement, build=plan['commit'])
+                    placement=placement, build=plan['commit'], destination='local')
     entries = receipt['interactions']
     coverage = json.loads((out / 'coverage.json').read_bytes())
     if (coverage['schemaVersion'] != SCHEMA_VERSION
@@ -59,12 +59,20 @@ def _audit(run, plan, done, oldest):
     if verdict == PASSED:
         if any(entry['at'] < oldest for entry in entries):
             return False  # a fresh summary cannot renew an old receipt
-        for frame in entries[0].get('frames', []):
-            path = out / frame['path']
-            if (path.is_relative_to(out / 'frames') and path.resolve() == path
-                    and path.suffix == '.png' and path.is_file() and path.stat().st_size):
-                return True
-        raise automated.ResultError('missing local evidence frame')
+        index = out / 'frame-masks.json'
+        if index.is_symlink():
+            raise automated.ResultError('linked frame index')
+        masks = json.loads(index.read_bytes())['frames']
+        paths = {frame['path'] for entry in entries for frame in entry.get('frames', [])}
+        if not paths:
+            raise automated.ResultError('missing local evidence frame')
+        for name in paths:
+            path = out / name
+            if (not name.startswith('frames/') or not path.is_relative_to(out / 'frames')
+                    or path.resolve() != path or path.suffix != '.png' or not path.is_file()
+                    or not path.stat().st_size or masks[name]['visible_pixels'] is not True
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != masks[name]['sha256']):
+                raise automated.ResultError('invalid local evidence frame')
     return True
 
 

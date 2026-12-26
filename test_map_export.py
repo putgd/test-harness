@@ -1,4 +1,5 @@
 """Local, synthetic suite runs through the real terminal and record validators."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,8 @@ class MapExportTests(unittest.TestCase):
         out = run / 'recipes' / recipe
         (out / 'frames').mkdir(parents=True)
         (out / 'frames/after.png').write_bytes(b'synthetic frame')
+        info = dict(sha256=hashlib.sha256(b'synthetic frame').hexdigest(), visible_pixels=True)
+        (out / 'frame-masks.json').write_text(json.dumps(dict(frames={'frames/after.png': info})))
         plan = dict(desktop=desktop, package='appimage', host='container', mode='container',
                     tag='v26.1222.9030-nightly', commit='a' * 40, red=False)
         done = dict(recipe=recipe, interactions=['review.trim-in', 'review.trim-out'], checks=[],
@@ -42,7 +45,7 @@ class MapExportTests(unittest.TestCase):
         done.update(changes)
         (run / 'run.json').write_text(json.dumps(plan))
         (run / 'results.json').write_text(json.dumps(dict(results=[done])))
-        where = dict(desktop=desktop, package=plan['package'], host=plan['host'], placement='native', build=plan['commit'])
+        where = dict(desktop=desktop, package=plan['package'], host=plan['host'], placement='native', build=plan['commit'], destination='local')
         env = dict(where, observed_build=dict(gitCommit=plan['commit'], dirty=False),
                    coverage_export=dict(published=True, scanned_before_copy=True, copy_scan_passed=True))
         rows = [dict(where, recipe=recipe, interaction=i, at=done['at'], functional=result,
@@ -81,7 +84,7 @@ class MapExportTests(unittest.TestCase):
         self.assertEqual((record / 'README.md').read_text(), 'changed')
 
     def test_terminal_proof_and_verdict_are_required_even_with_a_clean_summary(self):
-        for name in ('missing', 'changed', 'frame', 'exit', 'dirty', 'wrong-build', 'wrong-place', 'failed'):
+        for name in ('missing', 'changed', 'frame', 'swapped', 'live', 'exit', 'dirty', 'wrong-build', 'wrong-place', 'failed'):
             with self.subTest(name=name):
                 run = self.run_folder(name, exit_code=1 if name == 'exit' else 0)
                 out = run / 'recipes/review.trim'
@@ -91,10 +94,14 @@ class MapExportTests(unittest.TestCase):
                     (out / 'coverage.json').write_text('{}')
                 elif name == 'frame':
                     (out / 'frames/after.png').unlink()
+                elif name == 'swapped':
+                    (out / 'frames/after.png').write_bytes(b'other frame')
                 elif name != 'exit':
                     receipt = json.loads((out / 'receipt.json').read_bytes())
                     env = receipt['environment']
-                    if name == 'dirty':
+                    if name == 'live':
+                        env['destination'] = 'live'
+                    elif name == 'dirty':
                         env['observed_build']['dirty'] = True
                     elif name == 'wrong-build':
                         env['observed_build']['gitCommit'] = 'd' * 40
