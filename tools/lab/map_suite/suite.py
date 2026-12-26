@@ -7,6 +7,7 @@
   suite.py run --resume RUN                                         carry on where a run stopped
   suite.py run TAG --desktop ID --recipes NAME --red                break the real thing: it must fail
   suite.py run TAG --desktop ubuntu-gnome-wayland --guest           in a virtual machine of that desktop (machine.py)
+  suite.py run private-SHA --private-source JSON --desktop ID --package deb   private Kubernetes build
   suite.py send-catalog TAG HOST                                    from a machine signed in to GitHub
 
 The machine's own desktop is used, under its desktop lock, with a private put.gd profile; with --guest it is
@@ -104,6 +105,46 @@ def published(tag, asset):
     if nightly.digest(package) != sums[package.name]:
         raise CouldntRun('the downloaded package no longer matches the release')
     return package, read(kept / 'release-builds.json')['release']['gitCommit']
+
+
+def package_for(tag, asset, private, *, mounted=Path('/putgd'), installed=Path('/usr/share/putgd/build-info.json')):
+    """Private builds never access a release. Keep the binary, catalog and observed commit checks."""
+    if private is None:
+        if tag.startswith('private-'):
+            raise CouldntRun('missing private source metadata')
+        return published(tag, asset)
+    commit = private['commit']
+    if (not desktop_lock.in_container() or tag != 'private-' + commit
+            or not re.fullmatch('[0-9a-f]{40}', commit)
+            or not re.fullmatch('[0-9a-f]{40}', private['tree'])
+            or not re.fullmatch('[0-9a-f]{40}', private['head'])
+            or private['dirty'] is not (private['head'] != commit)
+            or private['kind'] not in ('pr', 'commit', 'worktree')
+            or (private['dirty'] and private['kind'] != 'worktree')
+            or (private['kind'] == 'pr' and (type(private.get('pr')) is not int or private['pr'] <= 0))
+            or asset not in (private['package'] + '-x86_64.deb', private['package'] + '-x86_64.rpm')):
+        raise CouldntRun('private builds require the requested native package in a lab container')
+    build = read(mounted / 'build-info.json')
+    if (build.get('gitCommit') != commit or build.get('gitTree') != private['tree']
+            or build.get('dirty') is not False or read(installed) != build
+            or read(BASE / 'builds' / tag / 'catalog/manifest.json')['build'] != build):
+        raise CouldntRun('private package and catalog must match the requested snapshot')
+    files = list(mounted.glob('*' + Path(asset).suffix))
+    if len(files) != 1 or files[0].is_symlink() or not files[0].is_file():
+        raise CouldntRun('expected one private native package')
+    package = files[0]
+    digest = nightly.digest(package)
+    if (mounted / 'SHA256SUMS').read_text().split() != [digest, package.name]:
+        raise CouldntRun('private package checksum mismatch')
+    # check_installed unpacks next to the package. The incoming files are root-owned.
+    kept = BASE / 'builds' / tag / asset
+    kept.mkdir(exist_ok=True)
+    local = kept / package.name
+    if not local.exists():
+        shutil.copyfile(package, local)
+    if nightly.digest(local) != digest:
+        raise CouldntRun('private package changed')
+    return local, commit
 
 
 def catalog(tag, commit, given=None):
@@ -1028,9 +1069,9 @@ def streak(run):
 
 def execute(run, wait=0, most=None, minutes=None, in_a_row=2):
     plan = run.plan
-    package, commit = published(plan['tag'], plan['asset'])
-    if commit != plan['commit']:
-        raise CouldntRun('the release now names another commit')
+    package, commit = package_for(plan['tag'], plan['asset'], plan.get('privateSource'))
+    if commit != plan['commit'] or nightly.digest(package) != plan['sha256']:
+        raise CouldntRun('the package changed after planning')
     if plan['mode'] == 'guest':
         from tools.lab.map_suite.machine import Machine
         desktop = Machine(run, package)
@@ -1079,6 +1120,8 @@ def execute(run, wait=0, most=None, minutes=None, in_a_row=2):
                       % run.folder, flush=True)
                 return 75
             previous = result
+    if 'privateSource' in plan:
+        return 0 if all(r['result'] == PASSED for r in run.results) and not plan['red'] else 1
     refused = []
     results.write([run.folder], run.folder / 'coverage.json', refused)
     if refused:
@@ -1102,7 +1145,14 @@ def plan_run(args):
     else:
         kind = args.package or 'appimage'
         name = asset_name(kind)
-    package, commit = published(args.tag, name)
+    private = getattr(args, 'private_source', None)
+    if private is not None:
+        if guest or getattr(args, 'catalog', None):
+            raise CouldntRun('private builds use their own catalog on the lab desktop')
+        driver = source.now()
+        if driver.get('commit') != private['harness'] or driver.get('changed') != []:
+            raise CouldntRun('the private run requires its exact committed harness')
+    package, commit = package_for(args.tag, name, private)
     recipes = [dict(name=r.name, interactions=r.interactions, checks=r.checks, timeout=r.timeout, breaks=bool(r.red),
                     **({'helper': True} if 'mcp' in r.needs else {}),
                     **({'monitors': 2} if {'two-monitors', 'second-monitor'} & set(r.needs) else {}))
@@ -1113,7 +1163,8 @@ def plan_run(args):
         raise CouldntRun('nothing to run')
     return dict(tag=args.tag, commit=commit, desktop=args.desktop, mode=placement(guest), host=guard.machine(),
                 package=kind, asset=name, sha256=nightly.digest(package), catalog=str(catalog(args.tag, commit, getattr(args, 'catalog', None))), red=args.red,
-                parked=args.parked, started=utc(), recipes=recipes)
+                parked=args.parked, started=utc(), recipes=recipes,
+                **({'privateSource': private} if private is not None else {}))
 
 
 def at_least_two(text):
@@ -1132,6 +1183,7 @@ def main(argv=None):
     running.add_argument('--package', choices=('appimage', 'deb', 'rpm', 'arch'),
                          help='the AppImage when left out; any other must already be installed on the machine. '
                               "In a virtual machine: the desktop's own kind, which is installed there")
+    running.add_argument('--private-source', type=json.loads, metavar='JSON', help='private lab snapshot metadata')
     running.add_argument('--catalog', type=Path, metavar='DIR', help="the build's UI catalog, where it isn't in one of the usual places")
     running.add_argument('--guest', action='store_true', help="in a virtual machine, not on this machine's desktop")
     running.add_argument('--missing-since', type=float, metavar='DAYS')

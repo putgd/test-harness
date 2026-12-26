@@ -90,6 +90,8 @@ def rows(folder, looks=proven.signed):
     """LOOKS: row -> what is signed for it by hand. With None the rows are without their proof."""
     folder = Path(folder)
     plan = json.loads((folder / 'run.json').read_text())
+    if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
+        return
     if 'break' in plan:     # only one of the check's deliberate failures was tried, so nothing of this run is for the map
         return
     kept = folder / 'results.json'
