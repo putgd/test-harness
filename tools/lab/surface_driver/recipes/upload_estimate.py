@@ -25,6 +25,11 @@ ENOUGH = 212 * MB       # so much is recorded, a little more than the limit
 PART = 8                # an eighth of the clip is far below it
 MAY_BE = 'the window says above Upload about how large the clip may be and what the destination takes, and Upload is on'
 NOTHING = 'above Upload stands nothing about a limit for a clip far below it, and Upload is on'
+FAR_BELOW = 'far-below'
+TITLE = re.compile(r'\bReview recording\b', re.I)
+STATUS = re.compile(r'\bNot uploaded\b', re.I)
+UPLOAD = re.compile(r'\bUpload\b')
+WARNING = re.compile(r'This clip|may be about|accepts files', re.I)
 ENDED = ('failed', 'partial', 'cancelled', 'interrupted')      # an upload that will not arrive any more
 CLICKED = 'a click on Upload sends the clip, or the exact limit speaks'
 
@@ -114,11 +119,12 @@ def says_exactly(words, size):
 
 
 def nothing_said(lines):
-    """No line of the window has a word of that sentence. Its title and its last row, right below the place of the sentence, were read,
-    so it would have been read too; the button, which is read by itself, says nothing about that."""
+    """The last two reads are the status and Upload. Neither can supply the window title."""
     words = ' '.join(line['text'] for line in lines[:-1])
-    read = all(re.search(text, words, re.I) for text in ('Review recording', 'Not uploaded'))
-    return read and not re.search(r'This clip|may be about|accepts files', words, re.I) and 'Upload' in lines[-1]['text'], words
+    read = (any(TITLE.search(line['text']) for line in lines[:-2])
+            and len(STATUS.findall(lines[-2]['text'])) == 1
+            and len(UPLOAD.findall(lines[-1]['text'])) == 1)
+    return read and not WARNING.search(words), words
 
 
 def _settle(ctx, right, what, timeout):
@@ -198,6 +204,38 @@ def _keep(ctx, rid, part):
     ctx.wait(lambda: abs(review._state(ctx, rid)['outputDurationUs'] - end) < 100_000, 'the clip is trimmed')
 
 
+def _footer(ctx, grey, button, window):
+    """Read the left of the Upload row and the warning strip immediately above it in this same frame."""
+    x, y, w, h = button['rect']
+    if not (0 < w and 0 < h and max(2 * h, grey.width // 2) < x <= grey.width - w
+            and 2 * h <= y and 0 <= grey.height - y - h <= h):
+        ctx.blocked('Upload is outside the bottom action row')
+    if len(UPLOAD.findall(button['text'])) != 1:
+        ctx.blocked('could not read one Upload button')
+    if sum(len(TITLE.findall(line['text'])) for line in window if line['rect'][1] < 2 * h) != 1:
+        ctx.blocked('could not read the Review recording title at the top of the window')
+
+    def read(box, layout):
+        return tray._ocr(ctx, tray._dark_on_light(grey.crop(box)), layout)
+
+    row = (0, y, min(x, 12 * h), y + h)
+    strip = (0, y - 2 * h, grey.width, y - h // 2)
+    status = read(row, 7)
+    above = ' '.join(line['text'] for line in read(strip, 6))
+    ctx.note('Upload %s, footer %s %s, warning area %s %s' % (button, row, [line['text'] for line in status], strip, above))
+    if len(status) != 1 or len(STATUS.findall(status[0]['text'])) != 1:
+        ctx.blocked('could not read one Not uploaded status beside Upload')
+
+    # An empty OCR result alone cannot rule out a warning. Across the middle of
+    # its text there should only be plain background when the strip is absent.
+    if not WARNING.search(' '.join(line['text'] for line in window) + ' ' + above):
+        low, high = grey.crop((2 * h, y - 3 * h // 2, x, y - h // 2)).getextrema()
+        if high - low > 40:
+            ctx.blocked('unreadable marks above Upload')
+    return [{'text': above, 'rect': [0, strip[1], grey.width, strip[3] - strip[1]]},
+            {'text': status[0]['text'], 'rect': [0, y, row[2], h]}]
+
+
 def _read(ctx, rid, label):
     """The lines that a person reads in the review window. The last one is the button Upload, on or off, read by itself."""
     from PIL import Image, ImageOps
@@ -209,7 +247,10 @@ def _read(ctx, rid, label):
     button = upload_limit._button(ctx, grey)
     if 'Upload' not in button['text']:      # light words on a dark button, as it is while Upload is on
         button = upload_limit._button(ctx, ImageOps.invert(grey))
-    return [*tray._ocr(ctx, grey, 11), button]
+    window = tray._ocr(ctx, grey, 11)
+    if label == FAR_BELOW:
+        window.extend(_footer(ctx, grey, button, window))
+    return [*window, button]
 
 
 def _estimated(now, size, wanted, duration, kept):
@@ -348,8 +389,8 @@ def upload_estimate(ctx):
     in_turn.look(ctx, eighth, lambda: _above(ctx, rid, True, may_be, MAY_BE, 'may-be-over', size), whole,
                  shows=MAY_BE, kept='may-be-over')
     eighth()
-    in_turn.look(ctx, whole, lambda: _above(ctx, rid, False, nothing_said, NOTHING, 'far-below', size), eighth,
-                 shows=NOTHING, kept='far-below')
+    in_turn.look(ctx, whole, lambda: _above(ctx, rid, False, nothing_said, NOTHING, FAR_BELOW, size), eighth,
+                 shows=NOTHING, kept=FAR_BELOW)
     whole()
     _above(ctx, rid, True, may_be, MAY_BE, 'before-upload', size)
     current = review._inspect(ctx, rid)
