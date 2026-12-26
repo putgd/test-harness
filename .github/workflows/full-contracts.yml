@@ -28,7 +28,8 @@ jobs:
           git init -q --bare desktop.git
           git -C desktop.git fetch -q --depth=1 --no-tags \
             https://github.com/putgd/put.gd-desktop.git "$DESKTOP"
-          curl --fail --silent --show-error --max-time 60 \
+          # curl resets --max-time on each retry. Keep all attempts within 60 seconds.
+          timeout 60s curl --fail --silent --show-error --max-time 60 --retry 3 \
             "https://raw.githubusercontent.com/putgd/lab/$LAB/lab.json" -o lab.json
           echo "$LAB_SHA256  lab.json" | sha256sum --check
           printf '%s %s %s\n' "$GITHUB_SHA" "$DESKTOP" "$LAB_SHA256" > revisions
