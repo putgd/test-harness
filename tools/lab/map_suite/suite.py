@@ -354,7 +354,7 @@ def member(package, wanted):
     raise ValueError('no %s in this package' % wanted)
 
 
-def programs(tag, asset, package):
+def programs(tag, asset, package, *, helper=True):
     """(PATH folder, program hashes): this build's putgd-launcher and putgd-cli and what the driver needs beside them."""
     folder = BASE / 'builds' / tag / (asset + '.bin')
     folder.mkdir(exist_ok=True)
@@ -387,13 +387,14 @@ def programs(tag, asset, package):
     shims['ffmpeg-full'] = '#!/bin/sh\nexec %s "$@"\n' % shlex.quote(str(whole_ffmpeg()))
     if shims and shutil.which('kbuildsycoca6'):
         shims['kbuildsycoca6'] = KWIN_ENTRIES.replace('SESSIONS', shlex.quote(str(BASE / 's')))
-    try:
-        path = shlex.quote('%s:%s' % (mcp_libraries(), ROOT / 'tools/mcp'))
-        python = '#!/usr/bin/env bash\nPYTHONPATH=%s exec -a python3 %s' % (path, PYTHON)
-        shims['putgd-mcp-python'] = python + ' "$@"\n'
-        shims['putgd-mcp'] = python + ' -c "from share_mcp.server import main; main()" "$@"\n'
-    except (OSError, CouldntRun, subprocess.SubprocessError) as error:
-        print('checks of the MCP helper will not run: %s' % error, file=sys.stderr)
+    if helper:
+        try:
+            path = shlex.quote('%s:%s' % (mcp_libraries(), ROOT / 'tools/mcp'))
+            python = '#!/usr/bin/env bash\nPYTHONPATH=%s exec -a python3 %s' % (path, PYTHON)
+            shims['putgd-mcp-python'] = python + ' "$@"\n'
+            shims['putgd-mcp'] = python + ' -c "from share_mcp.server import main; main()" "$@"\n'
+        except (OSError, CouldntRun, subprocess.SubprocessError) as error:
+            print('checks of the MCP helper will not run: %s' % error, file=sys.stderr)
     for name, body in shims.items():
         (folder / name).write_text(body)
         (folder / name).chmod(0o755)
@@ -947,7 +948,11 @@ class Here:
 @contextmanager
 def this_desktop(run, package, wait):
     plan = run.plan
-    tools, binaries = programs(plan['tag'], plan['asset'], package)
+    # Download locked wheels only for jobs that use the helper, including indirect album checks.
+    helper = plan['mode'] != 'container' or any(
+        r['name'].startswith(('albums.', 'links.')) or any(i.startswith('mcp.') for i in r['interactions'])
+        or r.get('helper') for r in plan['recipes'])
+    tools, binaries = programs(plan['tag'], plan['asset'], package, helper=helper)
     # Its own folder: the driver treats this path as private, and refuses evidence stored under it.
     (run.folder / 'host').mkdir(exist_ok=True)
     nightly.save(run.folder / 'host/package.json', {'installedBinarySha256': binaries})   # whose windows are put.gd's
@@ -1099,6 +1104,7 @@ def plan_run(args):
         name = asset_name(kind)
     package, commit = published(args.tag, name)
     recipes = [dict(name=r.name, interactions=r.interactions, checks=r.checks, timeout=r.timeout, breaks=bool(r.red),
+                    **({'helper': True} if 'mcp' in r.needs else {}),
                     **({'monitors': 2} if {'two-monitors', 'second-monitor'} & set(r.needs) else {}))
                for r in choose(args.recipes, args.desktop, args.missing_since, kind)]
     if args.red:
