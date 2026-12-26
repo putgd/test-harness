@@ -201,7 +201,7 @@ class BudgieBuffers(unittest.TestCase):
             grim.assert_called_once_with('one')
 
     @staticmethod
-    def requests():
+    def requests(app_id='putgd-ui', title='put.gd'):
         from tools.lab.wayland_toplevels import message, encode_string
         from struct import pack
         def bind(name, obj):
@@ -209,7 +209,7 @@ class BudgieBuffers(unittest.TestCase):
         return b''.join((
             message(1, 1, pack('<I', 2)), bind('wl_compositor', 3), bind('xdg_wm_base', 4), bind('wl_shm', 5),
             message(3, 0, pack('<I', 6)), message(4, 2, pack('<II', 7, 6)), message(7, 1, pack('<I', 8)),
-            message(8, 2, encode_string('put.gd')), message(8, 3, encode_string('putgd-ui')),
+            message(8, 2, encode_string(title)), message(8, 3, encode_string(app_id)),
             message(5, 0, pack('<II', 9, 80 * 50 * 4)), message(9, 0, pack('<6I', 10, 0, 80, 50, 320, 1)),
             message(9, 1), message(6, 1, pack('<3I', 10, 0, 0))))
 
@@ -272,14 +272,56 @@ class BudgieBuffers(unittest.TestCase):
                 placement.toplevel(7, 'put.gd', [0, 0, 80, 50])
             screen.assert_not_called()
 
+    def test_committed_pixels_cannot_move_between_helpers_or_titles(self):
+        from tools.lab.wayland_toplevels import encode_string, message
+        from tools.lab.surface_driver.wayland_buffers import Submissions
+        with self.image() as image:
+            image.write(b'x' * 16000)
+            for helper, other in (('putgd-record', 'putgd-ui'), ('putgd-ui', 'putgd-record')):
+                stream = Submissions(helper)
+                stream.feed(self.requests(other) + message(6, 6), [image.fileno()])
+                self.assertEqual(list(stream.frames('put.gd')), [])
+                stream.feed(message(8, 3, encode_string(helper)), [])
+                self.assertEqual(list(stream.frames('put.gd')), [None])
+                for op, changed, original in ((3, other, helper), (2, 'Other title', 'put.gd')):
+                    stream = Submissions(helper)
+                    stream.feed(self.requests(helper) + message(6, 6), [image.fileno()])
+                    self.assertIsNotNone(next(stream.frames('put.gd')))
+                    stream.feed(message(8, op, encode_string(changed)) + message(8, op, encode_string(original)), [])
+                    self.assertEqual(list(stream.frames('put.gd')), [None])
+
+    def test_no_recorder_by_name_alone_or_foreign_client_by_title(self):
+        from tools.lab.surface_driver import probe
+        pid = os.getpid()
+        row = dict(id='one', wm_class='putgd-record', title='Review recording — put.gd', minimized=False)
+        with patch.object(probe, 'toplevel_pixel_windows', return_value={'windows': [row]}), \
+                patch.object(probe, 'owned', return_value=True), \
+                patch.object(probe, 'executable', return_value=['putgd-record']) as names, \
+                patch.dict(probe.VERIFIED_HELPER_SHA256, {'putgd-record': '0' * 64}, clear=True), \
+                patch('socket.socket') as connect:
+            with self.assertRaisesRegex(RuntimeError, 'installation receipt'):
+                probe.window_pixels({'qt_buffers': True}, 'one', pid, (80, 50))
+            for app_id in ('xdg-desktop-portal-gtk', 'putgd-proof-page', 'putgd-other'):
+                row['wm_class'] = app_id
+                names.return_value = [app_id]
+                with self.assertRaisesRegex(RuntimeError, 'private Qt client'):
+                    probe.window_pixels({'qt_buffers': True}, 'one', pid, (80, 50))
+            connect.assert_not_called()
+
     def test_private_client_to_native_placement_and_fresh_point_check(self):
+        self.check_client('putgd-ui', 'put.gd')
+
+    def test_private_recorder_to_native_placement_and_fresh_point_check(self):
+        self.check_client('putgd-record', 'Review recording — put.gd')
+
+    def check_client(self, app_id, title):
         import random
         import socket
         from tools.lab.surface_driver import wayland_buffers as buffers
         from tools.lab.wayland_toplevels import message
         with tempfile.TemporaryDirectory() as runtime, socket.socket(socket.AF_UNIX) as desktop, \
                 socket.socket(socket.AF_UNIX) as app, patch.dict(os.environ, XDG_RUNTIME_DIR=runtime), \
-                patch.object(Path, 'readlink', return_value=Path('/usr/bin/putgd-ui')), \
+                patch.object(Path, 'readlink', return_value=Path('/usr/bin') / app_id), \
                 self.image() as image:
             desktop.bind(runtime + '/desktop')
             desktop.listen()
@@ -291,7 +333,7 @@ class BudgieBuffers(unittest.TestCase):
             app.connect(witness.path)
             raw = random.Random(17).randbytes(16000)
             image.write(raw)
-            data = self.requests() + message(6, 6)
+            data = self.requests(app_id, title) + message(6, 6)
             socket.send_fds(app, [data], [image.fileno()])
             with desktop.accept()[0] as peer:
                 peer.settimeout(3)
@@ -301,27 +343,34 @@ class BudgieBuffers(unittest.TestCase):
                 self.assertEqual(got, data)
                 peer.sendall(b'ack')
                 self.assertEqual(app.recv(3), b'ack')
-                self.check_placement(raw)
+                self.check_placement(raw, app_id, title)
                 app.sendall(message(10, 0))
 
-    def check_placement(self, raw):
+    def check_placement(self, raw, app_id, title):
         from tools.lab.surface_driver import probe
         screen = bytearray(320 * 200 * 3)
         for i in range(80 * 50):
             at = ((47 + i // 80) * 320 + 113 + i % 80) * 3
             screen[at:at+3] = raw[4*i:4*i+3][::-1]
-        listed = [dict(id='one', wm_class='putgd-ui', title='put.gd', minimized=False, focus=True)]
+        listed = [dict(id='one', wm_class=app_id, title=title, minimized=False, focus=True)]
         kind = dict(kind='toplevel-pixels', qt_buffers=True)
         pid = os.getpid()
-        target = dict(pid=pid, window_id='one', width=80, height=50, x=113, y=47)
+        target = dict(pid=pid, name=title, window_id='one', width=80, height=50, x=113, y=47)
         with patch.object(probe, 'toplevel_pixel_windows', return_value={'windows': listed}), \
                 patch.object(probe, 'owned', return_value=True) as owned, \
-                patch.object(probe, 'executable', return_value=['putgd-ui']), \
+                patch.object(probe, 'executable', return_value=[app_id]) as names, \
+                patch.object(probe, 'verified_helper_process', return_value=True) as verify, \
                 patch.object(probe, 'grim', side_effect=lambda: (320, 200, bytes(screen))):
-            place = probe.WaylandPlacement(kind).toplevel(pid, 'put.gd', [0, 0, 80, 50])
+            place = probe.WaylandPlacement(kind).toplevel(pid, title, [0, 0, 80, 50])
             self.assertEqual(place['frame'], [113, 47, 80, 50])
+            if app_id == 'putgd-record':
+                verify.assert_called_with(pid, ('putgd-record',))
             pick = probe.toplevel_pixels_foreground
             self.assertTrue(pick(kind, target, (150, 70), attempts=1)['ok'])
+            for changed in (dict(title='Different'), dict(wm_class='other'), dict(minimized=True)):
+                snapshots = [{'windows': listed}, {'windows': [dict(listed[0], **changed)]}]
+                with patch.object(probe, 'toplevel_pixel_windows', side_effect=snapshots):
+                    self.assertFalse(pick(kind, target, (150, 70), attempts=1)['ok'])
             self.assertFalse(pick(kind, dict(target, x=112), (150, 70), attempts=1)['ok'])
             screen[(70 * 320 + 150) * 3] ^= 1
             self.assertFalse(pick(kind, target, (150, 70), attempts=1)['ok'])
@@ -331,6 +380,16 @@ class BudgieBuffers(unittest.TestCase):
                 probe.window_pixels(kind, 'one', pid, (79, 50))
             with self.assertRaisesRegex(RuntimeError, 'no unique committed'):
                 probe.window_pixels(kind, 'one', pid + 1, (80, 50))
+            # Even if argv and the compositor both claim the other helper,
+            # the relay has the real socket peer's executable.
+            other = 'putgd-record' if app_id == 'putgd-ui' else 'putgd-ui'
+            with patch.dict(listed[0], wm_class=other):
+                names.return_value = [app_id, other]
+                with self.assertRaisesRegex(probe.BufferNotReady, 'no unique committed'):
+                    probe.window_pixels(kind, 'one', pid, (80, 50))
+            with patch.dict(listed[0], minimized=True):
+                with self.assertRaisesRegex(RuntimeError, 'minimized'):
+                    probe.window_pixels(kind, 'one', pid, (80, 50))
             listed.append(dict(listed[0], id='duplicate'))
             with self.assertRaisesRegex(RuntimeError, 'no unique Qt'):
                 probe.window_pixels(kind, 'one', pid, (80, 50))

@@ -1137,27 +1137,43 @@ class BufferNotReady(RuntimeError):
     """AT-SPI may see a new or resized window before it submits its first matching buffer."""
 
 
+def qt_buffer_key(windows, wid):
+    """The live labwc handle must identify just one app ID and title, and vice versa."""
+    matches = [w for w in windows if w['id'] == wid]
+    if len(matches) != 1 or matches[0]['minimized'] or not matches[0]['title']:
+        raise RuntimeError('Qt toplevel is gone or minimized')
+    app_id, current = matches[0]['wm_class'], matches[0]['title']
+    if sum(w['wm_class'] == app_id and w['title'] == current for w in windows) != 1:
+        raise RuntimeError('no unique Qt toplevel for the committed buffer')
+    return app_id, current
+
+
 def window_pixels(compositor, wid, pid, size, title=None):
     """Independent content of this toplevel. Never use a crop of the outputs as its own witness."""
+    return window_pixels_with_key(compositor, wid, pid, size, title)[0]
+
+
+def window_pixels_with_key(compositor, wid, pid, size, title):
+    """grim captures by handle. For Qt buffers also recheck the key after reading the display."""
     if not compositor.get('qt_buffers'):
-        return grim(wid)
+        return grim(wid), None
     import socket
-    if not wid or not owned(pid) or 'putgd-ui' not in executable(pid):
+    if not wid or not owned(pid):
         raise RuntimeError('labwc has no window capture and this is not the private Qt client')
-    windows = toplevel_pixel_windows(compositor)['windows']
-    matches = [w for w in windows if w['id'] == wid and w['wm_class'] == 'putgd-ui' and not w['minimized']]
-    if len(matches) != 1 or not matches[0]['title']:
-        raise RuntimeError('Qt toplevel is gone or minimized')
-    current = matches[0]['title']
+    app_id, current = qt_buffer_key(toplevel_pixel_windows(compositor)['windows'], wid)
+    if app_id not in ('putgd-ui', 'putgd-record') or app_id not in executable(pid):
+        raise RuntimeError('labwc toplevel does not name the private Qt client')
+    # Review and its confirmation belong to the recording helper. Its name
+    # alone (which could come from argv) does not identify the installed binary.
+    if app_id == 'putgd-record' and not verified_helper_process(pid, ('putgd-record',)):
+        raise RuntimeError('labwc recording helper does not match the installation receipt')
     if title and current not in (title, title + ' — put.gd'):
         raise RuntimeError('Qt toplevel title changed')
-    if sum(w['wm_class'] == 'putgd-ui' and w['title'] == current for w in windows) != 1:
-        raise RuntimeError('no unique Qt toplevel for the committed buffer')
     try:
         with socket.socket(socket.AF_UNIX) as peer:
             peer.settimeout(3)
             peer.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'pixels'))
-            peer.sendall(json.dumps([pid, current]).encode() + b'\n')
+            peer.sendall(json.dumps([pid, app_id, current]).encode() + b'\n')
             with peer.makefile('rb') as reply:
                 data = reply.read(4096 * 4096 * 3 + 64)
     except OSError:
@@ -1167,7 +1183,7 @@ def window_pixels(compositor, wid, pid, size, title=None):
     image = parse_ppm(data)
     if image[:2] != size:
         raise BufferNotReady('committed Qt window does not match its accessible size')
-    return image
+    return image, (app_id, current)
 
 
 def _detail(data):
@@ -1618,17 +1634,20 @@ def toplevel_pixels_foreground(compositor, target, point, attempts=3, display=No
             time.sleep(.2)
         size = (target.get('width'), target.get('height'))
         try:
-            window = window_pixels(compositor, wid, target.get('pid'), size, target.get('name'))
+            window, key = window_pixels_with_key(compositor, wid, target.get('pid'), size, target.get('name'))
         except BufferNotReady as error:
             reason = str(error)
             continue
         screen = display_screen(display) if display else grim()
         try:
-            me = next(w for w in toplevel_pixel_windows(compositor)['windows'] if w['id'] == wid)
+            listed = toplevel_pixel_windows(compositor)['windows']
+            me = next(w for w in listed if w['id'] == wid)
         except StopIteration:
             reason = 'the compositor no longer lists the window'
             continue
         try:
+            if key and qt_buffer_key(listed, wid) != key:
+                raise RuntimeError('Qt toplevel identity changed during the display read')
             if window[:2] == (1, 1) or (compositor.get('popups_in_captures') and window[:2] != size
                                         and rule_rect(compositor, me['title'], me['wm_class'], size)):
                 # A dialog labwc captures as 1x1: its own pixels come from its parent's capture.
