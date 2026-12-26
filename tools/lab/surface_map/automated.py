@@ -47,7 +47,6 @@ action of one `surface`, and for the listed `desktops` or all. The page says so 
 out from the results and the recipes.
 """
 import argparse
-import ast
 import datetime as dt
 import functools
 import importlib
@@ -418,16 +417,16 @@ def recipes():
 
 
 def of_the_guests():
-    """(check, the actions it says it shows) of the checks of the guests. They are read and not imported: where the page is drawn, not
-    everything they import is installed."""
-    for path in sorted((HERE.parent / 'map_suite/checks').glob('*.py')):
-        for call in (d for f in ast.parse(path.read_text(encoding='utf-8')).body for d in getattr(f, 'decorator_list', ())):
-            if getattr(getattr(call, 'func', None), 'id', None) == 'guest_check':
-                yield ast.literal_eval(call.args[0]), next((ast.literal_eval(k.value) for k in call.keywords if k.arg == 'interactions'), ())
+    """Historical guest recipe IDs and their explicit actions, in declaration order.
+
+    The page needs these alone for applicability notes. Only claims() adds release requirements.
+    """
+    for name, actions in read('legacy-guest-claims.json').items():
+        yield name, tuple(actions)
 
 
 def claims():
-    """recipe -> every action and check that it says it shows, from the code of today."""
+    """recipe -> the actions and checks claimed by drivers, the feed check and historical guest checks."""
     found = {'update.feeds-agree': {'update.feeds-agree'}}      # map_suite/feeds.py
     always = {r['key']: r['on'] for r in read('release/checks.json')['checks'] if r.get('on')}
     for names in recipes():

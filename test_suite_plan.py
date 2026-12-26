@@ -1,19 +1,53 @@
 """Read registry metadata only. No recipe, check, browser or desktop starts here."""
+import ast
 from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
 import json
 import math
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import suite_plan as planner
 from tools.lab.surface_driver import run
-from tools.lab.surface_map import automated
+from tools.lab.surface_map import automated, evidence_results, proven
 
 
 MINT = 'mint-cinnamon-x11'
 WAYLAND = 'ubuntu-gnome-wayland'
+
+
+class LegacyGuestClaimsTests(unittest.TestCase):
+    def test_map_without_guest_sources_matches_every_original_declaration(self):
+        # Keep the old reader here until the guest implementations are retired.
+        declared = []
+        for path in sorted((automated.HERE.parent / 'map_suite/checks').glob('*.py')):
+            for node in ast.parse(path.read_text(encoding='utf-8')).body:
+                for call in getattr(node, 'decorator_list', ()):
+                    if getattr(getattr(call, 'func', None), 'id', None) == 'guest_check':
+                        actions = next((ast.literal_eval(k.value) for k in call.keywords if k.arg == 'interactions'), ())
+                        declared.append((ast.literal_eval(call.args[0]), actions))
+        self.assertEqual(len(dict(declared)), 42)
+        with patch.object(automated, 'of_the_guests', return_value=declared):
+            original = automated.claims()
+        with tempfile.TemporaryDirectory() as folder:
+            here = Path(folder) / 'surface_map'
+            here.symlink_to(automated.HERE, target_is_directory=True)
+            with patch.object(automated, 'HERE', here):
+                self.assertEqual(list(automated.of_the_guests()), declared)
+                self.assertEqual(automated.claims(), original)
+
+    def test_guest_pass_keeps_only_actions_both_claimed_and_proven(self):
+        row = dict(recipe='update.appimage-in-app', desktop=MINT, package='appimage', placement='guest',
+                   scale=125, result='passed',
+                   interactions=['settings.update-install', 'settings.update-restart', 'settings.update-links'],
+                   proof=[dict(name='settings.update-install'), dict(name='settings.update-links')])
+        claims, required = automated.claims(), proven.required()
+        self.assertEqual(evidence_results.still_claimed(row, claims, required),
+                         dict(row, interactions=['settings.update-install']))
+        self.assertIsNone(evidence_results.still_claimed(dict(row, recipe='unknown.recipe'), claims, required))
 
 
 class SuitePlanTests(unittest.TestCase):
@@ -27,6 +61,7 @@ class SuitePlanTests(unittest.TestCase):
         self.assertEqual(set(self.recipes), {r.name for r in run.discover('*')})
         checks = {r['id']: r for r in self.report['map_suite']}
         self.assertEqual(set(checks), {name for name, _ in automated.of_the_guests()} | {'update.feeds-agree'})
+        self.assertTrue(all(row['category'] in ('unported', 'gated') for row in checks.values()))
         self.assertEqual(checks['proton.sharing']['category'], 'gated')
         self.assertEqual(checks['update.feeds-agree']['category'], 'gated')
         self.assertEqual(checks['lifecycle.login']['category'], 'unported')
