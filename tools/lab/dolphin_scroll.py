@@ -84,14 +84,24 @@ def dispatch_delay(due, sent, previous):
     return round(sent - due, 9)
 
 
-def replay(wheel, guard, clock=time.monotonic, sleep=time.sleep, *, events=None):
+def replay(wheel, guard, clock=time.monotonic, sleep=time.sleep, *, events=None, stage_probe=False):
     origin = clock() + .35
     late = 0
     previous = None
     for offset, direction in REPLAY:
         due = origin + offset
-        sleep(max(0, due - clock()))
-        guard()
+        if stage_probe:
+            # Prepare the D-Bus calls and load the one-shot script early. KWin
+            # must still read live focus, stacking and cursor at the pulse.
+            sleep(max(0, due - MAX_DRIFT - clock()))
+            def before_read():
+                remaining = due - clock()
+                if remaining > 0:
+                    sleep(remaining)
+            guard(before_read=before_read)
+        else:
+            sleep(max(0, due - clock()))
+            guard()
         sent = round(clock() - origin, 9)
         late = max(late, dispatch_delay(offset, sent, previous))
         wheel(direction)

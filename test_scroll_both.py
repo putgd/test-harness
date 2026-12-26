@@ -216,12 +216,14 @@ class Saved(unittest.TestCase):
         reader.names.side_effect = [d.NAMES[-16:], d.NAMES[:37]]
         clock = [0.]
         replay = d.replay
-        def pulses(wheel, guard, events):
-            return replay(wheel, guard, lambda: clock[0], lambda n: clock.__setitem__(0, clock[0] + n), events=events)
+        def pulses(wheel, guard, events, stage_probe):
+            self.assertTrue(stage_probe)
+            return replay(wheel, guard, lambda: clock[0], lambda n: clock.__setitem__(0, clock[0] + n),
+                          events=events, stage_probe=stage_probe)
         def screen(path):
             Image.new("RGB", (1418, 905), "green").save(path)
 
-        guard = Mock()
+        guard = Mock(side_effect=lambda before_read=None: before_read() if before_read else None)
         s.lines = Mock(side_effect=RecipeBlocked("log unavailable"))
         with patch.object(d, "screen", side_effect=screen), patch.object(d, "check_start", return_value=reader), \
                 patch.object(d, "replay", side_effect=pulses), patch.object(s, "asks"), \

@@ -70,7 +70,7 @@ def play(s, d, root, guard):
                        "manual capture started")
             events = []
             try:
-                late = d.replay(mouse.wheel, guard, events=events)
+                late = d.replay(mouse.wheel, guard, events=events, stage_probe=True)
                 guard()
                 d.screen(out / "end.png")
                 ctx.call("scroll.stop", {"id": s.id})
