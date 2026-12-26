@@ -1,5 +1,6 @@
 """Private packages must never fall back to a public download or supply public evidence."""
 from contextlib import nullcontext
+import hashlib
 import json
 from types import SimpleNamespace
 from pathlib import Path
@@ -11,6 +12,32 @@ import map_export
 from tools.lab.map_suite import suite, results
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, Stopped
 from tools.lab.surface_driver.context import DriverContext
+from tools.lab.surface_driver import gate, redact
+
+
+class CatalogPolicyTests(unittest.TestCase):
+    def test_policy_requires_the_exact_harness_files(self):
+        paths = [gate.ROOT / path for path in (gate.GATE_PATH, gate.REDACT_PATH, gate.PIN_PATH)]
+        hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+        field = redact.SECRET_FIELD
+        policy = dict(schemaVersion=1, sha256=hashes, pattern=field.pattern, flags=field.flags,
+                      excludedClasses=gate.NOT_SECRET_CLASSES, states=gate.checkout_pin())
+        self.assertEqual(gate._policy(json.dumps(policy)),
+                         (gate.checkout_pin(), field.pattern, field.flags, gate.NOT_SECRET_CLASSES))
+        for path in paths:
+            with self.subTest(path=path.name):
+                changed = {**hashes, path.name: hashlib.sha256(path.read_bytes() + b'\n').hexdigest()}
+                reason = 'driver-pin-differs-from-build' if path == gate.PIN else 'driver-classifier-differs-from-build'
+                with self.assertRaisesRegex(ValueError, reason):
+                    gate._policy(json.dumps(dict(policy, sha256=changed)))
+                del changed[path.name]
+                with self.assertRaisesRegex(ValueError, 'build-source-unavailable'):
+                    gate._policy(json.dumps(dict(policy, sha256=changed)))
+
+    def test_ambiguous_or_unknown_policy_is_refused(self):
+        for data in ('{"schemaVersion":1,"schemaVersion":1}', '{"schemaVersion":2}', '[]'):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                gate._policy(data)
 
 
 class PrivateBuildTests(unittest.TestCase):
