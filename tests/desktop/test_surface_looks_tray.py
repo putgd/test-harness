@@ -97,6 +97,95 @@ class Submenu(unittest.TestCase):
             self.assertEqual(ctx.click_drawn.call_count, clicks, (server, told))
 
 
+class OmarchyReplacementMenu(unittest.TestCase):
+    """A dark card on dark Settings leaves only its outline and words in the bare-screen difference."""
+
+    def setUp(self):
+        from PIL import Image, ImageDraw
+        self.bare = Image.new('RGB', (640, 480), (23, 23, 25))
+        self.parent = self.bare.copy()
+        self.parent.paste((80, 80, 90), (350, 31, 627, 445))
+        self.card = self.bare.copy()
+        ImageDraw.Draw(self.card).rectangle((395, 31, 626, 211), fill=(25, 27, 37), outline='white')
+        self.card.paste('white', (433, 122, 439, 130))
+        self.card.paste('white', (360, 356, 374, 378))  # pointer on the page exposed below the card
+        self.card.paste('white', (510, 20, 524, 22))    # lit icon
+        self.enterContext(mock.patch.object(monitors.time, 'sleep'))
+        self.enterContext(mock.patch.object(monitors, '_save'))
+        self.ocr = self.enterContext(mock.patch.object(tray, '_ocr', side_effect=self.read))
+
+    def read(self, ctx, page, *args):
+        self.assertEqual(page.size, (232, 181))
+        return [{'text': '3 seconds', 'rect': [38, y, 58, 8]} for y in (91, 121) if page.getpixel((40, y + 3)) < 128]
+
+    def opened(self, reveal='omarchy-pin'):
+        def wait(look, words, timeout):
+            if result := look():
+                return result
+            raise RecipeFailed(words)
+        capture = mock.Mock(return_value=self.bare)
+        ctx = SimpleNamespace(profile={'tray': {'pixels': {'reveal': reveal}}}, _tray_by_pixels=True, click_drawn=mock.Mock(),
+                              environment={'desktop': 'omarchy-hyprland-wayland'}, target=SimpleNamespace(capture_image=capture),
+                              wait=wait, blocked=mock.Mock(side_effect=RecipeBlocked('ambiguous')),
+                              call=lambda method: {'diagnostics': {'trayMenu': {'rows': [{'label': '3 seconds', 'enabled': True}]}}})
+        icon = {'by_pixels': ((0, 0, 640, 26), None), 'rect': [507, 8, 8, 11]}
+        with mock.patch.object(tray, '_icon', return_value=icon):
+            tray._watch_for_menu(ctx)
+        menu = ctx._tray_drawn
+        capture.return_value = self.parent
+        menu.place = menu.box()
+        menu.pressed({'rect': [390, 350, 100, 10]}, self.parent)
+        capture.return_value = self.card
+        return ctx
+
+    def test_only_the_card_reaches_ocr_and_both_lookups_keep_screen_coordinates(self):
+        ctx = self.opened()
+        row = tray._node(ctx, '3 seconds', 'menu item')
+        self.assertEqual(row['rect'], [433, 122, 58, 8])
+        self.assertEqual(ctx._tray_drawn.find('3 seconds')[1]['rect'], row['rect'])
+        self.ocr.side_effect = lambda *args: [{'text': '13 seconds', 'rect': [38, 91, 64, 8]}]
+        self.assertEqual(tray._rows_by_pixels(ctx, '3 seconds'), [])
+
+    def test_the_usual_solid_mask_still_takes_precedence(self):
+        ctx = self.opened()
+        self.card.paste((80, 80, 90), (395, 31, 627, 212))
+        self.card.paste('white', (433, 122, 439, 130))
+        ctx._tray_drawn.replacement_box = mock.Mock(side_effect=AssertionError('unexpected recovery'))
+        self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
+
+    def test_a_served_row_cannot_replace_missing_pixels_or_choose_between_two_rows(self):
+        ctx = self.opened()
+        for copies in (0, 2):
+            self.card.paste('white' if copies else (25, 27, 37), (433, 122, 439, 130))
+            self.card.paste('white' if copies else (25, 27, 37), (433, 152, 439, 160))
+            with self.subTest(copies=copies):
+                self.assertEqual(len(tray._rows_by_pixels(ctx, '3 seconds')), copies)
+                with self.assertRaises(RecipeBlocked if copies else RecipeFailed):
+                    tray._node(ctx, '3 seconds', 'menu item')
+                with self.assertRaises(RecipeFailed):
+                    ctx._tray_drawn.find('3 seconds')
+
+    def test_recovery_needs_one_still_card_in_the_original_place_on_omarchy(self):
+        from PIL import ImageDraw
+        other = self.bare.copy()
+        ImageDraw.Draw(other).rectangle((30, 31, 260, 211), outline='white')
+        both = self.card.copy()
+        both.paste(other.crop((0, 0, 300, 240)), (0, 0))
+        # A small change far away passes _still, but only the second frame has a unique popup.
+        split = both.copy()
+        split.paste((23, 23, 25), (0, 96, 300, 120))
+        moving = self.card.copy()
+        moving.putpixel((460, 125), (255, 255, 255))
+        for reason, one, two in (('closed', self.bare, self.bare), ('elsewhere', other, other), ('ambiguous', both, both),
+                                 ('opening', both, split), ('moving', moving, self.card), ('other desktop', self.card, self.card)):
+            with self.subTest(reason=reason):
+                ctx = self.opened(None if reason == 'other desktop' else 'omarchy-pin')
+                ctx.target.capture_image.side_effect = [one, two, two]
+                with self.assertRaisesRegex(RecipeFailed, 'the menu is drawn'):
+                    ctx._tray_drawn._lines()
+                self.ocr.assert_not_called()
+
+
 class MenuBesideAMovingPicture(unittest.TestCase):
     def test_only_the_menu_has_to_stand_still_and_only_it_is_read(self):
         # Kubuntu, while a picture that moves is recorded: the menu was on the screen, and the check waited for the picture to stop.

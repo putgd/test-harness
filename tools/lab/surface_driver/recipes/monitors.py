@@ -1427,6 +1427,7 @@ class Menu:
             two = self._now()
             differs = lambda other: ImageChops.difference(two.convert('RGB'), other.convert('RGB')).convert('L').point(lambda v: 255 if v > 12 else 0)
             changed = None if self.before is None else differs(self.before)
+            replacement = None
             if changed is not None and self.bare is not None:
                 popups = differs(self.bare)
                 gone = ImageChops.subtract(changed, popups).getbbox()       # changed, and as it was before any menu came up
@@ -1435,11 +1436,19 @@ class Menu:
                     solid = popups.reduce(8).point(lambda v: 255 if v else 0).filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))
                     solid = solid.resize((solid.width * 8, solid.height * 8), Image.NEAREST).crop((0, 0, *two.size))
                     changed = ImageChops.darker(popups, solid)
-            place = self.box() if hasattr(self, 'box') else None
+                    # On dark Settings only the card's thin outline and letters may differ. The filter erases both.
+                    # Require one shorter card in the original tray menu's place on both settling frames.
+                    if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and not changed.getbbox():
+                        replacement = self.replacement_box(two)
+                        if (not replacement or not _inside(replacement, self.place) or replacement[1] != self.place[1]
+                                or replacement[3] >= self.place[3] or replacement != self.replacement_box(one)):
+                            return None
+                        changed = popups
+            place = replacement or (self.box() if hasattr(self, 'box') else None)
             if self.alone and not place:
                 return None
             same = _still(one.crop(place), two.crop(place), None) if self.alone else _still(one, two, place, self.cursor)
-            if self.alone and changed is not None:
+            if (self.alone or replacement) and changed is not None:
                 menu = Image.new('L', two.size)
                 menu.paste(changed.crop(place), place[:2])
                 changed = menu
