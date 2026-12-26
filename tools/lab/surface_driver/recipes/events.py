@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from tools.lab.map_suite.proof import proves
 from tools.lab.surface_driver.api import Context, DriverFailed, RecipeBlocked, RecipeFailed, beside_the_failure, recipe
+from tools.lab.surface_driver.fixtures import checks_storage, shell_checks
 from tools.lab.surface_driver.fixtures.uploads import track
 from . import in_turn, selectors, tray
 
@@ -637,6 +638,21 @@ def display_changed(ctx: Context):
 @in_turn.check
 def panel_theme_changed(ctx: Context):
     """The desktop's theme changes between light and dark: the tray icon gets the colour for the new panel."""
+    if getattr(ctx, 'host', None) == 'container':
+        from ..fixtures import shell_checks
+        with shell_checks.session(ctx, shell_checks.PANEL):
+            # Never take write commands or paths from an override profile.
+            source = shell_checks.HOME / '.config/dconf'
+            if not source.is_dir() or source.resolve() != source or (source / 'user').is_symlink():
+                ctx.blocked('expected the disposable Cinnamon settings directory')
+            shell_checks.share_setting(ctx._fixture_manager.scope, 'config', 'dconf', source)
+            command = ['env', '-u', 'XDG_CONFIG_HOME', 'gsettings']
+            key = ['org.cinnamon.theme', 'name']
+            spec = dict(light='Mint-Y', dark='Mint-Y-Dark', sessionDconf='.config/dconf', prove_light=True)
+            _panel_theme_event(ctx, spec, command + ['get', *key], command + ['set', *key], menu=True)
+        return in_turn.end(ctx)
+    if getattr(getattr(ctx, 'target', None), 'physical', None):
+        ctx.blocked('panel changes need an owned guest or a disposable checks pod')
     _guest(ctx)
     spec = ctx.profile.get('events', {}).get('panelTheme')
     if ctx.profile.get('compositor', {}).get('kind') == 'kwin-script':
@@ -890,7 +906,17 @@ def _contrast(one, other):
     return (light + .05) / (dark + .05)
 
 
-def _panel_theme_event(ctx: Context, spec, read, write):
+def _menu_light(ctx, label):
+    """Read the background of the actual, legible menu served after the right click."""
+    from PIL import ImageStat
+    with tray._drawn_menu(ctx) as opened:
+        background = ImageStat.Stat(opened['image'].crop(opened['box']).convert('RGB')).median
+        in_turn.picture(ctx, label, opened['image'])
+        ctx.note('menu median RGB ' + str(background))
+        return _luminance(background) > .5
+
+
+def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
     original = _shell(ctx, shlex.join(read), 'read existing native panel theme').strip()
     # gsettings prints a GVariant string; parse it as one shell word, then quote
     # it again. Do not execute arbitrary output from a desktop setting.
@@ -916,7 +942,12 @@ def _panel_theme_event(ctx: Context, spec, read, write):
         before = _result(ctx, 'ui.snapshot')['diagnostics']['trayTint']
     target = spec['light'] if before['panel'] == 'dark' else spec['dark']
     ctx.note('Panel theme original: ' + values[0] + '; target: ' + target + '; resident tint: ' + json.dumps(before, sort_keys=True))
-    _show_window(ctx, 'history')
+    if menu:
+        ctx.clear_screen()
+        old_light = _menu_light(ctx, 'original-menu')
+        ctx.expect(old_light == (before['panel'] == 'light'), 'the original menu matches the original panel')
+    else:
+        _show_window(ctx, 'history')
     ctx.frame('before')
     glyphs = tray._published_glyphs(ctx)[0]
     wanted = lambda tint: tuple(int(tint['color'].lstrip('#')[-6:][i:i + 2], 16) for i in (0, 2, 4))
@@ -938,6 +969,8 @@ def _panel_theme_event(ctx: Context, spec, read, write):
     icon, panel = look()
     ctx.note('before the change: icon %s, panel %s, contrast %.1f to 1' % (colour(icon), colour(panel), _contrast(icon, panel)))
     ctx.expect(near(icon, wanted(before)), 'before the change the icon on the panel has the colour for the old one')
+    if menu:
+        ctx.expect((_luminance(panel) > .5) == old_light, 'the original panel and menu have the same tone')
 
     def change():
         _shell(ctx, shlex.join(write + [target]), 'change real desktop panel theme')
@@ -965,11 +998,30 @@ def _panel_theme_event(ctx: Context, spec, read, write):
             in_turn.found(ctx, putgd_wants=tint['color'], the_icon_on_the_panel=colour(icon), the_panel=colour(panel),
                           contrast='%.1f to 1' % _contrast(icon, panel))
             return (tint['panel'] != before['panel'] and tint['color'] != before['color']
+                    and (not menu or (_luminance(panel) > .5) == (target == spec['light']))
                     and near(icon, wanted(tint)) and not near(icon, wanted(before)))
         ctx.wait(other, 'the tray icon has the colour for the new panel', timeout=15)
     try:
         # Red: looked at before the theme changes.
         in_turn.act(ctx, change, recoloured, shows='the tray icon has the colour for the new panel', kept=in_turn.SCREEN)
+        if menu:
+            shows = 'the readable menu changed to the new panel colour'
+            def check_menu():
+                light = _menu_light(ctx, 'unchanged-menu' if ctx.broken else 'changed-menu')
+                in_turn.found(ctx, original_light=old_light, menu_light=light, target_light=target == spec['light'])
+                ctx.expect(light != old_light and light == (target == spec['light']), shows)
+            def undo():
+                restore()
+                def original_drawn():
+                    if _result(ctx, 'ui.snapshot')['diagnostics']['trayTint'] != before:
+                        return False
+                    icon, panel = look()
+                    return (_luminance(panel) > .5) == old_light and near(icon, wanted(before))
+                ctx.wait(original_drawn, 'the original panel and tray icon are visible again', timeout=20)
+            def repair():
+                change()
+                recoloured()
+            in_turn.look(ctx, undo, check_menu, repair, shows=shows)
         ctx.frame('after')
     except Exception:
         _failure_frame(ctx)
@@ -977,57 +1029,8 @@ def _panel_theme_event(ctx: Context, spec, read, write):
     restore()
     ctx.wait(lambda: _result(ctx, 'ui.snapshot')['diagnostics']['trayTint'] == before, 'tray tone restored')
 
-def _fill_storage(ctx: Context, fixture_name):
-    """Fill a core-owned, preflight-budgeted tmpfs; never the guest root.
-
-    Descriptor: mountPath (private XDG_DATA_HOME subdirectory, an actual tmpfs
-    mount used by ArtifactStore). The core mounts 1.5--2 GiB before starting the
-    resident. Fill only until below its 1 GiB reserve, keeping journal headroom.
-    The fixture must start with >192 MiB available above the reserve, so the
-    response is caused by this real write rather than its initial capacity.
-    """
-    _guest(ctx)
-    f = _fixture(ctx, fixture_name)
-    ctx.expect(_result(ctx, 'settings.get')['effectiveLimits']['disk']['availableBytes'] > 3 * 64 * 1024 * 1024,
-               'storage admission was possible before filling the filesystem')
-    path = f['mountPath']
-    # The marker and fill path are one recipe-owned file. Leave metadata space
-    # for the resident journal; admission must fail on its normal disk reserve.
-    script = r'''python3 - <<'PYFILL'
-import json, os, pathlib
-p = pathlib.Path(__MOUNT__)
-root = pathlib.Path(os.environ['XDG_DATA_HOME']).resolve()
-assert not p.is_symlink() and p.resolve().is_relative_to(root) and p.resolve() != root
-assert p.stat().st_uid == os.getuid() and p.stat().st_mode & 0o077 == 0
-# findmnt is read-only. Require a separate tmpfs mount of the exact path.
-import subprocess
-mount = json.loads(subprocess.check_output(['findmnt', '-J', '-M', str(p), '-o', 'TARGET,FSTYPE']))['filesystems']
-assert len(mount) == 1 and mount[0]['target'] == str(p) and mount[0]['fstype'] == 'tmpfs'
-v = os.statvfs(p)
-assert 1536 * 1024**2 <= v.f_blocks * v.f_frsize <= 2 * 1024**3
-fd = os.open(p / '.events-fill', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-try:
-    written = 0
-    block = b'\0' * (1024**2)
-    while (v := os.statvfs(p)).f_bavail * v.f_frsize >= 1024**3:
-        assert written < 1100 * 1024**2
-        written += os.write(fd, block)
-    os.fsync(fd)
-    print(json.dumps({'writtenBytes': written, 'availableBytes': v.f_bavail * v.f_frsize}))
-finally:
-    os.close(fd)
-PYFILL'''.replace('__MOUNT__', repr(path))
-    # Cleanup also runs if filling/expectation fails. The fixture creates a new
-    # mount per run and guarantees .events-fill did not exist before this call.
-    cleanup = r'''python3 - <<'PYCLEAN'
-import os, pathlib, stat
-p = pathlib.Path(__MOUNT__) / '.events-fill'
-if p.exists():
-    s = p.lstat()
-    assert stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_mode & 0o077 == 0
-    p.unlink()
-PYCLEAN'''.replace('__MOUNT__', repr(path))
-    return script, cleanup
+# The fresh checks pod supplies an empty memory volume below the app's reserve.
+# A deliberate miss asks the same resident action on ordinary storage first.
 
 
 def _asked(ctx: Context, method, params):
@@ -1038,83 +1041,132 @@ def _asked(ctx: Context, method, params):
     return (None, reply['error']) if reply.get('ok') is False else (reply['result'] if 'ok' in reply else reply, None)
 
 
-def _no_space(error):
-    """put.gd refuses because of the space, with numbers that add up."""
-    if (error or {}).get('code') != 'disk_space_insufficient':
+def _no_space(error, required):
+    """Match this admission and this filesystem, including recording's three shares."""
+    if not isinstance(error, dict) or error.get('code') != 'disk_space_insufficient':
         return False
-    free, reserve, required = (error['details'][name] for name in ('freeBytes', 'reserveBytes', 'requiredBytes'))
-    return free < reserve + required
+    details = error.get('details') or {}
+    free = details.get('freeBytes')
+    return (type(free) is int and checks_storage.SIZE // 2 < free <= checks_storage.SIZE
+            and details.get('reserveBytes') == checks_storage.RESERVE and details.get('availableBytes') == 0
+            and details.get('requiredBytes') == required
+            and (required != checks_storage.MINIMUM or
+                 (details.get('reservedBytes') == 0
+                  and details.get('shortfallBytes') == checks_storage.RESERVE + required - free)))
+
+
+IMPORT = 'the text is not taken, because the disk is full'
+NOTICE = 'the desktop shows the disk space error for this import'
+LATCH = 'Action failed remains in the tray menu after the temporary badge clears'
+RECORD = 'the recording is refused, because the disk is full'
 
 
 @recipe('event.disk-full-import', needs=('events.import-storage',), desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def disk_full_import(ctx: Context):
-    """The disk with put.gd's data is full: copied text is not taken, and put.gd says that there is too little space."""
-    fill, free = _fill_storage(ctx, 'events.import-storage')
-    _fixture(ctx, 'events.clipboard')
-    _show_window(ctx, 'history')
-    ctx.frame('before', window='history')
+    """Import synthetic text. Prove the refusal, its drawn notice and the persistent attention row."""
+    checks_storage.authorized(ctx, shell_checks.IMPORT)
+    storage = _fixture(ctx, 'events.import-storage')
+    source = _fixture(ctx, 'events.clipboard')
+    before = set()
+    message = None
+
+    def constrain():
+        storage.constrain()
+        # A successful control import can replace the clipboard with the saved file.
+        if ctx.red:
+            source.reselect()
+        _show_window(ctx, 'history')
+        if tray._activity(ctx) == 'failed':
+            ctx.blocked('the fresh resident already shows a failure')
+        ctx.frame('before-import', window='history')
 
     def refused():
+        nonlocal message
+        if not source.synthetic or ctx.clipboard_text() != source.text:
+            ctx.blocked('the synthetic clipboard text is no longer selected')
+        before.update(n.get('at') for n in ctx.notifications())
         result, error = _asked(ctx, 'action.invoke', {'action': 'clipboard'})
-        state = 'refused at once'
-        if result is not None:
-            identity = result.get('operationId', result.get('id'))
-            ctx.note('Constrained-storage operation: ' + str(identity))
-            done = ctx.wait(lambda: (o if (o := _operation(ctx, identity)).get('state') in ('completed', 'failed', 'partial') else None), 'the import ends', timeout=30)
-            state, error = done['state'], done.get('error')
-        in_turn.found(ctx, the_import=state, because=(error or {}).get('code'), free_bytes=((error or {}).get('details') or {}).get('freeBytes'))
-        ctx.expect(state != 'completed' and _no_space(error), 'the text is not taken, because the disk is full')
+        if result is None:
+            ctx.blocked('no clipboard operation to bind to the notice and tray row')
+        identity = result.get('operationId') or result.get('id')
+        ctx.expect(bool(identity), 'the import has an operation ID')
+        ctx.note('Constrained-storage operation: ' + identity)
+        done = ctx.wait(lambda: (op if (op := _operation(ctx, identity)).get('state') in ('completed', 'failed', 'partial') else None),
+                        'the import ends', timeout=30)
+        error = done.get('error') or {}
+        message = error.get('message', '')
+        if ctx.broken:
+            items = done.get('items', [])
+            if not (done.get('action') == 'clipboard' and done['state'] == 'completed' and len(items) == 1
+                    and items[0].get('uploadStatus') == 'local_only' and items[0].get('local', {}).get('status') == 'saved'
+                    and items[0].get('artifact', {}).get('bytes') == len(source.text.encode())):
+                ctx.blocked('the control import did not save the synthetic text locally with room on disk')
+        in_turn.found(ctx, the_import=done['state'], because=error.get('code'), budget=error.get('details'))
+        ctx.expect(done.get('action') == 'clipboard' and done['state'] == 'failed' and done.get('items') == []
+                   and _no_space(error, len(source.text.encode())) and message.startswith('Not enough free disk space.'), IMPORT)
 
     def said():
-        told = lambda: [html.unescape(n.get('summary', '') + ': ' + n.get('body', '')) for n in ctx.notifications()]
-        try:
-            ctx.wait(lambda: any('Not enough free disk space' in text for text in told()), 'put.gd says that there is too little space', timeout=5)
-        finally:
-            in_turn.found(ctx, put_gd_told_the_desktop=told())
+        def fresh():
+            return next((n for n in ctx.notifications() if type(n.get('id')) is int and n.get('at') is not None
+                         and n['at'] not in before and n.get('summary') == 'Finished with errors'
+                         and html.unescape(n.get('body', '')) == message), None)
+        notice = ctx.wait(fresh, NOTICE, timeout=5)
+        ctx.wait(lambda: tray._activity(ctx) == 'failed', 'the tray signals this failure', timeout=3)
+        tray._drawn_notice(ctx, notice, by_body=True)
+        ctx.frame('disk-notice')
+
+    def latched():
+        tray._in_menu(ctx, 'Action failed', True, LATCH, 'disk-attention')
+
+    def import_text():
+        in_turn.act(ctx, constrain, refused, shows=IMPORT)
+
+    def with_notice():
+        in_turn.act(ctx, import_text, said, shows=NOTICE, kept='disk-notice')
+
     try:
-        _shell(ctx, fill, 'fill isolated artifact tmpfs below reserve')
-        # Red: first the disk has room, so the text is taken; and the notice is looked for before anything was refused.
-        in_turn.act(ctx, lambda: in_turn.look(ctx, lambda: _shell(ctx, free, 'give the space back'), refused,
-                                              lambda: _shell(ctx, fill, 'fill isolated artifact tmpfs below reserve'), shows='the text is not taken, because the disk is full'),
-                    said, shows='put.gd says that there is too little space')
+        tray._begin(ctx, show_ui=False)
+        in_turn.act(ctx, with_notice, latched, shows=LATCH, kept='disk-attention')
         ctx.frame('after', window='history')
     except Exception:
         _failure_frame(ctx)
         raise
-    finally:
-        _shell(ctx, free, 'release only this recipe fill file')
     in_turn.end(ctx)
 
 
 @recipe('event.disk-full-record', needs=('events.record-storage',), desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def disk_full_record(ctx: Context):
-    """The disk with put.gd's data is full: a recording isn't even prepared, and put.gd says that there is too little space to record."""
-    fill, free = _fill_storage(ctx, 'events.record-storage')
-    _show_window(ctx, 'history')
-    ctx.frame('before', window='history')
+    """Refuse recording.prepare before any recording starts."""
+    checks_storage.authorized(ctx, shell_checks.RECORD)
+    storage = _fixture(ctx, 'events.record-storage')
+
+    def constrain():
+        storage.constrain()
+        _show_window(ctx, 'history')
+        ctx.frame('before-prepare', window='history')
 
     def refused():
-        result, error = _asked(ctx, 'recording.prepare', {'target': {'kind': 'region', 'rect': [0, 0, 320, 240]}, 'format': 'mp4', 'fps': 15})
+        result, error = _asked(ctx, 'recording.prepare', {'target': {'kind': 'region', 'rect': [0, 0, 320, 240]},
+                                                            'format': 'mp4', 'fps': 15, 'audio': {'system': False, 'microphone': False}})
         try:
-            in_turn.found(ctx, the_recording='refused' if error else 'taken on', because=(error or {}).get('code'), put_gd_says=(error or {}).get('message'))
-            ctx.expect(_no_space(error) and 'Not enough free disk space to record' in error['message'], 'the recording is refused, because the disk is full')
+            if ctx.broken and not (result or {}).get('recordingId'):
+                ctx.blocked('the control recording could not prepare with room on disk')
+            in_turn.found(ctx, the_recording='refused' if error else 'taken on', because=(error or {}).get('code'),
+                          budget=(error or {}).get('details'), put_gd_says=(error or {}).get('message'))
+            ctx.expect(result is None and _no_space(error, checks_storage.MINIMUM)
+                       and error.get('message', '').startswith('Not enough free disk space to record.'), RECORD)
         finally:
             if result is not None:
                 _result(ctx, 'recording.cancel', {'id': result['recordingId']})
     try:
-        _shell(ctx, fill, 'fill isolated recording tmpfs below reserve')
-        # Red: the disk has room, so put.gd takes the recording on.
-        in_turn.look(ctx, lambda: _shell(ctx, free, 'give the space back'), refused, lambda: _shell(ctx, fill, 'fill isolated recording tmpfs below reserve'),
-                     shows='the recording is refused, because the disk is full')
+        in_turn.act(ctx, constrain, refused, shows=RECORD)
         _result(ctx, 'ui.snapshot')
         ctx.frame('after', window='history')
     except Exception:
         _failure_frame(ctx)
         raise
-    finally:
-        _shell(ctx, free, 'release only this recipe fill file')
     in_turn.end(ctx)
 
 

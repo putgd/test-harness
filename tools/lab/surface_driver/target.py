@@ -335,6 +335,7 @@ def desktop_transport(function):
 
 
 class Target:
+    _virtual_outputs = None
     _in_gesture = False
     _kwin_buttons = False
     _kwin_mouse = None
@@ -826,6 +827,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
     @desktop_transport
     def _release_pointer(self, x, y, width, height, button='left', head=0):
         """Release at the current guest position, without another absolute move."""
+        if self._virtual_outputs is not None:
+            return self._virtual_outputs.release(button)
         if self._kwin_buttons:
             return self._kwin_input('button', button, False)
         if self.physical and not (self.run / 'qmp.sock').exists():
@@ -889,6 +892,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
     def pointer(self, x, y, width, height, down=None, button='left', head=0):
         if down is not False:
             self._require_released_modifiers()
+        if self._virtual_outputs is not None:
+            return self._virtual_outputs.pointer(head, x, y, width, height, button, down)
         if self._kwin_buttons:
             if down is not True or head or button not in ('left', 'middle', 'right'):
                 raise RecipeBlocked('unsupported KWin button press')
@@ -936,6 +941,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
                 after()
 
     def _read_display(self, head, patience):
+        if self._virtual_outputs is not None:
+            return self._virtual_outputs.image(head, patience)
         Image,_,_ = image_modules()
         container = self.physical and desktop_lock.in_container()
         if container and shutil.which('wayvnc'):
