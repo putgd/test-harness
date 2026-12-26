@@ -39,28 +39,37 @@ MAX_LATE = .024
 MAX_DRIFT = .016
 
 
-def prepare():
+def contents(index, varied):
+    # The archive control from the later retest. Only size varies, never the
+    # number, extension, date, selection or wheel recording.
+    if varied:
+        return b"x" * (1229 + (index * 73 % 200) * (120 * 1024 - 1229) // 199)
+    return CONTENT
+
+
+def prepare(*, varied=False):
     root = Path(tempfile.mkdtemp(prefix="d28-", dir="/tmp"))
     (root / "archive").mkdir(mode=0o700)
     folder = root / "files"
     folder.mkdir(mode=0o700)
-    for name in NAMES:
+    for index, name in enumerate(NAMES):
         path = folder / name
-        path.write_bytes(CONTENT)
+        path.write_bytes(contents(index, varied))
         os.utime(path, (STAMP, STAMP))
     return root
 
 
-def verify_folder(root):
+def verify_folder(root, *, varied=False):
     folder = root / "files"
     if (root.parent != Path("/tmp") or not root.name.startswith("d28-") or root.is_symlink()
             or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077
             or folder.is_symlink() or sorted(p.name for p in folder.iterdir()) != NAMES):
         raise ValueError("expected the private folder created by prepare")
-    for name in NAMES:
+    for index, name in enumerate(NAMES):
         path = folder / name
+        expected = contents(index, varied)
         if (path.is_symlink() or not path.is_file() or path.stat().st_mtime != STAMP
-                or path.stat().st_size != len(CONTENT) or path.read_bytes() != CONTENT):
+                or path.stat().st_size != len(expected) or path.read_bytes() != expected):
             raise ValueError(f"fixture changed at {name}")
 
 
@@ -370,7 +379,10 @@ def check(out):
     path = out / "saved.png"
     if hashlib.sha256(path.read_bytes()).hexdigest() != view["result"]["sha256"]:
         raise ValueError("saved.png does not match scroll.inspect")
-    image = png(path)
+    return assess(out.name, reader, png(path), view)
+
+
+def assess(case, reader, image, view):
     count = min(len(NAMES), max(0, (image.height - HEADER - FOOTER + PITCH // 2) // PITCH))
     got = reader.names(image, HEADER, count)
     prefix = next((i for i, name in enumerate(got) if name != NAMES[i]), len(got))
@@ -380,11 +392,13 @@ def check(out):
     if any(type(view.get(key)) is not type(expected) for key, expected in manual.items()):
         raise ValueError("missing or malformed scroll.inspect fields")
     problems = [key for key, expected in manual.items() if view[key] != expected]
+    if image.width != WIDTH:
+        problems.append("width")
     if image.height != HEIGHT:
         problems.append("height")
     if got != NAMES:
         problems.append("names")
-    return {"case": out.name, "terminal": "0199", "height": image.height, "prefix": prefix,
+    return {"case": case, "terminal": "0199", "height": image.height, "prefix": prefix,
             "firstUnexpected": got[prefix] if prefix < len(got) else None,
             "endReason": view.get("endReason"), "foundAgain": view.get("foundAgain"),
             "mismatched": view["mismatched"], "orderUnsure": view["orderUnsure"], "problems": problems}

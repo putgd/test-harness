@@ -20,4 +20,4 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-pil fontconfig fonts-noto-core
           /usr/bin/python3 -B -m unittest tests.desktop.test_dolphin_scroll
-          /usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice test_scroll_pane
+          /usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice test_scroll_pane test_scroll_both

@@ -34,6 +34,7 @@ if str(ROOT) not in sys.path:
 from tools.lab.surface_driver.api import REGISTRY, DriverFailed, ReceiptRow, RecipeBlocked, RecipeFailed, Stopped, PACKAGES, PLACEMENTS, DESTINATIONS, HOSTS
 from tools.lab.surface_driver.context import DriverContext
 from tools.lab.surface_driver.fixtures import shell_checks
+from tools.lab.surface_driver.recipes.scroll_dolphin import TRIALS as DOLPHIN_TRIALS
 from tools.lab.surface_driver.recipes.scroll_pane import TRIALS as PANE_TRIALS
 from tools.lab.surface_driver.critical import armed, critical, entry
 from tools.lab.surface_driver.profiles import load_profile, merge, own_desktop
@@ -353,6 +354,10 @@ def discover(pattern, recipe_dir=None):
         if pattern not in TRIALS:
             raise RecipeBlocked('choose one exact private AppImage update trial')
         return [TRIALS[pattern]]
+    if recipe_dir is None and any(p.startswith('scroll_dolphin.') for p in patterns):
+        if pattern not in DOLPHIN_TRIALS:
+            raise RecipeBlocked('choose one exact #2822 trial in its own job')
+        return [DOLPHIN_TRIALS[pattern]]
     if recipe_dir is None and any(p.startswith('scroll_pane.') for p in patterns):
         if not all(p in PANE_TRIALS for p in patterns):
             raise RecipeBlocked('choose only exact #2706 trial names in a private run')
@@ -374,7 +379,8 @@ def validate_recipes(recipes):
     model = json.loads((ROOT/'tools/lab/surface_map/model.json').read_text())
     known = {i['id'] for i in model['interactions']}
     for recipe in recipes:
-        if not recipe.interactions and not recipe.checks and recipe is not PANE_TRIALS.get(recipe.name) and recipe is not PAGE_TRIAL:
+        if (not recipe.interactions and not recipe.checks and recipe is not PANE_TRIALS.get(recipe.name)
+                and recipe is not DOLPHIN_TRIALS.get(recipe.name) and recipe is not PAGE_TRIAL):
             raise ValueError(recipe.name+': recipe names neither an interaction nor a check')
         if any(i not in known for i in recipe.interactions):
             raise ValueError(recipe.name+': recipe names an unknown interaction')

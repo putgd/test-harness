@@ -199,6 +199,9 @@ class SavedPixels(unittest.TestCase):
     def test_run_scores_the_history_image_after_sampling_every_viewport(self, *_):
         ctx = Mock(host="container", destination="local", desktop=pane.PROFILES[0], placement="native")
         s = ctx.fixture.return_value
+        s.ctx = ctx
+        s.rect = pane.PANE
+        s.begin.return_value = dict(state="ready", rect=s.rect, driver="putgd")
         s.scope.root = "/tmp/fx-test"
         s.scope.json.return_value = "Google Chrome 159.0.8154.112"
         s.open.return_value = state()
@@ -217,10 +220,14 @@ class SavedPixels(unittest.TestCase):
             if not right:
                 raise RecipeFailed(reason)
         s.expect.side_effect = expect
-        with self.assertRaisesRegex(RecipeFailed, "pinPixels=1"):
+        with patch.object(pane.trial, "admit"), patch.object(pane.trial, "archive"), \
+                patch.object(pane, "kiosk", return_value="mine"), \
+                patch.object(pane.trial, "saved", return_value=s.saved.return_value) as saved, \
+                patch.object(pane.trial, "proves"), self.assertRaisesRegex(RecipeFailed, "pinPixels=1"):
             pane.chrome(ctx)
-        s.begin.assert_called_once_with("putgd", max_height=30000)
-        s.saved.assert_called_once()
+        s.begin.assert_called_once_with("putgd", max_height=30000, start=False)
+        ctx.call.assert_called_once_with("scroll.start", {"id": s.id})
+        saved.assert_called_once_with(s)
         self.assertEqual(s.page.call_args.kwargs["y"], 0)
 
 

@@ -109,7 +109,7 @@ def read_summary(path):
 def private_trial(attempts, planned=()):
     """A published baseline is still private if the plan or any attempt names a trial."""
     def trial(name):
-        return name.startswith(('scroll_pane.', 'appimage_update.')) or name == 'about_website.website_page'
+        return name.startswith(('scroll_pane.', 'scroll_dolphin.', 'appimage_update.')) or name == 'about_website.website_page'
 
     return (any(trial(r['name']) for r in planned)
             or any(trial(done['recipe']) or any(trial(part['recipe']) for part in done.get('breaks') or ())

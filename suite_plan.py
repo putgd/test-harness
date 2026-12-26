@@ -18,7 +18,7 @@ from pathlib import Path
 
 from tools.lab.map_suite import suite
 from tools.lab.surface_driver import profiles, run
-from tools.lab.surface_driver.recipes import scroll_pane, shell_window
+from tools.lab.surface_driver.recipes import scroll_dolphin, scroll_pane, shell_window
 from tools.lab.surface_map import automated
 
 ROOT = Path(__file__).resolve().parent
@@ -43,7 +43,7 @@ LOCAL_RECIPES = {
     'hyprland.record_window': ('every-monitor',),
     'menu_shortcut.closes_tray_menu': (),
     'scroll_inside.no_room': ('scroll',),
-    **{name: ("scroll",) for name in scroll_pane.TRIALS},
+    **{name: ("scroll",) for name in scroll_pane.TRIALS | scroll_dolphin.TRIALS},
     'settings_effects.archive_root': ('diagnostics-upload',),
     'settings_effects.capture_after_upload': ('diagnostics-upload',),
     'settings_effects.capture_keep_copies': ('diagnostics-upload',),
@@ -146,6 +146,8 @@ def classify(recipe, desktop):
     if not re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', name) or tokens & {
             'dev', 'red', 'adversarial', 'fuzz', 'external', 'live', 'unbounded'}:
         return 'unsafe', 'Only exact ordinary driver names and local fixtures are eligible.'
+    if name in scroll_dolphin.TRIALS and desktop != scroll_dolphin.PROFILE:
+        return 'unported', 'Requires the Kubuntu Dolphin Details layout.'
     if name == 'shell_window.drop_image' and desktop != shell_window.DROP_DESKTOP:
         return 'unported', 'The container file drop requires Dolphin on Kubuntu Wayland.'
     if lane == 'shell_window' and name not in LOCAL_RECIPES:
@@ -324,7 +326,10 @@ def inventory(desktop, tier='pr', seed='0'):
     # Private source checks accept exact local IDs from this inventory. Keep
     # these issue trials out of the registry, the rotation and the map.
     if desktop in scroll_pane.PROFILES:
-        for r in scroll_pane.TRIALS.values():
+        trials = list(scroll_pane.TRIALS.values())
+        if desktop == scroll_dolphin.PROFILE:
+            trials.extend(scroll_dolphin.TRIALS.values())
+        for r in trials:
             drivers.append(dict(row(r.name, *classify(r, desktop), ()), destinations=list(r.destinations),
                                 needs=list(r.needs), checks=[], timeout=r.timeout))
     # Historical guest checks and the feed check keep the map's broader claims.

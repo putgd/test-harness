@@ -14,6 +14,7 @@ import time
 
 from tools.lab import desktop_lock
 from ..api import Recipe, RecipeBlocked
+from ..fixtures import scroll_trial as trial
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 CHAT = "aa0e5d0741083c7e13438f554b059b5b531ea454b0033248e8f3234062554442"
@@ -183,6 +184,68 @@ def check_end(view, state):
     return wrong
 
 
+def recorder(window, root):
+    # Plasma's injector puts a transparent layer over the output during
+    # auto-scroll. Never exempt another application's layer or notification.
+    if window["wm_class"] != "putgd-record" or window["normal"]:
+        return False
+    proc = Path("/proc") / str(window["pid"])
+    try:
+        return ((proc / "exe").resolve(strict=True).name == "putgd-record"
+                and f"XDG_RUNTIME_DIR={root}/runtime".encode() in (proc / "environ").read_bytes().split(b"\0"))
+    except OSError:
+        return False
+
+
+def kiosk(s, identity=None, *, running=False, point=None):
+    from tools.lab.surface_driver.probe import kwin_windows
+    process = s.windows[-1]
+    pid = process["pid"]
+    try:
+        stat = (Path("/proc") / str(pid) / "stat").read_text().rsplit(") ", 1)[1].split()
+        windows = kwin_windows()["windows"]
+    except (OSError, RuntimeError, IndexError) as error:
+        raise RecipeBlocked("cannot identify the native browser window") from error
+    owned = [w for w in windows if w["pid"] == pid and w["normal"]]
+    if len(owned) != 1 or stat[0] == "Z" or stat[19] != process["start"]:
+        raise RecipeBlocked("the browser process or its window changed")
+    w = owned[0]
+    screen = [0, 0, 1920, 1080]
+    if (not w["id"] or not w["focus"] or w["minimized"] or w["surface_class"] != "KWin::XdgToplevelWindow"
+            or w["output"] != screen or w["content"] != screen or identity is not None and w["id"] != identity):
+        raise RecipeBlocked("expected the same focused native Wayland kiosk")
+    x, y, width, height = PANE if point is None else [*point, 1, 1]
+    if not (0 <= x < 1920 and 0 <= y < 1080):
+        raise RecipeBlocked("point outside the kiosk")
+    for other in windows:
+        if other["minimized"] or other["stack"] <= w["stack"]:
+            continue
+        a, b, c, d = other["frame"]
+        if a < x + width and b < y + height and a + c > x and b + d > y:
+            if not (running and recorder(other, s.ctx.target.root)):
+                raise RecipeBlocked("another window covers the private kiosk")
+    return w["id"]
+
+
+def automatic(s, identity):
+    ctx = s.ctx
+    kiosk(s, identity)
+    try:
+        ready = s.begin("putgd", max_height=30000, start=False)
+        ctx.expect(ready.get("state") == "ready" and ready.get("driver") == "putgd"
+                   and ready.get("rect") == s.rect, "auto-scroll is ready on exactly the selected ruler")
+        kiosk(s, identity)
+        ctx.call("scroll.start", {"id": s.id})
+        return s.by_itself(guard=lambda: kiosk(s, identity, running=True))
+    except BaseException:
+        if s.id and (s.view or {}).get("state") not in ("done", "failed", "cancelled"):
+            try:
+                ctx.call("scroll.cancel", {"id": s.id})
+            except Exception as error:
+                ctx.review("auto-scroll cancellation also failed: " + type(error).__name__)
+        raise
+
+
 def capture(ctx, browser, pane):
     if (ctx.host != "container" or ctx.placement != "native" or ctx.destination != "local"
             or ctx.desktop not in PROFILES or not desktop_lock.in_container()):
@@ -190,11 +253,14 @@ def capture(ctx, browser, pane):
     html = page()
     s = ctx.fixture("scroll")
     version = native_browser(s.scope, browser)
+    trial.admit(ctx, TRIALS)
     s.scope.initialize()
     s.scope.write(s.scope.root + "/page/chat.html", html)
     state = s.open(browser.lower(), rows=ROWS, left=PANE[0], top=PANE[1], width=PANE[2],
                    height=PANE[3], header=TOP, footer=FOOT, chat=True)
     width = geometry(state, browser)
+    trial.archive(s)
+    identity = kiosk(s)
     ctx.note(f"#2706, {version}, {ctx.desktop}, {ctx.package}, private native kiosk and loopback "
              "instead of the Aurora window and file URL, 100%, 56+9600+62, no map credit")
     body, first = reference(s, browser, width)
@@ -207,8 +273,7 @@ def capture(ctx, browser, pane):
     if not pane:
         s.spec.update(left=PANE[0] + LEFT, top=PANE[1] + TOP, width=width, height=VIEW)
     ctx.note(f"selection {s.rect}, body width {width}")
-    s.begin("putgd", max_height=30000)
-    view = s.by_itself()
+    view = automatic(s, identity)
     state = s.state()
     wrong = check_end(view, state)
     ctx.note("scroll result " + json.dumps({key: view.get(key) for key in (
@@ -218,10 +283,11 @@ def capture(ctx, browser, pane):
         if view.get("state") not in ("cancelled", "failed"):
             ctx.call("scroll.cancel", {"id": s.id})
         s.expect(False, "auto-scroll did not finish on its own", s.describe(view))
-    saved = s.saved()
+    saved = trial.saved(s)
     report, errors = score(saved, body, first, pane)
     ctx.note("#2706 " + json.dumps(report))
-    s.expect(not (wrong or errors), "auto-scroll preserves the chat ruler and its selection", ", ".join(wrong + errors))
+    trial.verdict(s, "auto-scroll preserves the chat ruler and its selection", wrong + errors)
+    s.click_guard = lambda _image: kiosk(s, identity, point=s.beside_buttons())
     s.over()
 
 
