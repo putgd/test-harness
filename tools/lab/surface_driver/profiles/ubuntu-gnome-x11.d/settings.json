@@ -1,0 +1,14 @@
+{
+  "settings_aliases": {
+    "everyday.retry_local_copy": {
+      "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry local copy"]}
+    },
+    "error_log.unlock": {
+      "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry upload"]}
+    },
+    "settings_effects.capture_link_format": {
+      "linkFormat": {"page": "Save & share", "role": "combo box", "label": "Link format",
+                     "names": ["Link format", "Plain link", "Markdown", "HTML"]}
+    }
+  }
+}

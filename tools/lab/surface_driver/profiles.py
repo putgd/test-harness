@@ -113,6 +113,15 @@ def allow_missing_object_names(ctx):
     return target.get('session_type') == 'x11' and release.get('ID') == 'ubuntu' and release.get('VERSION_ID') == '24.04'
 
 
+def settings_alias(ctx, control):
+    """The same Error log step can mean different things in different recipes."""
+    recipe = getattr(ctx, 'recipe', None)
+    if recipe and ctx.profile.get('session') == 'x11':
+        alias = ctx.profile.get('settings_aliases', {}).get(recipe.name, {}).get(control)
+        if alias and allow_missing_object_names(ctx):
+            return alias
+
+
 def own_desktop(desktop, package, directory=None):
     """What a desktop that belongs to one run has on top of its profile: the window witness, which no lab machine's own GNOME has."""
     value = {}

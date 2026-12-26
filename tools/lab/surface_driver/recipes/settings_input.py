@@ -1,9 +1,11 @@
 """Settings-only input checks; core transports remain owned by the core lane."""
 import json
+import re
 import shlex
 import time
 
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver.profiles import settings_alias
 from .breaks import write_clipboard
 
 
@@ -190,6 +192,13 @@ def click(ctx, control, *, after_window=None):
                     raise
                 if control.startswith('settingsSection'):
                     raise
+                if attempt == 0 and settings_alias(ctx, control):
+                    # The final wheel search hides the first rejection. Keep only counts or a fixed reason.
+                    miss = re.search(r'Settings control \(0 matches\) among [0-9]{1,5} of the expected role, [0-9]{1,5} with IDs', error.reason)
+                    if miss:
+                        ctx.note(miss[0])
+                    elif 'clipped by ancestor' in error.reason:
+                        ctx.note('First Settings target was clipped by an ancestor')
                 geometry = live_geometry(ctx)
                 ctx.note('Searching the native Settings page for ' + control)
                 native_wheel(ctx, geometry, 60 if attempt == 0 else SEARCH, control)

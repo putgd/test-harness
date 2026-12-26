@@ -12,7 +12,7 @@ from tools.lab import lab
 from .api import Context, DriverFailed, Frame, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
 from .catalog import Catalog, compare, image_modules
 from .critical import armed, critical, entry
-from .profiles import merge
+from .profiles import merge, settings_alias
 from .target import input_release, probe_limits, qcodes
 from .receipts import Evidence
 from .redact import Sensitive, SECRET_FIELD, URL, patterns, rect
@@ -716,7 +716,13 @@ class DriverContext(Context):
                  'pid': geometry.get('pid'),
                  'popup': self.profile.get('windows', {}).get(window, {}).get('popup', False)}
         live = self.profile.get('live_controls', {}).get(selector)
-        if live is not None:
+        alias = settings_alias(self, selector) if window == 'settings' else None
+        if alias:
+            if type(query['pid']) is not int or query['pid'] <= 0 or not geometry.get('window_id'):
+                raise RecipeBlocked('Settings control has no verified window owner')
+            query.update(settings_alias=alias, candidates=[],
+                         settings_rect=[geometry[k] for k in ('x', 'y', 'width', 'height')])
+        elif live is not None:
             # A control no catalog exports (a view's row): exact live name and role.
             if not (isinstance(live, dict) and isinstance(live.get('name'), str) and live['name']
                     and isinstance(live.get('role'), str) and live['role']):
