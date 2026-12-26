@@ -2469,11 +2469,33 @@ def first_launch(ctx):
     ctx.expect(profile.first_launch, 'core restarted without a configuration file')
     first, there = 'first launch selects Settings without a show command', 'Change output leads to the choice'
 
+    # The resident answers before the UI maps. Even a red run must observe the
+    # automatic window before it can deliberately switch that window to History.
+    absent = 'geometry: RuntimeError: live window match is missing or ambiguous (0 matches)'
+
+    def mapped():
+        try:
+            return ctx.geometry('history')
+        except RecipeBlocked as error:
+            if error.reason.partition('; the app shows: ')[0] != absent:
+                raise
+            return None
+
+    ctx.wait(mapped, 'first launch opens the main window without a show command')
+
+    def record_pages():
+        in_turn.found(ctx, pages_shown_as_selected=[page for page in ('History', 'Destinations', 'Settings') if _selected_page(ctx, page)])
+
     def on_settings():
         try:
             ctx.wait(lambda: _selected_page(ctx, 'Settings'), first)
-        finally:
-            in_turn.found(ctx, pages_shown_as_selected=[page for page in ('History', 'Destinations', 'Settings') if _selected_page(ctx, page)])
+        except Stopped:
+            raise
+        except RecipeFailed:
+            with beside_the_failure(ctx, 'selected pages on first launch'):
+                record_pages()
+            raise
+        record_pages()
     # Red: put.gd opened on History.
     in_turn.look(ctx, lambda: _history_shown(ctx), on_settings, lambda: ctx.view('ui.show', {'view': 'settings'}), shows=first)
     ctx.call('ui.viewState')

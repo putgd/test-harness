@@ -545,7 +545,22 @@ def mcp_editor_destination(ctx):
     job = ctx.call('setup.unlockCredentials', {'profileId': second['id'], 'expectedRevision': now['metadata']['observedRevision']})['setupId']
     ctx.wait(lambda: ctx.call('setup.inspect', {'id': job})['state'] == 'completed', 'the second destination has its credentials', timeout=30)
     opened = _mcp(ctx, 'open_editor', {'source': 'file', 'path': ctx.fixture('image').path})['operationId']
-    ctx.wait(lambda: _mcp(ctx, 'get_editor', {'id': opened})['phase'] == 'editing', 'the editor opens')
+    starting = False
+
+    def ready():
+        nonlocal starting
+        reply = ctx.mcp('get_editor', {'id': opened})
+        answer = reply.get('structuredContent', reply)
+        if answer.get('ok') is False and answer.get('error', {}).get('code') == 'editor_starting':
+            if not starting:
+                ctx.note('get_editor returned editor_starting after open_editor')
+                starting = True
+            return False
+        state = _answer(ctx, reply)
+        ctx.expect(isinstance(state, dict) and state.get('phase') == 'editing', 'get_editor reports the editing phase')
+        return True
+
+    ctx.wait(ready, 'the editor opens')
     try:
         _mcp(ctx, 'choose_editor_destination', {'id': opened, 'profile_id': 'no-such-place'}, refused='destination_unavailable')
         _mcp(ctx, 'choose_editor_destination', {'id': opened, 'profile_id': second['id']})
