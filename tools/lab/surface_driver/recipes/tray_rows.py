@@ -176,12 +176,16 @@ def recording_status(ctx):
 @recipe('tray.menu-update-available', needs=('events.update-feed',), desktop_drawn=True, timeout=240, red=tray._somewhere_else)
 def update_row(ctx):
     """When the (loopback) feed has a newer stable version, the menu names it and the row opens the Updates settings."""
+    from .update_browser import release
+
     feed, version = ctx.fixture('events.update-feed'), '99.1231.999'
     # The menu says nothing about nightly versions.
     tray._patch(ctx, {'preferences': {'updates': {'channel': 'stable'}}})
     if ctx.call('update.status').get('channel') != 'stable':
         ctx.blocked('this package gets nightly versions only, and the menu has no row for those')
-    feed.publish({'schema': 1, 'channel': 'stable', 'release': {'version': version, 'tag': 'v' + version, 'assets': {}}})
+    # With no asset the fallback download URL can end in /appimage. The driver
+    # protects link components everywhere, including the receipt's package.
+    feed.publish(release('stable', version))
     ctx.call('update.check')
     ctx.wait(lambda: (ctx.call('update.status').get('result') or {}).get('latest') == version, 'the feed offers a newer version')
     tray._opens_updates(ctx, version)
