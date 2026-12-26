@@ -142,8 +142,11 @@ def observer(scope):
                 path.unlink()
                 raise
             owner = os.fstat(entry.fileno())
-            scope.defer('virtual output observer', lambda: kwin_observer.remove_entry(path, owner, data))
-    kwin_observer.refresh()
+            scope.defer('virtual output observer', lambda: kwin_observer.remove_entry(path, owner, data), priority=-60)
+    try:
+        kwin_observer.refresh()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RecipeBlocked('KWin observer registration failed') from error
     return args
 
 
@@ -156,6 +159,11 @@ def _mouse():
         return mouse
     except (AttributeError, GLib.Error, NoInput, OSError):
         raise RecipeBlocked('KWin did not provide an EIS mouse for both virtual outputs') from None
+
+
+def _at_pixel(cursor, point):
+    # KWin reports fractional positions, but EIS moves by whole pixels.
+    return all(abs(a - b) < .5 for a, b in zip(cursor, point, strict=True))
 
 
 class Outputs:
@@ -219,16 +227,26 @@ class Outputs:
         self.moving = True
         command('/usr/bin/kscreen-doctor', 'output.Virtual-1.position.0,1080')
         screens = self.confirm(BELOW)
-        self.mouse.close()
+        self._send('close')
+        self.mouse = None
         self.mouse = _mouse()
         return screens
+
+    def _send(self, action, *args):
+        from tools.lab.desktop_input import NoInput
+        try:
+            self.ctx.target.io_timeout(10)
+            getattr(self.mouse, action)(*args)
+        except (NoInput, OSError) as error:
+            raise RecipeBlocked('KWin EIS pointer unavailable during ' + action) from error
 
     def detach(self):
         self.ctx.target._virtual_outputs = None
         if self.mouse is not None:
             if self.mouse.down:
                 self.ctx.target._verify_endpoints()
-            self.mouse.close()
+            self._send('close')
+            self.mouse = None
 
     def image(self, head, patience):
         require(type(head) is int and head in (0, 1), 'unknown virtual output')
@@ -258,23 +276,25 @@ class Outputs:
         point = self.point(head, x, y, width, height)
         if down is True:
             require(not self.mouse.down and self.observe(self.position, unchanged=True)
-                    and tuple(self.ctx._cursor()) == point, 'KWin did not confirm the button position')
-            self.mouse.button(button, True)
+                    and _at_pixel(self.ctx._cursor(), point), 'KWin did not confirm the button position')
+            self._send('button', button, True)
             return
         # Plasma's edge barrier can consume some of a crossing motion. Move
         # only by the remaining distance, with a bounded readback at each step.
         for _ in range(12):
             cursor = self.ctx._cursor()
-            if tuple(cursor) == point:
+            if _at_pixel(cursor, point):
                 return
-            self.mouse.rel(*(round(a - b) for a, b in zip(point, cursor)))
+            dx, dy = (round(a - b) for a, b in zip(point, cursor))
+            require(dx or dy, 'KWin cursor is halfway between pixels')
+            self._send('rel', dx, dy)
             time.sleep(.04)
         raise RecipeBlocked('KWin did not confirm the virtual output pointer position')
 
     def release(self, button):
         # Never redirect an up event to VNC or move to an unvisited endpoint.
         require(button == 'left' and self.mouse.down, 'no virtual output button to release')
-        self.mouse.button(button, False)
+        self._send('button', button, False)
 
     def verify(self, wall):
         # Each native fullscreen window responds visibly to its own pointer.

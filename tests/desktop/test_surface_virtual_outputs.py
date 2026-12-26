@@ -82,7 +82,7 @@ class Admission(unittest.TestCase):
 
 class Layout(unittest.TestCase):
     def setUp(self):
-        self.ctx = SimpleNamespace(environment={'placement_details': {}}, call=Mock(), target=SimpleNamespace(root='/tmp/virtual'),
+        self.ctx = SimpleNamespace(environment={'placement_details': {}}, call=Mock(), target=Mock(root='/tmp/virtual'),
                                    recipe=recipe('monitors.display_changed'), _press_open=False, _deadline=0)
         self.outputs = virtual.Outputs(self.ctx)
 
@@ -151,7 +151,7 @@ class Layout(unittest.TestCase):
 class Transport(unittest.TestCase):
     def setUp(self):
         self.ctx = SimpleNamespace(environment={'placement_details': {}}, recipe=recipe('monitors.drag_across'),
-                                   _cursor=Mock(), note=Mock())
+                                   target=Mock(), _cursor=Mock(), note=Mock())
         self.outputs = virtual.Outputs(self.ctx)
         self.outputs.position = virtual.RIGHT
         self.outputs.mouse = Mock(down={})
@@ -177,6 +177,45 @@ class Transport(unittest.TestCase):
             self.ctx._cursor.side_effect = [[20, 30], [1840, 30], [1940, 30]]
             self.outputs.pointer(1, 20, 30, *virtual.SIZE, 'left', None)
             self.assertEqual(self.outputs.mouse.rel.call_args_list[-2:], [call(1920, 0), call(100, 0)])
+
+    def test_held_crossing_uses_only_the_remaining_distance(self):
+        self.outputs.mouse.down = {1: True}
+        self.ctx._cursor.side_effect = [[1874, 300], [1919, 300], [1919.25, 300], [1932.25, 300.125]]
+        with patch.object(virtual.time, 'sleep'):
+            self.outputs.pointer(0, 1932, 300, *virtual.SIZE, 'left', None)
+        self.assertEqual(self.outputs.mouse.rel.call_args_list, [call(58, 0), call(13, 0), call(13, 0)])
+        self.outputs.mouse.button.assert_not_called()
+
+    def test_fractional_readback_must_resolve_to_one_pixel(self):
+        with patch.object(self.outputs, 'observe', return_value=True):
+            self.ctx._cursor.return_value = [20.5, 30]
+            for down in (None, True):
+                self.assertRaises(RecipeBlocked, self.outputs.pointer, 0, 20, 30, *virtual.SIZE, 'left', down)
+            self.outputs.mouse.rel.assert_not_called()
+            self.ctx._cursor.return_value = [19.75, 30.25]
+            self.outputs.pointer(0, 20, 30, *virtual.SIZE, 'left', True)
+            self.outputs.mouse.button.assert_called_once_with('left', True)
+
+    def test_eis_loss_blocks_move_press_release_and_detach(self):
+        from tools.lab.desktop_input import NoInput
+        mouse = self.outputs.mouse
+        mouse.rel.side_effect = mouse.button.side_effect = mouse.close.side_effect = NoInput()
+        self.ctx._cursor.side_effect = [[19, 30], [20, 30]]
+        with patch.object(self.outputs, 'observe', return_value=True):
+            for down in (None, True):
+                self.assertRaises(RecipeBlocked, self.outputs.pointer, 0, 20, 30, *virtual.SIZE, 'left', down)
+        mouse.down = {1: True}
+        self.assertRaises(RecipeBlocked, self.outputs.release, 'left')
+        self.assertRaises(RecipeBlocked, self.outputs.detach)
+        self.ctx.target._verify_endpoints.assert_called_once_with()
+        self.assertEqual(mouse.button.call_args_list, [call('left', True), call('left', False)])
+        self.assertIsNone(self.ctx.target._virtual_outputs)
+
+    def test_expired_release_budget_sends_nothing(self):
+        self.outputs.mouse.down = {1: True}
+        self.ctx.target.io_timeout.side_effect = TimeoutError()
+        self.assertRaises(RecipeBlocked, self.outputs.release, 'left')
+        self.outputs.mouse.button.assert_not_called()
 
     def test_named_frames_refuse_short_reads_without_vnc_fallback(self):
         self.outputs.reader = ['private-reader']
