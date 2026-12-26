@@ -12,14 +12,18 @@ from tools.lab.surface_driver.profiles import load_profile
 from tools.lab.surface_driver.recipes import capture_routes as routes
 
 
-def choice(control='profileDesktop', offset=50, top=180):
+OUTPUT = 'main.outputPreferenceColumn.outputPreferenceSections.'
+DESKTOP = OUTPUT + 'captureExceptions.captureExceptionDesktop.'
+
+
+def choice(control='profileDesktop', offset=50, top=180, body_height=1700):
     return dict(owned=True, pid=17, window_id=72, window='put.gd', role='combo box', visible=True,
                 showing=True, enabled=True, coordinate_space='desktop', a11y_bus=':1.7', a11y_path='/'+control,
                 objectName=control, rect=[300, top, 140, 30],
-                accessibleId='main.captureExceptions.captureExceptionDesktop.captureEditorDesktop.value.'+control,
+                accessibleId=DESKTOP + 'captureEditorDesktop.value.' + control,
                 ancestors=[dict(pid=17, role='frame', rect=[10, 10, 900, 600]),
                            dict(pid=17, role='filler', rect=[190, 50, 710, 550]),
-                           dict(pid=17, role='filler', rect=[190, offset, 710, 1700])])
+                           dict(pid=17, role='filler', rect=[190, offset, 710, body_height])])
 
 
 class DesktopException(unittest.TestCase):
@@ -45,8 +49,8 @@ class DesktopException(unittest.TestCase):
 
         ctx.call.side_effect = read
         self.owner = (17, 72)
-        self.anchor = choice('profileRegion')
-        self.anchor['accessibleId'] = 'main.captureExceptions.captureExceptionRegion.captureEditorRegion.profileRegion'
+        self.anchor = choice('defaultCaptureDestination', top=100)
+        self.anchor['accessibleId'] = OUTPUT + 'defaultCaptureDestination'
         ctx.accessible.return_value = [choice()]
         sleep = patch.object(routes.time, 'sleep')
         sleep.start()
@@ -87,7 +91,7 @@ class DesktopException(unittest.TestCase):
         self.ctx.click.assert_not_called()
 
     def test_unplaced_rect_guides_wheel_only_then_fresh_target_and_focus(self):
-        hidden = dict(choice(), rect=None, unclipped_rect=[300, 670, 140, 30], window_id=None,
+        hidden = dict(choice(), rect=None, unclipped_rect=[300, 670, 140, 30], window_id=None, showing=False,
                       coordinate_space='window-relative')
         placed = choice(offset=-130, top=490)
         self.ctx.accessible.side_effect = [[self.anchor, hidden], [placed], [placed]]
@@ -98,6 +102,49 @@ class DesktopException(unittest.TestCase):
         for args in self.ctx.accessible.call_args_list:
             self.assertTrue(args.args[0]['owned'])
             self.assertEqual(args.args[0]['pid'], 17)
+
+    def test_visible_target_on_page_that_fits_needs_no_wheel(self):
+        placed = choice(body_height=550)
+        placed['ancestors'][:0] = [dict(role='desktop frame', rect=[0, 0, 10, 10]), dict(role='application')]
+        self.ctx.accessible.return_value = [placed]
+        self.click()
+        self.ctx.scroll.assert_not_called()
+        self.ctx.click.assert_called_once_with('profileDesktop', window='settings', expected=placed)
+
+    def test_visible_centre_does_not_prove_placement(self):
+        parents = choice()['ancestors']
+        for change in (dict(showing=False), dict(coordinate_space='window-relative'), dict(window_id=None),
+                       dict(rect=None, unclipped_rect=[300, 180, 140, 30]), dict(ancestors=[]),
+                       dict(ancestors=parents + [dict(role='panel', pid=18, rect=[300, 180, 140, 30])]),
+                       dict(ancestors=parents + [dict(role='panel', pid=17, rect=[300, 181, 140, 30])])):
+            self.ctx.accessible.return_value = [self.anchor, dict(choice(), **change)]
+            with self.subTest(change), self.assertRaises(RecipeBlocked):
+                self.click()
+        self.ctx.click.assert_not_called()
+        self.ctx.scroll.assert_not_called()
+
+    def test_target_must_fit_the_window_even_when_its_ancestors_are_larger(self):
+        self.ctx.geometry.return_value['width'] = 420
+        self.ctx.accessible.return_value = [choice(body_height=550)]
+        with self.assertRaises(RecipeBlocked):
+            self.click()
+        self.ctx.click.assert_not_called()
+        self.ctx.scroll.assert_not_called()
+
+    def test_only_one_placed_output_pane_can_guide_the_wheel(self):
+        for change in (dict(accessibleId='main.capturePreferenceColumn.defaultCaptureDestination'),
+                       dict(popup=True), dict(window_id=44), dict(owned=False), dict(pid=18),
+                       dict(coordinate_space='window-relative'), dict(showing=False), dict(rect=[0, 0, 0, 0]),
+                       dict(rect=None, unclipped_rect=self.anchor['rect'])):
+            self.ctx.accessible.return_value = [dict(self.anchor, **change)]
+            with self.subTest(change), self.assertRaisesRegex(RecipeBlocked, 'no unique'):
+                self.click()
+        other = dict(choice('linkFormat', offset=-50), accessibleId=OUTPUT + 'linkFormat')
+        self.ctx.accessible.return_value = [self.anchor, other]
+        with self.assertRaisesRegex(RecipeBlocked, 'no unique'):
+            self.click()
+        self.ctx.scroll.assert_not_called()
+        self.ctx.click.assert_not_called()
 
     def test_stalled_pane_stops_for_missing_and_clipped_targets(self):
         for rows, reason in (([self.anchor], 'absent from AT-SPI'), ([choice(top=40)], 'clipped')):
@@ -135,12 +182,27 @@ class DesktopException(unittest.TestCase):
         self.desktop.update(profileId='surface-second')
         sharing = choice('publicationDesktop')
         remove = dict(choice('removeDesktopException'), role='button',
-                      accessibleId='main.captureExceptions.captureExceptionDesktop.header.removeDesktopException')
+                      accessibleId=DESKTOP + 'QWidget.removeDesktopException')
         self.ctx.accessible.side_effect = [[sharing], [sharing], [sharing], [remove]]
         routes._exception_click(self.ctx, self.owner, 'publicationDesktop', 1)
         routes._exception_click(self.ctx, self.owner, 'removeDesktopException')
         self.assertEqual(self.ctx.click.call_args_list, [call('publicationDesktop', window='settings', expected=sharing),
                                                         call('removeDesktopException', window='settings', expected=remove)])
+
+    def test_expected_click_cannot_auto_scroll_even_after_hover(self):
+        ctx = Mock(profile={'scroll_into_view': True, 'at_spi': {'available': True}})
+        ctx._kwin_pointer.return_value = True
+        ctx._captures = {}
+        ctx.geometry.return_value = self.ctx.geometry.return_value
+        ctx._place_of.side_effect = lambda *a, **kw: DriverContext._place_of(ctx, *a, **kw)
+        ctx._soon.side_effect = lambda find, *args: find(*args)
+        ctx._map_geometry.side_effect = lambda geometry: geometry
+        ctx._live_control.side_effect = [choice(), RecipeBlocked('clipped after hover')]
+        with self.assertRaisesRegex(RecipeBlocked, 'clipped after hover'):
+            DriverContext.click(ctx, 'profileDesktop', 'settings', expected=choice())
+        self.assertEqual(ctx._place_of.call_args_list, [call('profileDesktop', 'settings', None, stationary=True)] * 2)
+        ctx._scrolled_control.assert_not_called()
+        ctx._pointer_click.assert_not_called()
 
     def test_dispatch_rechecks_live_identity_then_still_requires_the_hit_test(self):
         ctx = Mock(profile={})

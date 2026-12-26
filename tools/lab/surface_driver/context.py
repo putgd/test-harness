@@ -844,14 +844,15 @@ class DriverContext(Context):
         if editor_button and (not self.target.physical or not self.target._plasma_vnc()
                               or len(self.profile.get('screens', [])) > 1):
             raise RecipeBlocked('cannot verify the local Plasma editor input session')
-        owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=editor_button)
+        stationary = editor_button or expected is not None
+        owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=stationary)
         px, py, head = where
         verify = editor_button or self._kwin_pointer(window)
         if verify:
             original = self._click_identity(control, geometry, row, where, editor_button)
             self._verify_pointer(px, py, head, geometry if editor_button else None)
             # Resolve the live control again after the hover. Never retry the press.
-            owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=editor_button)
+            owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=stationary)
             current = self._click_identity(control, geometry, row, where, editor_button)
             if where != (px, py, head) or original != current:
                 raise (RecipeBlocked if editor_button else DriverFailed)('the control moved before the click')

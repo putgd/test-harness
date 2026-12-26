@@ -127,22 +127,50 @@ def _confirm_exception(ctx, inherited, control=None):
     ctx.blocked(reason, issue=856)
 
 
+def _inside(rect, bounds):
+    x, y, w, h = rect
+    left, top, width, height = bounds
+    return w > 0 and h > 0 and left <= x and top <= y and x+w <= left+width and y+h <= top+height
+
+
+def _exception_parents(ctx, row, pid):
+    parents = [p for p in row.get('ancestors', ()) if p['role'] not in ('application', 'desktop frame')]
+    if any(p.get('pid') != pid for p in parents):
+        ctx.blocked('Settings scroll pane has a different owner', issue=856)
+    return parents
+
+
+def _exception_visible(ctx, target, geometry):
+    """A resizable page may fit exactly. Only scrolling needs an overflowing body."""
+    parents = _exception_parents(ctx, target, geometry['pid'])
+    if target.get('window_id') not in (None, geometry['window_id']):
+        ctx.blocked('Capture desktop control belongs to another window', issue=856)
+    rect = target.get('rect')
+    if not rect:
+        return False
+    if target.get('window_id') != geometry['window_id'] or target.get('coordinate_space') != 'desktop':
+        ctx.blocked('Capture desktop control has no verified Settings placement', issue=856)
+    window = [geometry[k] for k in ('x', 'y', 'width', 'height')]
+    return (target.get('showing') is True and _inside(rect, window) and bool(parents)
+            and all(p.get('rect') and _inside(rect, p['rect']) for p in parents))
+
+
 def _exception_pane(ctx, rows, geometry):
     """Find the viewport enclosing the taller page body, using placed controls only.
 
-    Qt calls the viewport a filler. Unplaced rows have window-relative ancestors,
-    so they cannot establish a desktop wheel point.
+    Qt calls the viewport a filler. Defaults and exceptions share the Output
+    column, so a default can locate it even when the only exception is offscreen.
+    Unplaced rows have window-relative ancestors and cannot locate the wheel.
     """
+    window = [geometry[k] for k in ('x', 'y', 'width', 'height')]
     panes = set()
     for row in rows:
         if (row.get('owned') is not True or row.get('pid') != geometry['pid'] or
-                not row.get('rect') or not row.get('showing') or row.get('popup') or
+                not row.get('rect') or not _inside(row['rect'], window) or not row.get('showing') or row.get('popup') or
                 row.get('window_id') != geometry['window_id'] or row.get('coordinate_space') != 'desktop' or
-                'captureExceptions' not in (row.get('accessibleId') or '').split('.')):
+                'outputPreferenceColumn' not in (row.get('accessibleId') or '').split('.')):
             continue
-        parents = [p for p in row['ancestors'] if p['role'] not in ('application', 'desktop frame')]
-        if any(p.get('pid') != geometry['pid'] for p in parents):
-            ctx.blocked('Settings scroll pane has a different owner', issue=856)
+        parents = _exception_parents(ctx, row, geometry['pid'])
         for parent, child in zip(parents, parents[1:]):
             if parent['role'] not in ('scroll pane', 'viewport', 'filler') or not parent.get('rect') or not child.get('rect'):
                 continue
@@ -153,7 +181,10 @@ def _exception_pane(ctx, rows, geometry):
                 break
     if len(panes) != 1:
         ctx.blocked('Capture desktop has no unique live Settings scroll viewport', issue=856)
-    return panes.pop()
+    pane = panes.pop()
+    if not _inside(pane[:4], window):
+        ctx.blocked('Settings scroll pane is outside its window', issue=856)
+    return pane
 
 
 def _exception_click(ctx, owner, control, index=None):
@@ -172,13 +203,8 @@ def _exception_click(ctx, owner, control, index=None):
         targets = [r for r in rows if r.get('objectName') == control]
         if len(targets) > 1:
             ctx.blocked('Duplicate accessible Capture desktop control: ' + control, issue=856)
-        x, y, w, h, offset = _exception_pane(ctx, rows, geometry)
-        if not (geometry['x'] <= x and x+w <= geometry['x']+geometry['width'] and
-                geometry['y'] <= y and y+h <= geometry['y']+geometry['height']):
-            ctx.blocked('Settings scroll pane is outside its window', issue=856)
         target = targets[0] if targets else {}
         rect = target.get('rect') or target.get('unclipped_rect')
-        ctx.note(f'{control} step {step}, pane {[x, y, w, h]}, page y {offset}, target {rect}')
         if target:
             path = (target.get('accessibleId') or '').split('.')
             branch = ['captureExceptions', 'captureExceptionDesktop']
@@ -191,14 +217,8 @@ def _exception_click(ctx, owner, control, index=None):
                 ctx.blocked('Unverified Capture desktop control or card: ' + control, issue=856)
             if not rect or min(rect[2:]) <= 0:
                 ctx.blocked('Capture desktop control has no desktop bounds: ' + control, issue=856)
-            left, top, width, height = rect
-            if left < x or left+width > x+w or height > h:
-                ctx.blocked('Capture desktop control cannot fit in the pane: ' + control, issue=856)
-            if y <= top and top+height <= y+h:
-                if (not target.get('rect') or not target.get('showing') or target.get('window_id') != owner[1]
-                        or target.get('coordinate_space') != 'desktop'
-                        or not any(a.get('rect') == [x, y, w, h] for a in target['ancestors'])):
-                    ctx.blocked('Capture desktop control is not placed in the owned pane: ' + control, issue=856)
+            if _exception_visible(ctx, target, geometry):
+                ctx.note(f'{control} step {step}, verified target {rect}')
                 # The probe checks every clipping ancestor again before the compositor hit test.
                 _confirm_exception(ctx, False, control)
                 ctx.click(control, window='settings', expected=target)
@@ -213,6 +233,14 @@ def _exception_click(ctx, owner, control, index=None):
                     ctx.frame('keys-after-' + control)
                 return
         # An offscreen rectangle tells us which way to scroll, never where to click.
+        x, y, w, h, offset = _exception_pane(ctx, rows, geometry)
+        ctx.note(f'{control} step {step}, pane {[x, y, w, h]}, page y {offset}, target {rect}')
+        if rect:
+            left, top, width, height = rect
+            if left < x or left+width > x+w or height > h:
+                ctx.blocked('Capture desktop control cannot fit in the pane: ' + control, issue=856)
+            if y <= top and top+height <= y+h:
+                ctx.blocked('Capture desktop control is not placed in the owned pane: ' + control, issue=856)
         if offset in seen or step == 19:
             break
         seen.add(offset)
