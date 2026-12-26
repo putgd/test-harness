@@ -113,8 +113,7 @@ class SuitePlanTests(unittest.TestCase):
         self.assertNotIn('background.start', self.recipes)
 
     def test_missing_container_fixtures_remain_in_the_untested_inventory(self):
-        for name in ('editor.tool_line', 'editor.mouse_pan', 'history.edit_chooser_failure',
-                     'dialogs.failure_strip_portal'):
+        for name in ('history.edit_chooser_failure', 'dialogs.failure_strip_portal'):
             self.assertEqual(self.recipes[name]['category'], 'unported')
             self.assertNotIn(name, self.local)
         suffix = run.discover('tray.shortcut_suffix')[0]
@@ -296,7 +295,6 @@ class SuitePlanTests(unittest.TestCase):
         for desktop in planner.desktops():
             self.assertEqual(planner.classify(recipe, desktop)[0] == 'local', desktop == MINT)
             self.assertNotIn(name, planner._pool(desktop))
-            self.assertTrue(planner.suite.parked(name, desktop, 'physical'))
 
     def test_ctrl_cursor_is_a_separate_dedicated_mint_check(self):
         recipe, = run.discover('editor.ctrl_cursor')
@@ -305,10 +303,30 @@ class SuitePlanTests(unittest.TestCase):
         for desktop in planner.desktops():
             self.assertEqual(planner.classify(recipe, desktop)[0] == 'local', desktop == MINT)
             self.assertNotIn(recipe.name, planner._pool(desktop))
-            self.assertTrue(planner.suite.parked(recipe.name, desktop, 'physical'))
+
+    def test_shift_wheel_and_line_are_dedicated_mint_checks(self):
+        for name in ('editor.mouse_pan', 'editor.tool_line'):
+            recipe, = run.discover(name)
+            self.assertEqual(recipe.interactions, (name.replace('_', '-'),))
+            self.assertIn(name, self.local)
+            for changed in (replace(recipe, needs=()), replace(recipe, destinations=('s3',)),
+                            replace(recipe, timeout=planner.MAX_SECONDS + 1)):
+                self.assertNotEqual('local', planner.classify(changed, MINT)[0])
+            for desktop in planner.desktops():
+                self.assertEqual(planner.classify(recipe, desktop)[0], 'local' if desktop == MINT else 'unported')
+                self.assertNotIn(name, planner._pool(desktop))
+
+    def test_held_editor_recipes_are_parked_only_on_physical_desktops(self):
+        for name in planner.editor_input.RECIPES:
+            self.assertIsNone(planner.suite.parked(name, MINT, 'container'), name)
+            for desktop in planner.desktops():
+                with self.subTest(name=name, desktop=desktop):
+                    self.assertTrue(planner.suite.parked(name, desktop, 'physical'))
+                    self.assertIsNone(planner.suite.parked(name, desktop, 'guest'))
+        self.assertIsNone(planner.suite.parked('editor.undo', MINT, 'physical'))
 
     def test_rotation_is_bounded_repeatable_and_complete(self):
-        rotating = self.local - {'editor.held_modifiers', 'editor.ctrl_cursor'}
+        rotating = self.local - {'editor.held_modifiers', 'editor.ctrl_cursor', 'editor.mouse_pan', 'editor.tool_line'}
         self.assertEqual(set(planner._pool(MINT)), rotating)
         self.assertEqual(set(planner.LIMITS), {'pr', 'commit', 'nightly', 'weekly', 'stable'})
         for tier, limit in planner.LIMITS.items():

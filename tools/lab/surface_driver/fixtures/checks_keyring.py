@@ -170,7 +170,8 @@ def guard_job(run, target, recipe, *, history=False):
                             and ('live' not in re.split('[._]', name) or name == 'selectors.region_mode_live')
                             for name in names), reason)
         else:
-            if recipe in ('editor.held_modifiers', 'editor.ctrl_cursor', 'review.viewer_covers') and 'gpu' in settings:
+            if recipe in ('editor.held_modifiers', 'editor.ctrl_cursor', 'editor.mouse_pan',
+                          'editor.tool_line', 'review.viewer_covers') and 'gpu' in settings:
                 require(settings['gpu'] in ('intel', 'amd'), reason)
                 allowed.add('gpu')
             # Published checks include the controller's bounded transfer deadline.

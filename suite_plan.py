@@ -105,7 +105,7 @@ _never_passes = cache(suite.never_passes)
 def classify(recipe, desktop):
     name = recipe.name
     lane, _, action = name.partition('.')
-    if name in {'editor.tool_line', 'editor.mouse_pan'}:
+    if name in (editor_input.LINE, editor_input.PAN) and desktop != editor_input.DESKTOP:
         return 'unported', 'Needs scoped held-key cleanup on container input.'
     if 'chooser-failure' in recipe.needs:
         return 'unported', 'The stand-in chooser currently refuses container sessions.'
