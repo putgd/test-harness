@@ -1,5 +1,7 @@
 """The checks of the menus beside the capture buttons refuse a put.gd that hands out an older or another picture."""
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -14,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
 from tests.desktop.test_surface_in_turn import Context  # noqa: E402
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed  # noqa: E402
+from tools.lab.surface_driver.profiles import load_profile  # noqa: E402
 from tools.lab.surface_driver.recipes import in_turn, shell_menus  # noqa: E402
 
 
@@ -60,6 +63,63 @@ class Desktop(Context):
         return 0        # the first picture once more
 
     view = call = lambda self, *args, **more: {}
+
+
+class EditDesktop(Desktop):
+    """Exercise the fixture's writer and independent readback with only a file-backed xclip on PATH."""
+    def __init__(self, out, desktop, *, red=False, corrupt=False):
+        super().__init__(out, red)
+        self.recipe.interactions = ('shell.edit-source-menu',)
+        self.profile = load_profile(desktop)
+        self.host, self.placement, self.destination = 'container', 'native', 'local'
+        self.target = SimpleNamespace(physical=True)
+        self._fixture_manager = SimpleNamespace(scope=SimpleNamespace(ctx=self, root=str(out), initialize=Mock(), launch=self.launch))
+        self.pick = Mock(return_value='edit')
+        self.files = {}
+        self.env = {'PATH': str(out), 'CORRUPT': str(int(corrupt))}
+        (out / 'python3').symlink_to(sys.executable)
+        tool = out / 'xclip'
+        tool.write_text("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+selection = Path(__file__).with_name('clipboard.png')
+if sys.argv[1:] == ['-quiet', '-selection', 'clipboard', '-target', 'image/png']:
+    selection.write_bytes(sys.stdin.buffer.read())
+elif sys.argv[1:] == ['-selection', 'clipboard', '-out', '-target', 'image/png']:
+    data = selection.read_bytes()
+    if os.environ['CORRUPT'] == '1':
+        data = data[:-1] + bytes([data[-1] ^ 1])
+    sys.stdout.buffer.write(data)
+else:
+    sys.exit(2)
+""")
+        tool.chmod(0o700)
+
+    def region(self, aside=False):
+        path = str(self.out / ("first capture's.png" if aside else 'last.png'))
+        self.files[path] = self.looks(aside)
+        self.files[path].save(path)
+        return path
+
+    def launch(self, argv, *, name):
+        # The real scope creates a fresh log for each owner, including repair.
+        with (self.out / (name + '.log')).open('xb') as log:
+            subprocess.run(argv, env=self.env, stdout=log, stderr=log, check=True, timeout=5)
+        # Stand in for the foreground owner while the real readiness probe runs.
+        return {'pid': os.getpid(), 'start': Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]}
+
+    def shell(self, script, timeout=5):
+        done = subprocess.run(['/bin/sh', '-s'], input=script, env=self.env, capture_output=True, text=True, timeout=timeout)
+        return dict(returncode=done.returncode, stdout=done.stdout)
+
+    def wait(self, predicate, what, timeout):
+        self.expect(predicate(), what)
+
+    def call(self, method, params):
+        if method == 'editor.saveCopy':
+            with Image.open(self.out / 'clipboard.png') as copied:
+                self.files[params['path']] = copied.convert('RGB')
+        return {'state': 'editing'}
 
 
 class Banner(Context):
@@ -147,6 +207,52 @@ class TheRightPicture(unittest.TestCase):
 
     def test_the_same_area_as_it_is_now(self):
         shell_menus.repeat_last_region(Desktop(self.out, red=False))
+
+    def test_edit_pastes_the_first_image_on_native_x11(self):
+        for desktop in ('kubuntu-kde-x11', 'ubuntu-gnome-x11'):
+            with self.subTest(desktop=desktop):
+                ctx = EditDesktop(self.out.with_name(desktop), desktop)
+                shell_menus.edit_sources(ctx)
+                ctx.pick.assert_called_once_with('Edit clipboard image')
+
+    def test_a_one_byte_difference_blocks_edit_before_the_menu(self):
+        ctx = EditDesktop(self.out, 'kubuntu-kde-x11', corrupt=True)
+        with self.assertRaisesRegex(RecipeBlocked, 'xclip owner'):
+            shell_menus.edit_sources(ctx)
+        ctx.pick.assert_not_called()
+
+    def test_edit_blocks_without_xclip(self):
+        ctx = EditDesktop(self.out, 'ubuntu-gnome-x11')
+        (self.out / 'xclip').unlink()
+        with self.assertRaisesRegex(RecipeBlocked, 'requires xclip'):
+            shell_menus.edit_sources(ctx)
+        ctx.pick.assert_not_called()
+
+    def test_edit_keeps_configured_writers_and_checks_their_exit_status(self):
+        for desktop, writer in (('ubuntu-budgie-x11', 'xclip -selection clipboard'), ('ubuntu-gnome-wayland', 'wl-copy')):
+            with self.subTest(desktop=desktop):
+                ctx = EditDesktop(self.out.with_name(desktop), desktop)
+                ctx.shell = Mock(return_value={'returncode': 1})
+                with self.assertRaisesRegex(RecipeFailed, 'a picture is on the clipboard'):
+                    shell_menus.edit_sources(ctx)
+                self.assertTrue(ctx.shell.call_args.args[0].startswith(writer + ' -t image/png < '))
+                ctx.pick.assert_not_called()
+
+    def test_edit_never_writes_to_an_unowned_clipboard(self):
+        ctx = EditDesktop(self.out, 'ubuntu-gnome-x11')
+        ctx.target.physical = False
+        with self.assertRaisesRegex(RecipeBlocked, 'clipboard owner'):
+            shell_menus.edit_sources(ctx)
+        self.assertFalse((self.out / 'clipboard.png').exists())
+        ctx.pick.assert_not_called()
+
+    def test_edit_rejects_the_last_capture_then_restores_the_first(self):
+        ctx = EditDesktop(self.out, 'ubuntu-gnome-x11', red=True)
+        with self.assertRaisesRegex(RecipeFailed, '^1 broken in turn, each one missed: the editor has the picture from the clipboard') as failure:
+            shell_menus.edit_sources(ctx)
+        self.assertTrue(failure.exception.every_break)
+        self.assertEqual(ctx.pick.call_count, 2)
+        self.assertEqual((self.out / 'clipboard.png').read_bytes(), (self.out / "first capture's.png").read_bytes())
 
     def test_the_older_picture_once_more_is_refused(self):
         with self.assertRaisesRegex(RecipeFailed, 'what the same area shows now'):

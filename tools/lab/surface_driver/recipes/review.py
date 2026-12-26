@@ -17,6 +17,7 @@ import shlex
 import time
 from pathlib import PurePosixPath
 
+from tools.lab.surface_driver import review_input
 from tools.lab.surface_driver.api import RecipeFailed, beside_the_failure
 from tools.lab.surface_driver.clips import RATE, Picture
 from tools.lab.surface_driver.fixtures.recordings import grade, on_disk, recording, take
@@ -1133,12 +1134,61 @@ def disarm(ctx):
     _tell(ctx)
 
 
+def _mint_overlap(ctx, rid, owner, first, second):
+    """Keep the omitted drag, and in red also make the same drag with just Ctrl missing."""
+    masks = _covers(ctx, rid)
+    ctx.expect([m['id'] for m in masks] == [first['id'], second['id']], 'the two drawn covers are still there')
+    old = masks[1]
+    x, y, w, h = old['rect']
+    wanted = [x + w / 4, y + h / 4, w / 2, h / 2]
+
+    def three():
+        return len(_covers(ctx, rid)) == 3
+
+    def nested():
+        words = 'Ctrl adds a solid cover inside the second and leaves both originals intact'
+
+        def check():
+            now = _covers(ctx, rid)
+            ctx.expect(len(now) == 3 and now[:2] == masks and now[2]['id'] not in (first['id'], second['id'])
+                       and now[2]['kind'] == 'solid' and len(now[2]['rect']) == 4 and _close(now[2]['rect'], wanted),
+                       words)
+
+        _proof(ctx, 'review.frame', words, check)
+
+    def over():
+        control = None
+        if ctx.red:
+            control = review_input.deliver(ctx, rid, owner, masks, modified=False)
+            moved = [x + w / 2, y + h / 2, w, h]
+
+            def plain_move():
+                edit = _inspect(ctx, rid)['edit']
+                now = edit['masks']
+                return (edit if len(now) == 2 and now[0] == masks[0] and dict(now[1], rect=old['rect']) == old
+                        and len(now[1]['rect']) == 4 and _close(now[1]['rect'], moved) else None)
+
+            edit = ctx.wait(plain_move, 'without Ctrl the same drag moves the second cover')
+            _without(ctx, nested, 'Ctrl')
+            # Restore only this deliberate move, against the revision we just observed.
+            ctx.call('recording.edit', {'id': rid, 'revision': edit['revision'], 'commands': [
+                {'op': 'updateMask', 'maskId': old['id'], 'mask': _cover(old)}]})
+            ctx.wait(lambda: _covers(ctx, rid) == masks, 'the original pair is restored before Ctrl-drag')
+            _armed(ctx, rid, 'solid')
+        review_input.deliver(ctx, rid, owner, masks, modified=True, control=control)
+
+    _proving(ctx, 'review.frame')(over, three, 'Ctrl draws over the cover')
+    nested()
+    ctx.expect(_state(ctx, rid)['armed'] == 'solid', 'Redact stays armed after Ctrl-drag')
+
+
 # About a dozen drags, each up to a minute on a slow guest (Debian, 2026-12-22, ran out of 720 s).
 @recipe('review.frame', needs=('recording',), timeout=1500, red=_in_turn)
 def viewer_covers(ctx):
     """Draw, move and resize covers in the picture with the tool still in hand, and pan at 100%."""
     each = _proving(ctx, 'review.frame')
     rid = _open(ctx)
+    owner = review_input.prepare(ctx, rid) if review_input.on_mint(ctx) else None
     scale = _inspect(ctx, rid)['canvas'][0] / 640
     boxed = lambda *r: [round(v * scale) for v in r]
     of = lambda mask: next(m for m in _covers(ctx, rid) if m['id'] == mask['id'])['rect']
@@ -1197,7 +1247,10 @@ def viewer_covers(ctx):
     def over():
         with ctx.held_keys('Ctrl'):
             ctx.drag(_where(ctx, rid, [x, y, w, h], .25, .25), _where(ctx, rid, [x, y, w, h], .75, .75))
-    each(over, lambda: len(_covers(ctx, rid)) == 3, 'Ctrl draws over the cover')
+    if owner is not None:
+        _mint_overlap(ctx, rid, owner, first, second)
+    else:
+        each(over, lambda: len(_covers(ctx, rid)) == 3, 'Ctrl draws over the cover')
     ctx.expect(_close(of(second), [x, y, w, h], 0), 'and leaves that one alone')
     # At 100 % a drag pans, and a click beside the covers deselects.
     ctx.keys('Esc')

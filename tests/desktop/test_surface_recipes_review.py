@@ -743,6 +743,78 @@ class Proofs(unittest.TestCase):
         self.assertEqual(self.run_it(True)['missed'], [('review.cut', 'cut by the button', ''), ('review.cut', 'cut by the key', 'button')])
 
 
+class ViewerCoversOnMint(unittest.TestCase):
+    def exercise(self, red, *, control_moves=True, wrong_third=False):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        ctx = Proofs.Context(red, Path(folder.name))
+        ctx.recipe.interactions = ['review.frame']
+        first = dict(id='a', kind='solid', rect=[86, 151, 60, 40])
+        second = dict(id='b', kind='solid', rect=[160, 135, 50, 40])
+        original = [first, second]
+        ctx.masks = original
+        ctx.lamps = ['two']
+        calls = []
+
+        def wait(test, words, timeout=10, interval=.2):
+            answer = test()
+            ctx.expect(answer, 'timeout: ' + words)
+            return answer
+
+        def drag(context, rid, owner, masks, *, modified, control=None):
+            self.assertEqual((context, rid, owner, masks), (ctx, 'r', 'owner', original))
+            self.assertEqual(ctx.masks, original)
+            calls.append(modified)
+            if modified:
+                self.assertEqual(control, 'path' if red else None)
+                ctx.masks = original + [dict(id='c', kind='solid', rect=[300 if wrong_third else 173, 145, 25, 20])]
+                ctx.lamps = ['three']
+            elif control_moves:
+                ctx.masks = [first, dict(second, rect=[185, 155, 50, 40])]
+                ctx.lamps = ['moved']
+                return 'path'
+
+        def resident(method, params):
+            if method == 'recording.inspect':
+                return {'edit': {'revision': 42, 'masks': ctx.masks}}
+            if method == 'recording.review':
+                return {'armed': 'solid', 'viewer': {'placeWaiting': False}}
+            self.assertEqual((method, params), ('recording.edit', {'id': 'r', 'revision': 42, 'commands': [
+                {'op': 'updateMask', 'maskId': 'b', 'mask': {'kind': 'solid', 'rect': second['rect']}}]}))
+            calls.append('restored')
+            ctx.masks = original
+            ctx.lamps = ['two']
+
+        ctx.wait, ctx.call = wait, resident
+        with patch.object(review.review_input, 'deliver', side_effect=drag):
+            review._mint_overlap(ctx, 'r', 'owner', first, second)
+        return ctx, calls
+
+    def test_both_omissions_then_a_real_recovery_are_required_in_red(self):
+        ctx, calls = self.exercise(True)
+        self.assertEqual(calls, [False, 'restored', True])
+        self.assertEqual(ctx._missed, ['Ctrl draws over the cover',
+                                       'Ctrl adds a solid cover inside the second and leaves both originals intact'])
+        found = proof.read(ctx.out)
+        self.assertEqual([part['shown_by'] for part in found['missed']], ctx._missed)
+        self.assertEqual([part['shown_by'] for part in found['shown']], ctx._missed)
+        self.assertEqual([(ctx.out / part['file']).read_text() for part in found['missed']], ['two', 'moved'])
+        self.assertEqual([(ctx.out / part['file']).read_text() for part in found['shown']], ['three', 'three'])
+        with self.assertRaisesRegex(RecipeFailed, '^2 left out'):
+            selectors._tell(ctx)
+
+    def test_no_input_is_not_a_valid_no_ctrl_drag(self):
+        with self.assertRaisesRegex(RecipeFailed, 'without Ctrl'):
+            self.exercise(True, control_moves=False)
+
+    def test_ordinary_drag_must_place_the_third_cover_inside_the_second(self):
+        ctx, calls = self.exercise(False)
+        self.assertEqual(calls, [True])
+        self.assertFalse(proof.read(ctx.out)['missed'])
+        with self.assertRaisesRegex(RecipeFailed, 'inside the second'):
+            self.exercise(False, wrong_third=True)
+
+
 class RecordingIsNew(unittest.TestCase):
     """A recording's own test comes first, with the load of the machine beside it; then the marker."""
 

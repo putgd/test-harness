@@ -1261,13 +1261,14 @@ def _banners_gone(ctx):
     _banners_off(ctx, 'the desktop still shows the banner that the red run took away')
 
 
-def _banners_off(ctx, otherwise):
+def _banners_off(ctx, otherwise, notifications=None):
     """Every banner of put.gd's is off the screen. Where one stays, the check couldn't run, with the words OTHERWISE."""
     ctx.clear_screen()
     policy = ctx.profile.get('notifications', {}).get('accessible')
     if not policy:
         return
-    titles = {'*' + glob.escape(notice['summary']) + '*' for notice in ctx.notifications() if notice.get('summary')}
+    rows = (notifications or ctx.notifications)()
+    titles = {'*' + glob.escape(notice['summary']) + '*' for notice in rows if notice.get('summary')}
     shown = lambda: any(ctx.accessible({**policy, 'name': title, 'visible': True, 'showing': True}) for title in titles)
     began, side = time.monotonic(), 0
     while shown():
@@ -1412,7 +1413,7 @@ def _clipboard(ctx, image=False):
     ctx.wait(lambda: ctx.clipboard_text() == fixture.text, 'synthetic clipboard ownership')
 
 
-def _local_input(ctx, *, notification_only=False):
+def _local_input(ctx, *, notification_only=False, before_keys=None):
     _clipboard(ctx)
     previous = {o['id'] for o in _recent(ctx)}
     if notification_only and _profile(ctx).get('notification_prepare_cli'):
@@ -1425,6 +1426,8 @@ def _local_input(ctx, *, notification_only=False):
     # Hyprland's keys come a moment after put.gd's start, and tray.qt_fallback has just started it (NixOS and Omarchy, 2026-12-22).
     bound = lambda: ctx.call('ui.snapshot')['diagnostics'].get('shortcuts', {}).get('bindings', {}).get('clipboard', {}).get('bound')
     ctx.wait(bound, 'clipboard shortcut is natively bound', timeout=10)
+    if before_keys:
+        before_keys()
     ctx.keys(CHORDS['clipboard'])
     return previous
 
@@ -2575,11 +2578,12 @@ def _card_clicked(ctx, notice, desktop='Omarchy'):
         ctx.blocked(desktop + ' did not report a click on this card')
 
 
-def _banner_open(ctx, notice):
+def _banner_open(ctx, notice, rows=None):
     """This very banner is open: no click goes to a place where one that closed or was replaced has been.
 
     The check fails when put.gd itself closed or replaced it, and couldn't run when its time was up or somebody else did."""
-    this = [n for n in ctx.notifications() if n['id'] == notice['id'] and all(n.get(k) == notice.get(k) for k in ('at', 'sender', 'server'))]
+    this = [n for n in (ctx.notifications() if rows is None else rows)
+            if n['id'] == notice['id'] and all(n.get(k) == notice.get(k) for k in ('at', 'sender', 'server'))]
     if sum(not n.get('closed') for n in this) != 1:
         if any((n.get('closed') or {}).get('by') == 'put.gd' for n in this):
             ctx.expect(False, 'put.gd leaves its banner there until it is clicked; ' + _how_long(ctx, notice))
@@ -2633,7 +2637,10 @@ def _action(ctx, notice, action):
             except RecipeFailed:
                 _click_unreported(ctx, notice, place, clicked)
                 raise
-    current = next(n for n in ctx.notifications() if n.get('id') == notice['id'])
+    return _reported_action(ctx, next(n for n in ctx.notifications() if n.get('id') == notice['id']), action)
+
+
+def _reported_action(ctx, current, action):
     ctx.expect(any(e.get('action') == action for e in current.get('action_events', [])),
                'ActionInvoked belongs to the exact notification ID and action')
     ctx.note('notification action=' + action + ' evidence=' + json.dumps({k: current.get(k) for k in
@@ -2725,17 +2732,225 @@ PYLOG
     ctx.wait(lambda: _shell(ctx, script) == 'opened', 'accepted host open: ' + target)
 
 
-def _diagnostics(ctx, *, reveal=False, denied=False, read=False):
+def _omarchy_diagnostics(ctx):
+    return (ctx.recipe.name == 'tray.diagnostics_not_saved' and ctx.desktop == 'omarchy-hyprland-wayland'
+            and ctx.host == 'container' and ctx.placement == 'native' and ctx.destination == 'local'
+            and ctx.package == 'arch' and ctx.profile.get('session') == 'wayland'
+            and ctx.profile.get('compositor', {}).get('kind') == 'hyprctl' and _cut_short(ctx))
+
+
+class _DiagnosticsCards:
+    """One private Omarchy run. The monitor and the driver share the container clock."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.server = getattr(ctx, '_notification_server', None)
+        self.sender = None
+        self.accepted = []
+        policy = ctx.profile.get('notifications', {})
+        if (not self.server or policy.get('actions_available') is False or policy.get('placement') != 'unplaced'
+                or policy.get('accessible', {}).get('application') != 'quickshell'
+                or policy.get('ocr_area') != {'anchor': 'top-right', 'width': 400, 'height': .5}
+                or _profile(ctx).get('notification_prepare_cli')):
+            ctx.blocked('the monitored Quickshell card profile is unavailable')
+
+    def _same_generation(self, rows, notice):
+        same = [n for n in rows if n['id'] == notice['id']]
+        fields = ('at', 'sender', 'server', 'summary', 'actions', 'replaces_id')
+        if len(same) != 1 or any(same[0][k] != notice[k] for k in fields):
+            self.ctx.blocked('the notification generation or its action changed')
+        return same[0]
+
+    def notifications(self):
+        # The monitor is cumulative. A later read can reveal a second signal
+        # even after the next card appears or the first banner closes.
+        rows = self.ctx.notifications()
+        for notice, event in self.accepted:
+            row = self._same_generation(rows, notice)
+            self.ctx.expect(row['action_events'] == [event],
+                            'exactly one unchanged ActionInvoked for Quickshell notification %d' % notice['id'])
+        return rows
+
+    def confirm(self):
+        # The observer flushes a trailing dbus-monitor block after 50 ms
+        # of idle time. Recheck after a full driver polling interval.
+        self.notifications()
+        time.sleep(.2)
+        self.notifications()
+
+    def arm(self):
+        ctx = self.ctx
+        _pointer_away(ctx)
+        image = ctx.target.capture_image(0)
+        self.size = list(image.size)
+        self.area = (image.width - 400, 30, image.width, image.height // 2)
+        self.empty = image.crop(self.area).convert('RGB')
+        self.owner = ctx._probe('quickshell_card', {'server': self.server, 'size': self.size, 'count': 0})
+        self.known = {n['id'] for n in self.notifications()}
+        if None in self.known:
+            ctx.blocked('a notification was still awaiting its ID before the clipboard input')
+        self.since = time.time()
+
+    def notice(self, summary):
+        ctx = self.ctx
+
+        def fresh():
+            rows = [n for n in self.notifications() if n['summary'] == summary and n['at'] >= self.since]
+            if len(rows) > 1:
+                ctx.blocked('ambiguous new notification for ' + summary)
+            if not rows or rows[0]['id'] is None:
+                return None
+            row = rows[0]
+            if (row['id'] <= 0 or row['id'] in self.known or row['replaces_id'] or row['server'] != self.server
+                    or not row['sender'] or (self.sender and row['sender'] != self.sender)):
+                ctx.blocked('unexpected notification generation or owner for ' + summary)
+            return row
+
+        notice = ctx.wait(fresh, 'new desktop notification: ' + summary, timeout=10)
+        self.sender = notice['sender']
+        self.known.add(notice['id'])
+        ctx.note('Quickshell %s id=%d identified at %.3f s' % (summary, notice['id'], time.time() - notice['at']))
+        return notice
+
+    def locate(self, title, label):
+        """Read only the single new card over Settings. A transparent layer spans the column even when empty."""
+        from PIL import ImageChops
+        ctx = self.ctx
+        image = ctx.target.capture_image(0)
+        if list(image.size) != self.size:
+            ctx.blocked('the desktop changed during the card search')
+        corner = image.crop(self.area).convert('RGB')
+        difference = ImageChops.difference(corner, self.empty)
+        changed = difference.getbbox()
+        if not changed:
+            return None
+        left, top, right, bottom = changed
+        # Omarchy's single-card bounds from notices._card. Ignore partial slide-in frames.
+        if not (0 < left < right < corner.width and 300 < right - left < 400 and 80 < bottom - top < 160):
+            return None
+        card = corner.crop(changed)
+        lines = _ocr(ctx, card, layout=6, gap=20)
+
+        def unique(text):
+            hits = [box for line in lines if (box := _place_of([line], text, alone=True))]
+            if len(hits) > 1:
+                ctx.blocked('the Quickshell card title or button is ambiguous')
+            return hits[0] if hits else None
+
+        heading, button = unique(title), unique(label)
+        if not heading or not button:
+            return None
+        x, y, w, h = heading
+        a, b, u, v = button
+        if not (min(w, h, u, v) > 0 and min(x, a) >= 0 and max(x + w, a + u) <= card.width
+                and 0 <= y < y + h <= b < b + v <= card.height):
+            ctx.blocked('the title and button do not fit one visible card')
+        for x, y, w, h in (heading, button):
+            if not difference.crop((left + x, top + y, left + x + w, top + y + h)).getbbox():
+                ctx.blocked('the title or action was already on the desktop before the notification')
+        box = [self.area[0] + left, self.area[1] + top, card.width, card.height]
+        return corner, box, (box[0] + a + u // 2, box[1] + b + v // 2)
+
+    def click(self, notice, action):
+        ctx = self.ctx
+        words = {'save-diagnostics': 'Save diagnostics for this upload', 'show-in-folder': 'Show in folder'}[action]
+        offered = notice['actions']
+        if (len(offered) % 2 or offered[::2].count(action) != 1 or offered[1::2].count(words) != 1
+                or (action, words) not in zip(offered[::2], offered[1::2])):
+            ctx.blocked('the card does not uniquely offer ' + action)
+
+        # Charge the existing six-second search budget from Notify, including
+        # monitor delivery, recognition and the last look before input.
+        def age():
+            elapsed = time.time() - notice['at']
+            if not 0 <= elapsed < 6:
+                ctx.blocked('the Quickshell card search ran out of time before input')
+            return elapsed
+
+        def current(before):
+            rows = self.notifications()
+            if before:
+                _banner_open(ctx, notice, rows)
+            row = self._same_generation(rows, notice)
+            if before and (row['action_events'] or row['close_calls'] or any(
+                    n['id'] != notice['id'] and n['at'] >= self.since and n['summary'] == notice['summary'] for n in rows)):
+                ctx.blocked('the card was already used, closing or ambiguous')
+            return row
+
+        def look():
+            current(True)
+            age()
+            found = self.locate(notice['summary'], words)
+            if found:
+                # During slide-in the text can already be read. Only settle
+                # on a frame that stayed put while it was being read.
+                now = ctx.target.capture_image(0)
+                if list(now.size) == self.size and now.crop(self.area).convert('RGB').tobytes() == found[0].tobytes():
+                    return found
+
+        try:
+            corner, box, point = ctx.wait(look, 'one Quickshell card with ' + words, timeout=6 - age())
+        except DriverFailed:
+            raise
+        except RecipeFailed as error:
+            if not str(error).startswith('timeout: one Quickshell card'):
+                raise
+            ctx.blocked('Quickshell card or button not found in time')
+        ctx.note('Quickshell card at %.3f s, bounds %s, button centre %d,%d' % (age(), box, *point))
+        if ctx._probe('quickshell_card', {'server': self.server, 'size': self.size, 'count': 1, 'box': box}) != self.owner:
+            ctx.blocked('Quickshell changed after the monitor was armed')
+
+        def still(image):
+            # No second slow OCR pass. Every pixel that supplied the unique
+            # title and action, including the rest of the column, must match.
+            if list(image.size) != self.size or image.crop(self.area).convert('RGB').tobytes() != corner.tobytes():
+                return False
+            current(True)
+            self.since = time.time()
+            ctx.note('Quickshell dispatch at %.3f s' % age())
+            ctx._clicked_on = image
+            return True
+
+        ctx.click_drawn(*point, 0, still)
+        ctx.note('Quickshell input completed at %.3f s' % (time.time() - notice['at']))
+
+        def invoked():
+            row = current(False)
+            events = row['action_events']
+            if not events:
+                return None
+            ctx.expect(len(events) == 1 and events[0]['action'] == action and events[0]['at'] >= self.since,
+                       'one fresh ActionInvoked for the clicked Quickshell button')
+            return row
+
+        try:
+            row = ctx.wait(invoked, 'the desktop reports the click', timeout=5)
+        except DriverFailed:
+            raise
+        except RecipeFailed:
+            _click_unreported(ctx, notice, point, self.since)
+            raise
+        self.since = row['action_events'][0]['at']
+        self.accepted.append((notice, row['action_events'][0].copy()))
+        _reported_action(ctx, row, action)
+        in_turn.picture(ctx, 'clicked-' + action, corner)
+
+
+def _diagnostics(ctx, *, reveal=False, denied=False, read=False, cards=None):
     with _local(ctx, failure=True, notification_only=True) as root:
         folder = ctx._tray_folder = root + '/diagnostics'
         _shell(ctx, 'mkdir -m ' + ('500' if denied else '700') + ' -- ' + shlex.quote(folder))
         _patch(ctx, {'preferences': {'diagnostics': {'debugLogging': False, 'packageFolder': folder}}})
-        previous = _local_input(ctx, notification_only=True)
-        notice = _notice(ctx, 'Local save failed')
+        previous = _local_input(ctx, notification_only=True, before_keys=cards.arm if cards else None)
+        notice = cards.notice('Local save failed') if cards else _notice(ctx, 'Local save failed')
         if denied:
             ctx.break_here()
-        _action(ctx, notice, 'save-diagnostics')
-        result = _notice(ctx, 'Diagnostics not saved' if denied else 'Diagnostics saved')
+        if cards:
+            cards.click(notice, 'save-diagnostics')
+            result = cards.notice('Diagnostics not saved')
+        else:
+            _action(ctx, notice, 'save-diagnostics')
+            result = _notice(ctx, 'Diagnostics not saved' if denied else 'Diagnostics saved')
         if denied or read:
             if read:
                 ctx.break_here()
@@ -2857,12 +3072,27 @@ def resident_close(ctx):
 @recipe('notification.diagnostics-not-saved', desktop_drawn=True, red=_folder_open)
 def diagnostics_not_saved(ctx):
     """A folder that can't be written to: Diagnostics not saved. A package that is gone: Show in folder failed."""
-    _diagnostics(ctx, denied=True)
+    cards = _DiagnosticsCards(ctx) if _omarchy_diagnostics(ctx) else None
+    _diagnostics(ctx, denied=True, cards=cards)
     # GNOME shows one banner at a time: the next one waits behind this warning.
-    _banners_off(ctx, 'the desktop still shows the first warning, and the next banner waits behind it')
+    _banners_off(ctx, 'the desktop still shows the first warning, and the next banner waits behind it',
+                 cards.notifications if cards else None)
     ctx.call('ui.show', {'view': 'settings'})
     folder = ctx._tray_folder
     _shell(ctx, 'chmod 700 -- ' + shlex.quote(folder))
+    if cards:
+        cards.arm()
+        ctx.call('action.invoke', {'action': 'clipboard'})
+        cards.click(cards.notice('Local save failed'), 'save-diagnostics')
+        _pointer_away(ctx)
+        saved = cards.notice('Diagnostics saved')
+        _shell(ctx, 'set -- %s/*.zip\n[ "$#" = 1 ] && [ -f "$1" ] && [ ! -L "$1" ] && rm -- "$1" && [ ! -e "$1" ]'
+               % shlex.quote(folder))
+        cards.click(saved, 'show-in-folder')
+        _drawn_notice(ctx, cards.notice('Show in folder failed'))
+        _frame(ctx, 'show-in-folder-failed')
+        cards.confirm()
+        return
     known = {n['id'] for n in ctx.notifications()}
     ctx.call('action.invoke', {'action': 'clipboard'})
     _action(ctx, _notice(ctx, 'Local save failed', exclude=known), 'save-diagnostics')
@@ -4506,10 +4736,59 @@ def recorder_releases_grabs(ctx):
     _frame(ctx, 'restored')
 
 
+def _mint_layout(ctx):
+    from pathlib import Path
+    from ..fixtures import checks_layout
+    with shell_checks.session(ctx, shell_checks.KEYBOARD) as scope, _local(ctx, notifications=False) as root:
+        _patch(ctx, {'actions': {'clipboard': {'shortcut': 'Ctrl+Shift+Y'}}})
+        _clipboard(ctx)
+        text = ctx.fixture('events.clipboard').text
+        folder = Path(root) / 'out'
+        layout = checks_layout.Layout(scope)
+        status = lambda: ctx.call('ui.snapshot')['diagnostics']['shortcuts']
+        last = lambda: status()['keyPaths'].get('lastActivation') or {}
+        def bound():
+            ctx.wait(lambda: status()['bindings']['clipboard'].get('bound'), 'letter shortcut bound')
+        bound()
+
+        def press(letter, shows):
+            ctx.expect(ctx.clipboard_text() == text, 'the synthetic text is still on the clipboard')
+            sequence = last().get('sequence', 0)
+            previous = {o['id'] for o in _recent(ctx)}
+            existing = set(folder.rglob('*'))
+            layout.press(letter)
+            new = lambda: [o for o in _recent(ctx) if o['id'] not in previous]
+            try:
+                started = ctx.wait(new, shows, timeout=6)
+            finally:
+                in_turn.found(ctx, keyboard=layout.layout, physical_key=letter, operations=len(new()))
+            ctx.expect(len(started) == 1, 'one operation for one chord')
+            done = _settled(ctx, started[0])
+            activation = last()
+            ctx.expect(len(new()) == 1 and activation.get('action') == 'clipboard'
+                       and activation.get('sequence') == sequence + 1 and activation.get('path') == 'passive'
+                       and not activation.get('suppressed') and checks_layout.saved(done, folder, existing, text.encode()),
+                       'one native activation saved exactly the synthetic clipboard in a fresh local file')
+
+        for change, letter, shows in ((layout.german, 'Z', 'physical Z triggers the Y binding in German'),
+                                      (layout.restore, 'Y', 'physical Y triggers the restored US binding')):
+            def switch():
+                change()
+                bound()
+            # A red run sends the identical physical code before each real switch.
+            in_turn.act(ctx, switch, lambda: press(letter, shows), shows=shows)
+        _frame(ctx, 'after')
+    in_turn.end(ctx)
+
+
 @recipe('shortcut.layout-change', desktop_drawn=True, timeout=240, red=in_turn.red)
 @in_turn.check
 def keyboard_layout_change(ctx):
     """The hotkey Ctrl+Shift+Y stays on the letter: on a German layout that is another key, and back on the first layout the old one."""
+    if getattr(ctx, 'host', None) == 'container':
+        return _mint_layout(ctx)
+    if getattr(getattr(ctx, 'target', None), 'physical', None):
+        ctx.blocked('keyboard changes need an owned guest or a disposable checks pod')
     with _local(ctx):
         _patch(ctx, {'actions': {'clipboard': {'shortcut': 'Ctrl+Shift+Y'}}})
         _clipboard(ctx)
@@ -4696,11 +4975,22 @@ def locked_session(ctx):
     On Mint, with X11, put.gd itself gets the key and has to drop it, and it says that it did. On Wayland the desktop keeps the keys to
     itself while the screen is locked: there this shows only that nothing is captured, not that put.gd refused anything.
     """
-    if ctx.placement != 'guest':
-        ctx.blocked('the check locks the screen, so it only runs in a virtual machine')
+    if getattr(ctx, 'host', None) == 'container':
+        from ..fixtures.checks_lock import Seat
+        with shell_checks.session(ctx, shell_checks.LOCK) as scope:
+            _locked_hotkey(ctx, Seat(scope))
+    else:
+        if ctx.placement != 'guest' or getattr(ctx.target, 'physical', None):
+            ctx.blocked('the screen lock needs an owned guest or a dedicated disposable pod')
+        _locked_hotkey(ctx)
+    in_turn.end(ctx)
+
+
+def _locked_hotkey(ctx, seat=None):
     from . import monitors
     chord = next((keys for name, keys in monitors.LOCK.items() if name in ctx.environment['desktop']), None)
-    with _local(ctx) as root:
+    is_locked = seat.locked if seat else lambda: monitors._locked(ctx)
+    with _local(ctx, notifications=seat is None) as root:
         ctx.wait(lambda: ctx.call('ui.snapshot')['diagnostics']['shortcuts']['bindings']['desktop'].get('bound'), 'the hotkey is registered')
         _frame(ctx, 'before')
         box = ctx.geometry('settings')
@@ -4709,9 +4999,12 @@ def locked_session(ctx):
         window = part()
 
         def lock():
-            ctx.target.key(qcodes(chord))
             try:
-                ctx.wait(lambda: monitors._locked(ctx), 'the screen locked', timeout=8)
+                if seat:
+                    seat.lock(qcodes(chord))
+                else:
+                    ctx.target.key(qcodes(chord))
+                ctx.wait(is_locked, 'the screen locked', timeout=8)
             except DriverFailed:
                 raise
             except RecipeFailed:
@@ -4726,7 +5019,10 @@ def locked_session(ctx):
             time.sleep(1)
 
         def unlock():
-            if monitors._locked(ctx):
+            if seat:
+                if seat.unlock():
+                    ctx.wait(lambda: seen.alike(window, part()) > .9, 'the original Settings window is visible again')
+            elif is_locked():
                 monitors._unlock(ctx)
                 time.sleep(2)
 
@@ -4743,12 +5039,14 @@ def locked_session(ctx):
             return started, pictures() - before
 
         def nothing():
-            locked = monitors._locked(ctx)
+            locked = is_locked()
+            if seat and locked is not (not ctx.broken):
+                ctx.blocked('unexpected seat state before the suppression check')
             _frame(ctx, 'locked' if locked else 'not-locked')
             last_key = lambda: ctx.call('ui.snapshot')['diagnostics']['shortcuts'].get('keyPaths', {}).get('lastActivation') or {}
             earlier = last_key().get('sequence', 0)
             started, files = press()
-            if locked and not monitors._locked(ctx):
+            if locked and not is_locked():
                 ctx.blocked('the screen did not stay locked')
             last = last_key()
             in_turn.found(ctx, screen_locked=locked, captures_started=len(started), new_files=files, put_gd_about_the_key=last)
@@ -4757,16 +5055,30 @@ def locked_session(ctx):
                 ctx.expect(last.get('sequence', 0) > earlier and last.get('suppressed') == 'session_locked', 'put.gd got the key and dropped it because the screen is locked')
 
         def one():
+            if seat and is_locked() is not ctx.broken:
+                ctx.blocked('unexpected seat state before the capture control')
             started, files = press()
-            in_turn.found(ctx, screen_locked=monitors._locked(ctx), captures_started=len(started), new_files=files)
+            locked = is_locked()
+            in_turn.found(ctx, screen_locked=locked, captures_started=len(started), new_files=files)
             ctx.expect([o['state'] for o in started] == ['completed'] and files == 1, 'once the screen is unlocked the same key takes a picture')
-        with monitors._put_back(ctx, 'lock screen', unlock):
+            if seat:
+                from . import outcomes
+                op = started[0]
+                ctx.expect(not locked and op['action'] == 'desktop' and len(op['items']) == 1,
+                           'one unlocked desktop operation')
+                item = op['items'][0]
+                ctx.expect(item['uploadStatus'] == 'local_only' and item['local']['status'] == 'saved'
+                           and item['local']['path'].startswith(root + '/out/'), 'the control saved only a local PNG')
+                data = outcomes._payload(ctx, item['local']['path'], 'png', item['artifact']['sha256'])
+                capture = image_modules()[0].open(io.BytesIO(data)).convert('RGB')
+                ctx.expect(seen.alike(window, capture.crop(place)) > .9, 'the saved picture contains the unlocked window')
+        # Seat registers its own recovery before the session scope closes its connection.
+        with nullcontext() if seat else monitors._put_back(ctx, 'lock screen', unlock):
             lock()
             # Red: the screen isn't locked any more; then, the key is pressed before it is unlocked.
             in_turn.look(ctx, unlock, nothing, lock, shows='the hotkey takes no picture while the screen is locked')
             in_turn.act(ctx, unlock, one, shows='once the screen is unlocked the same key takes a picture')
         _frame(ctx, 'after')
-    in_turn.end(ctx)
 
 
 # Explicit declarations are independent rows, so unavailable scenarios never

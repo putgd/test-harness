@@ -836,7 +836,7 @@ class DriverContext(Context):
             raise RecipeBlocked('the KWin pointer target is outside the editor button')
         return pid, wid, row['a11y_bus'], row['a11y_path'], row['role'], tuple(row['rect'])
 
-    def click(self, control, window, button='left', offset=None):
+    def click(self, control, window, button='left', offset=None, *, expected=None):
         buttons = self.profile.get('windows', {}).get('editor', {}).get('verify_buttons', ())
         editor_button = (window == 'editor' and control in buttons and self.host == 'container'
                          and self.placement == 'native' and self.destination == 'local'
@@ -844,20 +844,29 @@ class DriverContext(Context):
         if editor_button and (not self.target.physical or not self.target._plasma_vnc()
                               or len(self.profile.get('screens', [])) > 1):
             raise RecipeBlocked('cannot verify the local Plasma editor input session')
-        owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=editor_button)
+        stationary = editor_button or expected is not None
+        owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=stationary)
         px, py, head = where
         verify = editor_button or self._kwin_pointer(window)
         if verify:
             original = self._click_identity(control, geometry, row, where, editor_button)
             self._verify_pointer(px, py, head, geometry if editor_button else None)
             # Resolve the live control again after the hover. Never retry the press.
-            owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=editor_button)
+            owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=stationary)
             current = self._click_identity(control, geometry, row, where, editor_button)
             if where != (px, py, head) or original != current:
                 raise (RecipeBlocked if editor_button else DriverFailed)('the control moved before the click')
+        if expected is not None:
+            identity = ('pid', 'window_id', 'a11y_bus', 'a11y_path')
+            keys = identity + ('objectName', 'accessibleId', 'role', 'rect', 'ancestors')
+            if (not all(expected.get(k) for k in identity)
+                    or any(row.get(k) != expected.get(k) for k in keys) or row.get('popup')
+                    or row.get('owned') is not True or row.get('coordinate_space') != 'desktop'
+                    or any(geometry.get(k) != expected[k] for k in ('pid', 'window_id'))):
+                raise RecipeBlocked('The observed control changed before the click')
         self._popup = row.get('popup')
         try:
-            if editor_button:
+            if editor_button or expected is not None:
                 self._guard(window=owner, point=self._global_point(*where), geometry=geometry, looks_only=True)
             else:
                 self._guard(window=owner, point=point, geometry=geometry, popup=self._popup)

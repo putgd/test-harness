@@ -367,23 +367,34 @@ def copy_region_text(ctx):
 @in_turn.check
 def edit_sources(ctx):
     """Edit clipboard image opens the picture on the clipboard, which isn't the last capture. Red: the last capture is on the clipboard."""
+    from tools.lab.surface_driver.fixtures.clipboard import owner
+
     _still(ctx)
     shows = 'the editor has the picture from the clipboard'
     wanted, last = _region(ctx, aside=True), _region(ctx)
     picture = seen.picture(ctx, wanted)
     if _share(picture, seen.picture(ctx, last)) >= seen.SHARE:
         ctx.blocked('the two captures look the same')
-    _copied(ctx, wanted)
+    scope = ctx._fixture_manager.scope
+
+    def copy(source, name):
+        if ctx.profile['session'] == 'x11' and not ctx.profile.get('settings', {}).get('clipboard_write_command'):
+            # Wait for an independent paste of this exact PNG before opening the menu.
+            owner(scope, source, 'image/png', name=name)
+        else:
+            _copied(ctx, source)
+
+    copy(wanted, 'edit-wanted')
 
     def opened():
         operation = _entry(ctx, EDIT, 'Edit clipboard image')
         ctx.wait(lambda: _state(ctx, operation) == 'editing', 'the clipboard picture opens in the editor', timeout=20)
         ctx.frame('editor')
-        path = ctx._fixture_manager.scope.root + '/from-the-editor.png'
+        path = scope.root + '/from-the-editor.png'
         ctx.call('editor.saveCopy', {'id': operation, 'path': path, 'overwrite': True})
         _close_editor(ctx)
         _is(ctx, seen.picture(ctx, path), picture, shows)
-    in_turn.look(ctx, lambda: _copied(ctx, last), opened, lambda: _copied(ctx, wanted), shows=shows)
+    in_turn.look(ctx, lambda: copy(last, 'edit-last'), opened, lambda: copy(wanted, 'edit-restored'), shows=shows)
     in_turn.end(ctx)
 
 

@@ -895,6 +895,37 @@ def key_menu(ctx):
     _frame(ctx, 'after')
 
 
+def _compare_saved_copy(ctx, original, copy):
+    """Compare the small synthetic PNGs on the desktop. Minimal images can lack cmp."""
+    if not original:
+        return 'original missing'
+    reply = python(ctx, '''
+from pathlib import Path
+from stat import S_ISREG
+
+def read(name, role):
+    try:
+        path = Path(name)
+        if (not path.is_relative_to(folder) or path.resolve(strict=True) != path
+                or not S_ISREG(path.stat().st_mode)):
+            raise OSError
+        return path.read_bytes()
+    except FileNotFoundError:
+        print(role + ' missing')
+    except (OSError, ValueError, TypeError, RuntimeError):
+        print(role + ' unreadable')
+    raise SystemExit
+
+folder = Path(sys.argv[2]).parent
+original = read(sys.argv[1], 'original')
+copy = read(sys.argv[2], 'copy')
+print('same' if original == copy else 'different')
+''', original, copy)
+    result = reply.get('stdout', '').strip()
+    allowed = ('same', 'different', 'copy missing', 'original missing', 'copy unreadable', 'original unreadable')
+    return result if reply['returncode'] == 0 and result in allowed else 'unavailable'
+
+
 # A red run looks before each button is used: as if it did nothing.
 @recipe('history.inspector-more', needs=('history-row', 'file-dialog-fallback'), timeout=300, red=in_turn.red)
 @in_turn.check
@@ -918,13 +949,24 @@ def inspector_more(ctx):
         enter_text(ctx, copy)
         ctx.keys('Return')
         ctx.wait(lambda: _state(ctx).get('savedPath') == copy, 'Save a copy finishes', timeout=30)
-    same = lambda: ctx.shell('cmp -- ' + shlex.quote(detail['local']['path']) + ' ' + shlex.quote(copy))['returncode'] == 0
 
     def saved():
+        comparison = 'unavailable'
+
+        def same():
+            nonlocal comparison
+            comparison = 'unavailable'  # A transport error must not leave the preceding poll in the evidence.
+            comparison = _compare_saved_copy(ctx, (detail.get('local') or {}).get('path'), copy)
+            # Before Save the red run expects no copy. A broken fixture cannot prove that miss.
+            if comparison not in ('same', 'different', 'copy missing'):
+                raise RecipeBlocked('History saved copy comparison: ' + comparison)
+            return comparison == 'same'
+
         try:
             ctx.wait(same, 'Save a copy wrote the same bytes to the chosen file')
         finally:
-            in_turn.found(ctx, after='Save a copy', the_chosen_file_has_the_bytes_of_the_original=same())
+            in_turn.found(ctx, after='Save a copy', comparison=comparison,
+                          the_chosen_file_has_the_bytes_of_the_original=comparison == 'same')
     in_turn.act(ctx, save, saved, shows='Save a copy wrote the same bytes to the chosen file')
     ctx.focus('history', raise_window=False)
     _frame(ctx, 'saved')
