@@ -344,7 +344,7 @@ def load(folder, model):
 
 def readme(found, day, unexplained=0):
     lines = ['# Results of automated runs for map.put.gd, ' + day, '',
-             'Written by `tools/lab/surface_map/evidence_results.py` in put.gd-desktop. The map at',
+             'Written by `tools/lab/surface_map/evidence_results.py` in putgd/test-harness. The map at',
              'https://map.put.gd/ reads the JSON files here; their format is described in `automated.py` beside it.', '',
              '| File | Desktop | Build | Passed | Failed | Couldn\'t run | Made to go wrong on purpose |', '|---|---|---|---|---|---|---|']
     for name, rows in found.items():
