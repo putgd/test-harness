@@ -1,4 +1,5 @@
-"""A temporary default collection only in a single, local lab checks Job."""
+"""Keyring preparation restricted to disposable local checks jobs."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from tools.lab import desktop_lock
 from ..api import RecipeBlocked
 
 RECIPE = 'keyring.locked_keyring'
+HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland')
 HOME = Path('/home/lab')
 BUS = 'unix:path=/run/user/1000/bus'
 MARK = '/etc/putgd/version-count-off'
@@ -69,9 +71,10 @@ def check_seed(folder):
                 and path.read_bytes() == expected, reason)
 
 
-def guard(run, target):
+def guard(run, target, *, history=False):
     """Before driver startup and again before the fixture, independent of a caller's host label."""
-    reason = 'expected a tokenless lab checks job for the locked keyring alone'
+    reason = ('expected a tokenless local History checks job' if history else
+              'expected a tokenless lab checks job for the locked keyring alone')
     require(getattr(run, 'host', None) == 'container' and run.placement == target.placement == 'native'
             and run.destination == 'local' and target.physical and getattr(target, '_verify_endpoints', None)
             and desktop_lock.in_container() and not os.path.lexists(target.run / 'qmp.sock'), reason)
@@ -91,9 +94,18 @@ def guard(run, target):
         require(Path(MARK).read_text().strip() == pod and re.search(
             r'^search[ \t]+runs\.svc\.cluster\.local(?:\s|$)', Path('/etc/resolv.conf').read_text(), re.M), reason)
         settings = json.loads(Path('/lab-test/settings.json').read_text())
-        require(isinstance(settings, dict) and settings.keys() <= {'profile', 'recipes', 'red', 'privateSource', 'resultsId'}
-                and settings.get('recipes') == RECIPE
-                and settings.get('profile') == run.desktop and settings.get('red') is run.red, reason)
+        require(isinstance(settings, dict) and settings.get('profile') == run.desktop
+                and settings.get('red') is run.red and isinstance(settings.get('recipes'), str), reason)
+        allowed = {'profile', 'recipes', 'red', 'privateSource', 'resultsId'}
+        if history:
+            names = settings['recipes'].split(',')
+            require(run.desktop in HISTORY_DESKTOPS and settings.keys() <= allowed | {'gpu', 'collectionSeconds'}
+                    and 'history.categories' in names and RECIPE not in names
+                    and all(re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', name)
+                            and ('live' not in re.split('[._]', name) or name == 'selectors.region_mode_live')
+                            for name in names), reason)
+        else:
+            require(settings.keys() <= allowed and settings['recipes'] == RECIPE, reason)
         check_seed(HOME / '.local/share/keyrings')
     except (OSError, ValueError, IndexError):
         raise RecipeBlocked(reason) from None
@@ -112,13 +124,11 @@ def check_profile(ctx, profile=None):
                 'the desktop hotkey must use only the made-up account')
 
 
-class TemporaryKeyring:
-    """Pin the GNOME service and address only the new, empty collection, even during cleanup."""
+class _Service:
+    """Pin the GNOME service and verify its owner on each request."""
 
-    def __init__(self, scope):
+    def __init__(self, scope, *, activate=False):
         from gi.repository import Gio, GLib
-        self.label = 'putgd-check-' + scope.token
-        self.password = secrets.token_hex(24).encode()
         flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
         try:
             self.bus = Gio.DBusConnection.new_for_address_sync(BUS, flags, None, None)
@@ -126,7 +136,7 @@ class TemporaryKeyring:
             raise RecipeBlocked('cannot connect to the lab session bus') from None
         scope.defer('private keyring connection', lambda: self.bus.close_sync(None), priority=-2)
         # Some images activate this service on the first request after login.
-        if not self.bus_query('NameHasOwner', NAME):
+        if activate and not self.bus_query('NameHasOwner', NAME):
             self.call(DBUS, '/org/freedesktop/DBus', DBUS, 'StartServiceByName', '(su)', NAME, 0)
         self.owner = self.bus_query('GetNameOwner', NAME)
         pid = self.bus_query('GetConnectionUnixProcessID', self.owner)
@@ -163,6 +173,47 @@ class TemporaryKeyring:
         paths = set(self.get(ROOT, 'Collections'))
         require(expected <= paths <= expected | {SESSION} and all(not self.get(p, 'Items') for p in paths),
                 'expected only empty lab collections')
+
+
+@contextmanager
+def history_login(ctx, keyring):
+    """The resident checks the desktop login after it writes to the fixture's separate service."""
+    if ctx.host != 'container' or ctx.desktop not in HISTORY_DESKTOPS:
+        yield
+        return
+    scope = ctx._fixture_manager.scope
+    guard(ctx, ctx.target, history=True)
+    require(ctx.recipe.name == 'history.categories' and ctx.target._created_root and keyring.bus_name.startswith(':')
+            and scope._environment.get('SECRET_SERVICE_BUS_NAME') == keyring.bus_name
+            and scope._environment.get('QTKEYCHAIN_BACKEND') == 'libsecret', 'expected the private keyring backend')
+    service = _Service(scope)
+    require(service.owner != keyring.bus_name, 'the fixture must have a separate Secret Service')
+    require(service.call(keyring.bus_name, ROOT, SERVICE, 'ReadAlias', '(s)', 'default') == (keyring.collection,),
+            'the private default must be the fixture collection')
+    service.empty({LOGIN})
+    require(service.default() == LOGIN, 'unexpected default keyring')
+    alias = ROOT + '/aliases/default'
+    if service.get(alias, 'Locked') is True:
+        # Like the Ubuntu checks image, these images ship an empty login with no password.
+        # Never answer a prompt or change the desktop's default alias.
+        ctx.note('the empty image login was locked before shortener setup')
+        require(service.ask(ROOT, SERVICE, 'Unlock', '(ao)', [LOGIN]) == ([LOGIN], '/'),
+                'the empty image login did not open without a prompt')
+    require(service.default() == LOGIN and service.get(alias, 'Locked') is False,
+            'the empty image login is still locked')
+    service.empty({LOGIN})
+    ctx.note('the empty image login is open and the shortener uses a separate fixture default')
+    yield
+    service.empty({LOGIN})
+
+
+class TemporaryKeyring(_Service):
+    """Address only the new, empty collection, even during cleanup."""
+
+    def __init__(self, scope):
+        super().__init__(scope, activate=True)
+        self.label = 'putgd-check-' + scope.token
+        self.password = secrets.token_hex(24).encode()
 
     def prepare(self, scope):
         from gi.repository import GLib
