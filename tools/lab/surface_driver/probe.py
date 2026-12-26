@@ -2570,7 +2570,7 @@ def x11_windows(query):
             # frame a second time (native decorated dialogs land 1x title bar
             # low). xwininfo reports the server's absolute client origin.
             info = xwininfo(wid)
-            if query.get('selector_screens') and not info['viewable']:
+            if (query.get('selector_screens') or 'x11_portal' in query) and not info['viewable']:
                 continue  # Root enumeration also includes not-yet-mapped covers.
             values = {'X': info['x'], 'Y': info['y'], 'WIDTH': info['width'], 'HEIGHT': info['height']}
             state = xprop(wid, '_NET_WM_STATE')
@@ -2595,7 +2595,39 @@ def x11_windows(query):
                                  fullscreen='_NET_WM_STATE_FULLSCREEN' in state)
         except (subprocess.CalledProcessError, ValueError, OSError):
             continue  # A window can close during observation.
+    if 'x11_portal' in query:
+        return x11_portal_windows(found, query['x11_portal'])
     return found
+
+
+def x11_portal_windows(found, request):
+    """Wait for the desktop to focus its own chooser. Never activate it over another client."""
+    if len(found) != 1:
+        return []
+    window, parent = found[0], request['parent']
+    pid, wid = window['pid'], window['window_id']
+    if 'pin' in request and request['pin'] != [pid, wid]:
+        raise RuntimeError('The X11 portal window changed before input')
+    if (not _real_pid(pid) or window['name'] != request['title'] or window['override_redirect']
+            or window['states']['minimized'] or not window['states']['active']):
+        return []
+    transient = run('xprop', '-id', wid, 'WM_TRANSIENT_FOR')
+    link = re.fullmatch(r'WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)', transient)
+    if (not link or str(int(link[1], 16)) != parent
+            or not owned(int(run('xdotool', 'getwindowpid', parent)))
+            or pid != sender_pid('org.freedesktop.impl.portal.desktop.' + request['service'])):
+        raise RuntimeError('The X11 chooser does not belong to this portal request')
+    window = dict(window, x11_portal=True)
+    if 'pin' not in request:
+        # KDE can also expose an empty Qt dialog. Count only drawn application
+        # children of the actual backend, without walking its file list.
+        nodes = accessible({'pid': pid, 'name': glob_escape(window['name']), 'owned': False,
+                            'visible': True, 'showing': True}, toplevel=True, detail=False)
+        top = [n for n in nodes if n['role'] in ('dialog', 'file chooser', 'frame')
+               and n.get('rect') and min(n['rect'][2:]) > 0]
+        if len(top) != 1 or not x11_foreground({'geometry': window})['ok']:
+            return []
+    return [window]
 
 
 def own_windows():
@@ -2893,6 +2925,11 @@ def x11_foreground(query):
     ok = active == wid and wid in stack and not obstruction
     if popup_ok and not obstruction:
         ok = True
+    if ok and target.get('x11_portal'):
+        focus = x11_focus_owner()
+        ok = (not popup and active == wid and active_window.get('pid') == target['pid']
+              and active_window.get('name') == target['name'] and focus not in ('0', '1')
+              and (focus == wid or wid in x11_ancestors(focus)))
     obscurer = obstruction or (active_window if active != wid else {})
     if point:
         hit = x11_hit(point)

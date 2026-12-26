@@ -610,6 +610,9 @@ class DriverContext(Context):
         if not role:
             raise RecipeBlocked('real input has no target window; use view(), focus(), or click(window=...)')
         geometry = geometry or self.geometry(role)
+        # A portal belongs to the desktop. Never activate it or clear another
+        # window out of its way when focus changes between guarded gestures.
+        looks_only = looks_only or geometry.get('x11_portal', False)
         query = {'geometry': geometry, 'point': point, 'popup': popup or (None if looks_only else self._popup),
                  'raise': not looks_only and (raise_window or self.profile.get('focus',{}).get('raise_before_input',False)),
                  'compositor_script': self.profile.get('focus', {}).get('compositor_script')}
