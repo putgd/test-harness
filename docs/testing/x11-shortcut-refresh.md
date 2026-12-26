@@ -21,7 +21,7 @@ and release of the active keyboard grab before region selection remain unchanged
 
 The [third round of test removals](removed-tests.md#third-round) dropped the
 mapping barrier and conflict cases. The product's
-[`x11_isolated` suite](https://github.com/putgd/put.gd-desktop/blob/nightly/tests/desktop/x11/test_x11.cpp)
+[`x11_isolated` suite](https://github.com/putgd/put.gd-desktop/blob/nightly/tests/native/x11/test_x11.cpp)
 still checks capture, activation and suppression of a raw shortcut when a
 fixture reports a locked session. A pass says nothing about delivery during
 a mapping refresh.
