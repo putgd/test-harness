@@ -16,7 +16,7 @@ from ..critical import armed, critical, entry
 from .base import Scope
 from .checks_keyring import BUS, HOME, checks_job, require
 from .resident import identity
-from . import virtual_outputs
+from . import virtual_display, virtual_outputs
 
 LAYOUT = 'shell_window.button_layout'
 NOTICES = 'shell_window.in_app_notices'
@@ -53,7 +53,7 @@ def check_placement(args):
         _require_guest(args, args.guest, args.host_profile)
 
 
-def _desktop():
+def _desktop(*, virtual=False):
     try:
         require(Path('/run/systemd/container').read_text().strip() == 'kubernetes'
                 and Path('/lab-test/run').is_file() and (RUNTIME / 'lab-ready').is_file()
@@ -62,6 +62,8 @@ def _desktop():
         for line in Path('/proc/self/mountinfo').read_text().splitlines():
             fields = line.split()
             source, path = fields[3:5]
+            if virtual:
+                require(path not in ('/etc', '/etc/lab', str(virtual_display.SESSION)), REASON)
             if path in ('/run', '/run/user', str(RUNTIME), '/tmp', '/var', '/var/tmp'):
                 require(source == '/' and fields[fields.index('-') + 1] == 'tmpfs', REASON)
             require(not path.startswith(('/run/user/1000/bus', '/run/user/1000/wayland-',
@@ -86,8 +88,9 @@ def _job(run, target, recipe):
                 and not any(value and (name.upper().startswith('AWS_') or name.upper() in
                             ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'KUBECONFIG')) for name, value in os.environ.items()),
                 'the notification burst needs a dedicated Kubuntu Wayland job without provider or proxy settings')
-    if recipe.name in virtual_outputs.RECIPES:
-        virtual_outputs.check_job(run, settings)
+    virtual = recipe.name in virtual_outputs.RECIPES
+    if virtual:
+        display = virtual_outputs.check_job(run, settings)
         needs = ('two-monitors',)
     else:
         needs = NEEDS.get(recipe.name)
@@ -102,7 +105,7 @@ def _job(run, target, recipe):
                 and not any(value and (name.upper().startswith('AWS_') or name.upper() in
                             ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'KUBECONFIG')) for name, value in os.environ.items()),
                 'storage checks need a dedicated Kubuntu Wayland DEB job without provider or proxy settings')
-    _desktop()
+    _desktop(virtual=virtual)
     target._verify_endpoints()
     root = Path(target.root)
     short = '-hyprland-' in run.desktop
@@ -112,21 +115,30 @@ def _job(run, target, recipe):
             and HOME.resolve() == HOME and RUNTIME.resolve() == RUNTIME
             and (RUNTIME / 'bus').is_socket() and not (RUNTIME / 'bus').is_symlink()
             and (RUNTIME / 'bus').stat().st_uid == os.getuid(), REASON)
-    if recipe.name in SESSION:
+    if recipe.name in SESSION or virtual:
         local_bus(RUNTIME / 'bus', os.getuid())
-    return recipe.name, run.desktop, run.red, target.root
+    reservation = recipe.name, run.desktop, run.red, target.root
+    if virtual:
+        return (*reservation, virtual_display.verify(RUNTIME, display))
+    return reservation
+
+
+def local_peer(path, uid):
+    """A socket bound outside the pod PID namespace reports a zero peer PID."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(2)
+        peer.connect(str(path))
+        pid, owner, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    require(pid > 0 and owner == uid, REASON)
+    return pid
 
 
 def local_bus(path, uid):
-    """A socket bound outside the pod PID namespace reports a zero peer PID."""
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-            peer.settimeout(2)
-            peer.connect(str(path))
-            pid, owner, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        require(pid > 0 and owner == uid and (Path('/proc') / str(pid) / 'comm').read_text().strip()
+        pid = local_peer(path, uid)
+        require((Path('/proc') / str(pid) / 'comm').read_text().strip()
                 in ('systemd', 'dbus-daemon', 'dbus-broker', 'dbus-broker-lau'), REASON)
-    except OSError:
+    except (OSError, struct.error, UnicodeError):
         raise RecipeBlocked('cannot identify the checks pod bus listener') from None
 
 
@@ -294,9 +306,12 @@ def _verify_resident(scope, peer, proc, start):
         with (proc / 'exe').open('rb') as program:
             digest = hashlib.file_digest(program, 'sha256').hexdigest()
         runtime = b'XDG_RUNTIME_DIR=' + os.fsencode(ctx.target.root + '/runtime')
-        require(proc.stat().st_uid == os.getuid() and digest == expected and identity(scope) == peer
-                and runtime in (proc / 'environ').read_bytes().split(b'\0')
+        require(proc.stat().st_uid == os.getuid() and digest == expected and identity(scope) == peer,
+                'expected the running private resident of this build')
+        environment = (proc / 'environ').read_bytes().split(b'\0')
+        require(runtime in environment
                 and _state(proc, start) in ('R', 'S', 'D', 'I'), 'expected the running private resident of this build')
+        return environment
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         raise RecipeBlocked('cannot verify the installed private resident') from None
 
