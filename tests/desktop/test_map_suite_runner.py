@@ -32,6 +32,28 @@ COMMIT = 'b1a45d2eb0b22da9b4b5c2067f5098c54309cdd2'
 
 
 class ContainerLogin(unittest.TestCase):
+    def test_nixos_plasma_reads_the_wrapped_shells_session(self):
+        def pgrep(command, **kwargs):
+            self.assertEqual(command[:-1], ['pgrep', '-u', str(os.getuid()), '-x'])
+            return types.SimpleNamespace(stdout='41\n42\n' if re.fullmatch(command[-1], '.plasmashell-wr') else '')
+
+        paths = {'41': Path('/nix/store/hash-plasma-workspace-6.8.4/bin/.plasmashell-wrong'),
+                 '42': Path('/nix/store/hash-plasma-workspace-6.8.4/bin/.plasmashell-wrapped')}
+        session = b'XDG_SESSION_TYPE=wayland\0WAYLAND_DISPLAY=wayland-2\0XDG_CURRENT_DESKTOP=KDE\0OTHER=private'
+        with mock.patch.object(subprocess, 'run', side_effect=pgrep), \
+                mock.patch.object(Path, 'readlink', lambda path: paths[path.parent.name]), \
+                mock.patch.object(Path, 'read_bytes', autospec=True, return_value=session) as read:
+            env, shell = suite.desktop_environment()
+            read.assert_called_once_with(Path('/proc/42/environ'))
+            self.assertEqual(shell, 'plasmashell')
+            self.assertEqual(env['WAYLAND_DISPLAY'], '/run/user/%d/wayland-2' % os.getuid())
+            self.assertEqual(env['XDG_CURRENT_DESKTOP'], 'KDE')
+            self.assertNotIn('OTHER', env)
+            paths['42'] = Path('/tmp/.plasmashell-wrapped')
+            with self.assertRaises(CouldntRun):
+                suite.desktop_environment()
+            read.assert_called_once()
+
     def test_cinnamon_restarts_between_discovery_and_reading_its_environment(self):
         env = {'DISPLAY': ':0'}
         with mock.patch.object(suite, 'desktop_environment', side_effect=[

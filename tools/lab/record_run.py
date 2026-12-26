@@ -166,9 +166,15 @@ def log(message):
 def session_environment():
     """The desktop session's environment for clients started from SSH."""
     uid = os.getuid()
+    wrapped = r'\.plasmashell-wr'
     # .waybar-wrapped is NixOS's name for the Waybar of a plain Hyprland session.
-    for process in ('plasmashell', 'gnome-shell', 'cinnamon', 'quickshell', 'budgie-panel', '.waybar-wrapped'):
+    for process in ('plasmashell', 'gnome-shell', 'cinnamon', 'quickshell', 'budgie-panel', '.waybar-wrapped', wrapped):
         pids = subprocess.run(['pgrep', '-u', str(uid), '-x', process], capture_output=True, text=True).stdout.split()
+        if process == wrapped:
+            # pgrep sees only 15 bytes of .plasmashell-wrapped. Check the full NixOS executable before using its session.
+            pids = [pid for pid in pids if Path('/proc/%s/exe' % pid).readlink().match(
+                '/nix/store/*-plasma-workspace-*/bin/.plasmashell-wrapped')]
+            process = 'plasmashell'
         if pids:
             break
     else:
