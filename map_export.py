@@ -78,6 +78,8 @@ def _audit(run, plan, done, oldest):
 
 def _rows(run):
     plan = json.loads((run / 'run.json').read_bytes())
+    if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
+        raise automated.ResultError('private builds cannot enter public evidence')
     if plan['red'] or 'break' in plan or not (run / 'results.json').exists():
         return []
     attempts = json.loads((run / 'results.json').read_bytes())['results']
