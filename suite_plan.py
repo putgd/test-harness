@@ -181,6 +181,82 @@ def _pool(desktop):
     return sorted(local, key=lambda name: _rank(desktop, name))
 
 
+def _rotation(pools, actions, limit):
+    """Greedily spread each profile's full pass over a common cycle of nights.
+
+    Each recipe can move between nights only on its own eligible profiles.
+    Fill spare slots after the full pass so every window of one cycle covers
+    every eligible pair, even when the window crosses the end of the cycle.
+    """
+    nights = range(math.ceil(max(map(len, pools.values())) / limit))
+    rows = {d: [[] for _ in nights] for d in pools}
+    names = [set() for _ in nights]
+    covered = [set() for _ in nights]
+    eligible = defaultdict(list)
+    for desktop in sorted(pools):
+        for name in pools[desktop]:
+            eligible[name].append(desktop)
+
+    def gain(i, name):
+        return len(actions[name] - covered[i]), name not in names[i]
+
+    def add(d, i, name):
+        rows[d][i].append(name)
+        names[i].add(name)
+        covered[i].update(actions[name])
+
+    def make_room(d, night, name):
+        # Only nights already running this recipe have a vacancy on d. Move
+        # another recipe on the same desktop so both get a distinct night.
+        for i in nights:
+            if name in names[i]:
+                continue
+            for other in reversed(rows[d][i]):
+                if other not in names[night] and actions[other].isdisjoint(covered[night]):
+                    rows[d][i].remove(other)
+                    names[i] = {n for batches in rows.values() for n in batches[i]}
+                    covered[i] = {a for n in names[i] for a in actions[n]}
+                    add(d, night, other)
+                    return i
+        return night
+
+    # Place restricted recipes and overlapping claims first. Leave single
+    # actions until last, when the choice of nights is narrowest.
+    owners = Counter(a for name in eligible for a in actions[name])
+
+    def priority(name):
+        shared = any(owners[a] > 1 for a in actions[name])
+        return len(eligible[name]), not shared, -len(actions[name]), _rank('nightly', name)
+
+    for name in sorted(eligible, key=priority):
+        for d in eligible[name]:
+            # Keep the first pass contiguous, including the partial last batch.
+            choices = [i for i in nights if len(rows[d][i]) < min(limit, len(pools[d]) - i * limit)]
+            night = max(choices, key=lambda i: (gain(i, name), -len(rows[d][i]), -len(covered[i])))
+            if name in names[night]:
+                night = make_room(d, night, name)
+            add(d, night, name)
+
+    for i in nights:
+        for d in sorted(pools):
+            batch = rows[d][i]
+            while len(batch) < min(limit, len(pools[d])):
+                # Break ties in the profile's stable pool order.
+                candidates = (n for n in pools[d] if n not in batch)
+                add(d, i, max(candidates, key=lambda n: gain(i, n)))
+    return rows
+
+
+@cache
+def _nightly():
+    # The controller asks for one profile at a time, even when replaying a
+    # single desktop. Derive the same calendar regardless of the request order.
+    declared = {item['id'] for item in automated.read('model.json')['interactions']}
+    claims = automated.claims()
+    actions = {r.name: declared & (set(r.interactions) | claims.get(r.name, set())) for r in _recipes()}
+    return _rotation({d: _pool(d) for d in desktops()}, actions, LIMITS['nightly'])
+
+
 def plan(desktop: str, tier: str, seed: str) -> list[str]:
     """Consecutive decimal seeds walk the entire pool. Other seeds choose a stable offset."""
     tier = tier.lower()
@@ -191,6 +267,10 @@ def plan(desktop: str, tier: str, seed: str) -> list[str]:
     local = _pool(desktop)
     if not local:
         return []
+    if tier == 'nightly':
+        rows = _nightly()[desktop]
+        index = int(seed) if seed.isdecimal() else int.from_bytes(_rank(tier, seed), 'big')
+        return list(rows[index % len(rows)])
     offset = int(seed) * LIMITS[tier] if seed.isdecimal() else int.from_bytes(_rank(desktop, seed), 'big')
     start = offset % len(local)
     return (local[start:] + local[:start])[:LIMITS[tier]]
