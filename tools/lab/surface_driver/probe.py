@@ -1088,6 +1088,42 @@ def quickshell_cards(limit=8):
         return None
 
 
+def quickshell_card(query):
+    """Bind the one visible card to the monitor's daemon and Hyprland's overlay.
+
+    The notification layer can cover an empty column. Its geometry alone
+    says nothing about the presence or position of an action.
+    """
+    import dbus
+    bus = dbus.SessionBus()
+    daemon = dbus.Interface(bus.get_object('org.freedesktop.DBus', '/org/freedesktop/DBus'), 'org.freedesktop.DBus')
+    owner = str(daemon.GetNameOwner(NOTIFY_INTERFACE, timeout=1))
+    if owner != query['server']:
+        raise RuntimeError('the notification monitor lost its daemon')
+    pid = int(daemon.GetConnectionUnixProcessID(owner, timeout=1))
+    start = notifier_process(pid)
+    if process_name(pid) != 'quickshell' or quickshell_cards(limit=2) != query['count']:
+        raise RuntimeError('unexpected Quickshell owner or card count')
+    monitors = hyprland_json('monitors')
+    if len(monitors) != 1 or [monitors[0].get(k) for k in ('x', 'y', 'scale', 'transform', 'width', 'height')] != [
+            0, 0, 1, 0, *query['size']]:
+        raise RuntimeError('card requires one unscaled output matching the desktop frame')
+    if query['count']:
+        layers = hyprland_parse([], monitors, hyprland_json('layers'), {})['windows']
+        x, y, w, h = query['box']
+        touching = [row for row in layers if row['layer'] == 'overlay'
+                    for a, b, width, height in [row['frame']]
+                    if x < a + width and a < x + w and y < b + height and b < y + h]
+        if len(touching) != 1 or touching[0]['pid'] != pid or touching[0]['wm_class'] != 'omarchy-notifications':
+            raise RuntimeError('the card is covered or lacks a unique Quickshell overlay')
+        a, b, width, height = touching[0]['frame']
+        if not (a <= x < x + w <= a + width and b <= y < y + h <= b + height):
+            raise RuntimeError('title or action extends beyond the notification layer')
+    if notifier_process(pid) != start or str(daemon.GetNameOwner(NOTIFY_INTERFACE, timeout=1)) != owner:
+        raise RuntimeError('Quickshell changed during the card observation')
+    return {'pid': pid, 'start': start}
+
+
 def hyprland_activate(window_id):
     """Hyprland's own focus dispatcher for one window address."""
     if not re.fullmatch(r'0x[0-9a-fA-F]+', str(window_id)):
@@ -4563,6 +4599,7 @@ def main():
         function = {'accessible': accessible, 'geometry': geometry, 'control': control_geometry,
                     'foreground': foreground, 'windows': windows, 'tray':tray, 'layout': layout, 'resize':resize_witness,
                     'notification_monitor': notification_monitor, 'notification_read': notification_read,
+                    'quickshell_card': quickshell_card,
                     'popup_watch': popup_watch, 'portal_monitor': portal_monitor, 'server_pid': server_pid,
                     'shell_state': shell_state, 'compositor_windows': compositor_windows_probe,
                     'clear_screen': clear_screen, 'live_controls': live_controls,

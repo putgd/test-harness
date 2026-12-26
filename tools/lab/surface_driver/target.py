@@ -127,6 +127,7 @@ namespace['WALK_SECONDS'] = LIMITS['walk']
 functions = {'accessible':'accessible', 'geometry':'geometry', 'control':'control_geometry',
              'foreground':'foreground', 'windows':'windows', 'tray':'tray', 'layout':'layout',
              'notification_read':'notification_read', 'server_pid':'server_pid', 'resize':'resize_witness',
+             'quickshell_card':'quickshell_card',
              'shell_state':'shell_state', 'compositor_windows':'compositor_windows_probe',
              'clear_screen':'clear_screen', 'live_controls':'live_controls',
              'raise_toplevel':'raise_toplevel'}
@@ -170,7 +171,7 @@ while True:
                  (name == 'foreground' and (query.get('keyboard_grab') or
                   (bool(query.get('shell_cover')) and query.get('point') is not None))) or
                  (os.environ.get('XDG_SESSION_TYPE') == 'wayland' and
-                  name in ('geometry','foreground','windows','layout','compositor_windows')))
+                  name in ('geometry','foreground','windows','layout','compositor_windows','quickshell_card')))
         if fresh:
             try:
                 # Source and query reach the child on stdin only (#726). Its
