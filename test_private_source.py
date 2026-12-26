@@ -1,5 +1,7 @@
 """Private packages must never fall back to a public download or supply public evidence."""
+from contextlib import nullcontext
 import json
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -63,3 +65,27 @@ class PrivateBuildTests(unittest.TestCase):
             self.assertEqual(list(results.rows(self.root, None)), [])
             with self.assertRaisesRegex(map_export.automated.ResultError, 'private builds'):
                 map_export.export([self.root], self.root / 'records')
+
+    def test_bad_metadata_and_missing_artifacts_are_setup_errors(self):
+        for private in ([], {}, dict(self.identity, commit=3), dict(self.identity, tree=None)):
+            with self.subTest(private=private), self.assertRaises(suite.CouldntRun):
+                suite.package_for(self.tag, 'ubuntu26.04-x86_64.deb', private, mounted=self.root, installed=self.installed)
+        self.installed.unlink()
+        with self.assertRaises(suite.CouldntRun):
+            self.package_for()
+        args = SimpleNamespace(tag=self.tag, package='deb', private_source={})
+        with patch.object(suite, 'asset_name', return_value='ubuntu26.04-x86_64.deb'), \
+                patch.object(suite.source, 'now', return_value={}), self.assertRaises(suite.CouldntRun):
+            suite.plan_run(args)
+
+    def test_no_private_pass_for_empty_or_unverified_run(self):
+        plan = dict(tag=self.tag, asset='ubuntu26.04-x86_64.deb', mode='container',
+                    privateSource=self.identity, commit=self.identity['commit'], parked=True, red=False)
+        run = SimpleNamespace(plan=plan, left=lambda: [], results=[])
+        with patch.object(suite, 'package_for', return_value=(self.package, plan['commit'])), \
+                patch.object(suite, 'this_desktop', return_value=nullcontext()):
+            with self.assertRaisesRegex(suite.CouldntRun, 'package changed'):
+                suite.execute(run)
+            plan['sha256'] = suite.nightly.digest(self.package)
+            with self.assertRaisesRegex(suite.CouldntRun, 'no private checks'):
+                suite.execute(run)

@@ -113,6 +113,15 @@ def package_for(tag, asset, private, *, mounted=Path('/putgd'), installed=Path('
         if tag.startswith('private-'):
             raise CouldntRun('missing private source metadata')
         return published(tag, asset)
+    try:
+        return private_package(tag, asset, private, mounted, installed)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise CouldntRun('missing or invalid private build files') from error
+
+
+def private_package(tag, asset, private, mounted, installed):
+    if not isinstance(private, dict) or not re.fullmatch('[0-9a-f]{40}', private.get('harness', '')):
+        raise CouldntRun('missing private source metadata')
     commit = private['commit']
     if (not desktop_lock.in_container() or tag != 'private-' + commit
             or not re.fullmatch('[0-9a-f]{40}', commit)
@@ -1070,7 +1079,9 @@ def streak(run):
 def execute(run, wait=0, most=None, minutes=None, in_a_row=2):
     plan = run.plan
     package, commit = package_for(plan['tag'], plan['asset'], plan.get('privateSource'))
-    if commit != plan['commit'] or nightly.digest(package) != plan['sha256']:
+    # Older published plans carry only a commit. Private plans always need the digest.
+    verify_digest = 'privateSource' in plan or 'sha256' in plan
+    if commit != plan['commit'] or (verify_digest and (package is None or nightly.digest(package) != plan.get('sha256'))):
         raise CouldntRun('the package changed after planning')
     if plan['mode'] == 'guest':
         from tools.lab.map_suite.machine import Machine
@@ -1121,6 +1132,8 @@ def execute(run, wait=0, most=None, minutes=None, in_a_row=2):
                 return 75
             previous = result
     if 'privateSource' in plan:
+        if not run.results:
+            raise CouldntRun('no private checks executed')
         return 0 if all(r['result'] == PASSED for r in run.results) and not plan['red'] else 1
     refused = []
     results.write([run.folder], run.folder / 'coverage.json', refused)
@@ -1150,7 +1163,8 @@ def plan_run(args):
         if guest or getattr(args, 'catalog', None):
             raise CouldntRun('private builds use their own catalog on the lab desktop')
         driver = source.now()
-        if driver.get('commit') != private['harness'] or driver.get('changed') != []:
+        if (not isinstance(private, dict) or not private.get('harness')
+                or driver.get('commit') != private['harness'] or driver.get('changed') != []):
             raise CouldntRun('the private run requires its exact committed harness')
     package, commit = package_for(args.tag, name, private)
     recipes = [dict(name=r.name, interactions=r.interactions, checks=r.checks, timeout=r.timeout, breaks=bool(r.red),
