@@ -2935,20 +2935,107 @@ def edit_chooser_failure(ctx):
     in_turn.end(ctx)
 
 
-# Explicit declarations, rather than optimistic click-and-review passes. These
-# remain functional=blocked until the named setup/oracle exists. Each reason is
-# independently included in the per-ID acceptance table generated from REGISTRY.
-BLOCKED = {
-    'cli.launcher-background': 'Private resident lifecycle exists; no isolated absent-tray fixture exposes the required 10-second Settings fallback after --background.',
-}
+_BACKGROUND = 'cli.launcher-background'
 
 
-def _declare_blocked(interaction, reason):
-    def declaration(ctx):
-        ctx.blocked(reason, issue=820)
-    declaration.__name__ = 'blocked_' + interaction.replace('.', '_').replace('-', '_')
-    recipe(interaction)(declaration)
+def _quiet_background(ctx):
+    ui = ctx.call('ui.snapshot')['diagnostics']['ui']
+    ctx.expect(ui['state'] == 'stopped' and ui['pid'] == 0 and not ui['lastExit'] and not ctx.windows(),
+               'with a tray, --background neither shows a window nor starts a UI helper')
 
 
-for _interaction, _reason in BLOCKED.items():
-    _declare_blocked(_interaction, _reason)
+def _background_settings(ctx):
+    diagnostics = ctx.call('ui.snapshot')['diagnostics']
+    ui = diagnostics['ui']
+    ctx.expect(not ui['lastExit'], 'no earlier UI helper came and went')
+    ctx.expect(diagnostics['trayAvailable'] is False, 'the separate resident sees no tray')
+    if ui['state'] != 'ready' or not ui['pid']:
+        return None
+    windows = ctx.windows({'title': r'^put\.gd$'})
+    if not (len(windows) == 1 and windows[0]['pid'] == ui['pid'] and not windows[0]['states']['minimized']):
+        return None
+    # History and Settings share the title. Inspect never navigates, and
+    # settingsPage reports columns only for a form actually visible on screen.
+    page = ctx.call('ui.settingsPage', {'action': 'inspect'})
+    if 'trayAvailabilityKnown' not in diagnostics:
+        ctx.blocked('this build cannot confirm that tray detection has settled')
+    if page['current'] and page.get('columns', 0) > 0 and diagnostics['trayAvailabilityKnown'] is True:
+        return ui['pid']
+
+
+def _background_elapsed(first, last):
+    if abs(first['offset'] - last['offset']) > .5:
+        raise RecipeBlocked('clock changed during the background launch')
+    return last['now'] - first['ready'][0]
+
+
+def _check_fallback(ctx, first, last):
+    elapsed = _background_elapsed(first, last)
+    delay = last['ui_start'] - first['ready'][0]
+    ctx.note('no tray, seconds since Resident started: UI process %.3f, Settings observed by %.3f' % (delay, elapsed))
+    ctx.expect(8 <= delay <= 20, 'without a tray the Settings helper starts about ten seconds after resident startup')
+    ctx.expect(elapsed <= 25, 'Settings is visible within 25 seconds of resident startup')
+
+
+@recipe(_BACKGROUND, desktop_drawn=True, timeout=240)
+def launcher_background(ctx):
+    """Two direct launches of the installed program in one disposable session. No login or autostart claim."""
+    from tools.lab import desktop_lock
+    from ..fixtures import background
+    from ..fixtures.resident import identity
+    from . import tray
+
+    if not (ctx.host == 'container' and ctx.placement == 'native' and ctx.destination == 'local'
+            and launcher_background.made_for(ctx.desktop, ctx.package) and ctx.profile['session'] == 'x11'
+            and desktop_lock.in_container() and ctx.target._created_root
+            and ctx.environment['target']['desktop'] == 'X-Cinnamon'):
+        ctx.blocked('background launch requires the disposable Mint Cinnamon X11 desktop')
+
+    current = ctx.call('settings.get')
+    if current['metadata']['path'] != ctx.target.root + '/config/putgd/config.json' or current['document']['profiles']:
+        ctx.blocked('background launch requires a private profile without saved accounts')
+    ctx.fixture('launcher')
+    scope = ctx._fixture_manager.scope
+    previous = identity(scope)
+    # Both app-profile and restart use Scope._relaunch: the installed executable
+    # with just --background, after the private session socket has gone away.
+    ctx.fixture('app-profile')
+    owner = identity(scope)
+    ctx.expect(owner != previous, '--background starts a fresh private resident')
+    first = background.observe(scope, owner)
+    with proves(ctx, _BACKGROUND, 'with a tray the resident shows its icon and no window for 25 seconds', 'with-tray'):
+        started = time.monotonic()
+
+        def quiet():
+            _quiet_background(ctx)
+            return time.monotonic() - started >= 25
+
+        ctx.wait(quiet, '25 seconds of quiet background operation', timeout=35, interval=.75)
+        ctx.frame('with-tray')
+        final = background.observe(scope, owner)
+        ctx.expect(_background_elapsed(first, final) >= 25, 'the resident stayed up past the tray grace period')
+        ctx.expect(ctx.call('ui.snapshot')['diagnostics']['trayAvailable'] is True, 'put.gd recognizes the desktop tray')
+        items = ctx.tray()
+        ctx.expect(len(items) == 1 and items[0]['pid'] == owner['pid'] and items[0]['start'] == owner['start']
+                   and items[0]['id'] == 'putgd' and items[0]['status'] == 'Active',
+                   'the registered tray item belongs to this resident')
+        glyphs, _ = tray._published_glyphs(ctx)
+        tray._pixel_icon(ctx, glyphs)
+        _quiet_background(ctx)
+
+    address = background.private_bus(scope)
+    scope.restart({'DBUS_SESSION_BUS_ADDRESS': address})
+    isolated = identity(scope)
+    ctx.expect(isolated != owner, '--background starts a new resident on the private bus')
+    first = background.observe(scope, isolated, address)
+    with proves(ctx, _BACKGROUND, 'without a tray Settings opens by itself after about ten seconds', 'without-tray'):
+        helper = ctx.wait(lambda: _background_settings(ctx), 'Settings opens without activation', timeout=25)
+        last = background.observe(scope, isolated, address, helper)
+        ctx.frame('without-tray')
+        _check_fallback(ctx, first, last)
+        ctx.expect(not ctx.tray(), 'no icon of the isolated resident is registered on the desktop bus')
+        ctx.expect(_background_settings(ctx) == helper,
+                   '--background stayed quiet with the tray and opened Settings after about ten seconds on the private bus')
+
+
+launcher_background.made_for = lambda desktop, package: desktop == 'mint-cinnamon-x11'

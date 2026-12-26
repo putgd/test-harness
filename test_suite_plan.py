@@ -85,8 +85,7 @@ class SuitePlanTests(unittest.TestCase):
         self.assertEqual('physical', self.recipes['monitors.capture_monitor']['category'])
         for name in ('update_browser.update_links', 'update_browser.update_notification'):
             self.assertEqual('gated', self.recipes[name]['category'])
-        for name in ('core_demo.text_tool', 'tray.locked_session',
-                     'history.blocked_cli_launcher_background', 'links.history_copy_link',
+        for name in ('core_demo.text_tool', 'tray.locked_session', 'links.history_copy_link',
                      'scroll.real_pages', 'outcomes_live.s3_region_upload', 'text.redact_runaway',
                      'update_buttons.open_updater', 'upload_limit.upload_limit', 'recording_long.whole_screen'):
             self.assertIn(name, self.recipes)
@@ -94,6 +93,19 @@ class SuitePlanTests(unittest.TestCase):
         for name in self.local:
             self.assertEqual(['local'], self.recipes[name]['destinations'])
             self.assertTrue(0 < self.recipes[name]['timeout'] <= planner.MAX_SECONDS)
+
+    def test_background_launch_is_local_only_on_cinnamon_and_separate_from_login(self):
+        name, action = 'history.launcher_background', 'cli.launcher-background'
+        self.assertNotIn('history.blocked_cli_launcher_background', self.recipes)
+        self.assertIn(name, self.local)
+        self.assertEqual([action], self.recipes[name]['interactions'])
+        self.assertEqual([], self.recipes[name]['checks'])
+        self.assertEqual({MINT}, {d for d in planner.desktops() if name in planner._pool(d)})
+        self.assertNotIn('outcomes.survives_exit', self.local)
+        claims = automated.claims()
+        self.assertEqual({action}, claims[name])
+        self.assertIn(action, claims['background.start'])
+        self.assertNotIn('background.start', self.recipes)
 
     def test_missing_container_fixtures_remain_in_the_untested_inventory(self):
         for name in ('editor.tool_line', 'editor.mouse_pan', 'history.edit_chooser_failure',
