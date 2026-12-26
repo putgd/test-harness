@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
 from tools.lab.surface_driver.api import REGISTRY, DriverFailed, RecipeBlocked, RecipeFailed  # noqa: E402
 from tools.lab.surface_driver.fixtures import checks_keyring as checks  # noqa: E402
-from tools.lab.surface_driver.recipes import keyring, shorteners  # noqa: E402
+from tools.lab.surface_driver.recipes import history, keyring, settings_effects, shorteners  # noqa: E402
 from tools.lab.surface_driver.recipes.keyring import tells_locked  # noqa: E402
 
 
@@ -585,6 +585,21 @@ class ChecksJob(unittest.TestCase):
                     checks.guard(self.run, self.target)
             seed.assert_not_called()
 
+            self.run.desktop = self.target.info['profile'] = 'fedora-gnome-wayland'
+            batch = dict(profile=self.run.desktop, recipes='settings.about_details,history.categories',
+                         gpu='amd', collectionSeconds=300, red=False)
+            path = '/lab-test/settings.json'
+            files[path] = json.dumps(batch)
+            exists.side_effect = None
+            exists.return_value = False
+            checks.guard(self.run, self.target, history=True)
+            seed.assert_called_once()
+            self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target)
+            for names in ('*', 'history.first_launch', 'history.categories,other.live',
+                          'history.categories,' + checks.RECIPE):
+                files[path] = json.dumps(dict(batch, recipes=names))
+                self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
+
     def test_provider_mounts_refused_before_reading_a_keyring(self):
         for path in ('/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',
                      '/home/lab/.local/share/keyrings', '/stores', '/sessions', '/access'):
@@ -708,6 +723,64 @@ class EmptyService(unittest.TestCase):
             self.present = False
             return ('/',)
         self.fail(method)
+
+    def history_setup(self, *, prompt='/', private=None):
+        fixture = SimpleNamespace(bus_name=':1.42', collection=self.path)
+        self.scope._environment = {'SECRET_SERVICE_BUS_NAME': fixture.bus_name, 'QTKEYCHAIN_BACKEND': 'libsecret'}
+        ctx = SimpleNamespace(host='container', desktop='debian-kde-wayland', target=SimpleNamespace(_created_root=True),
+                              recipe=SimpleNamespace(name='history.categories'),
+                              fixture=lambda name: fixture, _fixture_manager=SimpleNamespace(scope=self.scope), note=mock.Mock())
+
+        def call(dest, path, interface, method, *args):
+            if dest == fixture.bus_name:
+                self.assertEqual(method, 'ReadAlias')
+                return (private or fixture.collection,)
+            if method == 'Unlock':
+                self.assertEqual((dest, path, interface, args), (self.ring.owner, checks.ROOT, checks.SERVICE, ('(ao)', [checks.LOGIN])))
+                self.calls.append(method)
+                self.locked = prompt != '/'
+                return ([] if self.locked else [checks.LOGIN], prompt)
+            return self.answer(dest, path, interface, method, *args)
+
+        self.ring.call = call
+        self.script = self.enterContext(mock.patch.object(settings_effects, '_script'))
+        self.enterContext(mock.patch.object(checks, '_Service', return_value=self.ring))
+        self.enterContext(mock.patch.object(checks, 'guard'))
+        return history.takes_new_keys(ctx)
+
+    def test_history_opens_only_a_locked_empty_login_and_keeps_store_failures(self):
+        for locked in (True, False):
+            self.locked = locked
+            self.calls.clear()
+            with self.assertRaisesRegex(RecipeFailed, 'store failed'), self.history_setup():
+                self.assertFalse(self.locked)
+                raise RecipeFailed('store failed')
+            self.assertEqual(self.calls.count('Unlock'), int(locked))
+            self.assertEqual([m.args[-2:] for m in self.script.call_args_list], [(':1.42', self.path), (':1.42', '/')])
+
+    def test_history_refuses_a_prompt_or_unverified_collection_before_store(self):
+        for fault in ('prompt', 'nonempty', 'alias', 'private', 'owner'):
+            self.locked = True
+            self.calls.clear()
+            self.items = ['unexpected'] if fault == 'nonempty' else []
+            self.alias = self.path if fault == 'alias' else checks.LOGIN
+            self.ring.bus_query.return_value = ':1.99' if fault == 'owner' else self.ring.owner
+            with self.subTest(fault=fault), self.assertRaises(RecipeBlocked), self.history_setup(
+                    prompt='/prompt' if fault == 'prompt' else '/', private='/' if fault == 'private' else None):
+                self.fail('store reached')
+            self.assertEqual(self.calls.count('Unlock'), int(fault == 'prompt'))
+            self.assertEqual(self.script.call_args.args[-2:], (':1.42', '/'))
+
+    def test_history_releases_the_fixture_default_after_store(self):
+        self.locked = True
+        with self.history_setup():
+            self.assertFalse(self.locked)
+        self.assertEqual(self.calls.count('Unlock'), 1)
+        self.assertEqual(self.script.call_args.args[-2:], (':1.42', '/'))
+
+    def test_history_checks_the_login_is_still_empty_after_store(self):
+        with self.assertRaisesRegex(RecipeBlocked, 'empty lab collections'), self.history_setup():
+            self.items = ['unexpected']
 
     def test_recipe_uses_only_the_absent_account_and_red_opens_the_collection_early(self):
         from tools.lab.surface_driver.api import Context

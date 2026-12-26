@@ -428,7 +428,9 @@ def takes_new_keys(ctx):
         return
     _script(ctx, DEFAULT_KEYRING, keyring.bus_name, keyring.collection)
     try:
-        yield
+        from ..fixtures.checks_keyring import history_login
+        with history_login(ctx, keyring):
+            yield
     finally:
         _script(ctx, DEFAULT_KEYRING, keyring.bus_name, '/')
 
