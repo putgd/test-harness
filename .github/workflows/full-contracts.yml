@@ -104,6 +104,9 @@ jobs:
                   - |
                     umask 077
                     mkdir /tmp/home
+                    # The fsGroup volume passes setgid to children. Cleanup requires exactly 0700.
+                    mkdir -m 00700 /tmp/t
+                    export TMPDIR=/tmp/t
                     read -r GITHUB_SHA DESKTOP LAB_SHA256 < /inputs/revisions
                     test "$(ip -o link show up | cut -d: -f2)" = " lo"
                     git clone -q --no-local /inputs/harness.git /tmp/h
