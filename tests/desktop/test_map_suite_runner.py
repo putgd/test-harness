@@ -87,6 +87,88 @@ class ContainerLogin(unittest.TestCase):
         run.assert_not_called()
 
 
+class MintReadiness(unittest.TestCase):
+    shell = dict(pid=31, start=100, dumping=False)
+    session = b'DISPLAY=:0\0XDG_SESSION_TYPE=x11\0'
+
+    def setUp(self):
+        self.seconds, self.probes, self.keys = 0, [], 0
+        self.answers, self.resident = iter(['plain']), 1
+        self.enterContext(mock.patch.dict(os.environ, DISPLAY=':0', XDG_SESSION_TYPE='x11'))
+        self.enterContext(mock.patch.object(suite.time, 'monotonic', lambda: self.seconds))
+        self.enterContext(mock.patch.object(suite.time, 'sleep', self.advance))
+        self.shells = self.enterContext(mock.patch('tools.lab.surface_driver.probe.shell_state',
+                                                   return_value={'instances': [self.shell]}))
+        self.read = self.enterContext(mock.patch.object(Path, 'read_bytes', autospec=True, return_value=self.session))
+        self.command = self.enterContext(mock.patch.object(subprocess, 'run', side_effect=self.reply))
+
+    def advance(self, seconds):
+        self.seconds += seconds
+
+    def reply(self, command, *, timeout, **kwargs):
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 20 - self.seconds)
+        if command[0] == 'pgrep':
+            self.assertEqual(command[1:], ['-u', str(os.getuid()), '^putgd'])
+            return subprocess.CompletedProcess(command, self.resident)
+        if command[0] == 'sudo':
+            self.assertIn(suite.CAPS_LOCK, command)
+            self.keys += 1
+            return subprocess.CompletedProcess(command, 0)
+        self.assertEqual(command[:2], [suite.PYTHON, '-c'])
+        self.probes.append(command[2])
+        return subprocess.CompletedProcess(command, 0, next(self.answers))
+
+    def test_disappearing_shell_then_no_focus_then_a_new_shell(self):
+        new = dict(self.shell, start=200)   # even a reused PID invalidates a reading
+        self.shells.side_effect = [{'instances': rows} for rows in (
+            [], [self.shell], [self.shell], [self.shell], [self.shell], [new], [new], [new])]
+        self.read.side_effect = [ProcessLookupError(), FileNotFoundError()] + [self.session] * 5
+        self.answers = iter(['', 'caps', 'plain'])
+        suite.mint_keyboard()
+        self.assertEqual(self.keys, 0)
+        self.assertEqual(self.probes, [suite.CLOSE_OLD + suite.CAPS_LOCK_LOOK] + [suite.CAPS_LOCK_LOOK] * 2)
+        self.read.assert_called_with(Path('/proc/31/environ'))
+
+    def test_missing_display_or_focus_uses_one_deadline(self):
+        for session in (b'', b'DISPLAY=:1\0XDG_SESSION_TYPE=x11', self.session):
+            self.seconds = 0
+            self.read.return_value = session
+            self.answers = iter([''] * 105)
+            with self.assertRaisesRegex(CouldntRun, 'within 20 seconds'):
+                suite.mint_keyboard()
+            self.assertEqual(self.seconds, 20)
+            self.assertEqual(bool(self.probes), session == self.session)
+        self.assertEqual(self.keys, 0)
+
+    def test_no_probe_on_ambiguous_or_crashing_shell(self):
+        for rows in ([self.shell, dict(self.shell, pid=32)], [dict(self.shell, dumping=True)]):
+            self.shells.return_value = {'instances': rows}
+            with self.assertRaises(CouldntRun):
+                suite.mint_keyboard()
+        self.command.assert_not_called()
+
+    def test_caps_lock_is_toggled_at_most_once_and_requires_confirmation(self):
+        self.answers = iter(['caps', '', 'caps'])
+        with self.assertRaisesRegex(CouldntRun, 'Caps Lock'):
+            suite.mint_keyboard()
+        self.assertEqual(self.keys, 1)
+        self.assertEqual(self.probes.count(suite.CLOSE_OLD + suite.CAPS_LOCK_LOOK), 1)
+
+    def test_resident_or_failed_pgrep_blocks_the_check(self):
+        for self.resident in (0, 2):
+            self.answers = iter(['plain'])
+            with self.assertRaisesRegex(CouldntRun, 'resident'):
+                suite.mint_keyboard()
+
+    def test_a_failed_probe_cannot_supply_a_valid_reading(self):
+        self.command.side_effect = None
+        self.command.return_value = subprocess.CompletedProcess([], 1, 'plain')
+        with self.assertRaisesRegex(CouldntRun, 'probe failed'):
+            suite.mint_keyboard()
+        self.command.assert_called_once()
+
+
 class Waiting(unittest.TestCase):
     """Several sessions share a desktop, so a run may wait for it, but only for as long as it was told."""
 
@@ -305,6 +387,42 @@ class Batch(unittest.TestCase):
 
     def reset(self):
         return None
+
+    def test_mint_startup_failure_keeps_both_results_without_starting_a_driver(self):
+        self.run_.plan.update(mode='container', host='container', desktop='mint-cinnamon-x11')
+        job = mock.Mock()
+        with mock.patch.object(suite, 'programs', return_value=(self.base, {})), \
+                mock.patch.object(suite, 'stop_login_resident') as stop, \
+                mock.patch.object(suite, 'tidy_desktop') as tidy, \
+                mock.patch.object(suite, 'mint_keyboard', side_effect=subprocess.TimeoutExpired('private', 20)) as probe, \
+                mock.patch.object(self.run_, 'session') as session, mock.patch.object(suite.source, 'now', return_value={}):
+            with suite.this_desktop(self.run_, None, 0) as place:
+                for name in ('editor.undo', 'history.first_launch'):
+                    recipe = dict(name=name, interactions=[], checks=[], timeout=1)
+                    done = suite.attempt(self.run_, recipe, place, job)
+                    self.assertEqual(done['result'], COULDNT_RUN)
+                    self.assertEqual(done['reason'], 'the Mint keyboard probe failed: TimeoutExpired')
+            probe.assert_called_once_with()
+            stop.assert_called_once_with()
+            tidy.assert_not_called()
+            session.assert_not_called()
+            job.run.assert_not_called()
+
+    def test_mint_readiness_never_retries_a_driver_failure(self):
+        self.run_.plan.update(mode='container', host='container', desktop='mint-cinnamon-x11', catalog='c')
+        job = mock.Mock()
+        job.run.side_effect = ProcessLookupError()
+        with mock.patch.object(suite, 'programs', return_value=(self.base, {})), \
+                mock.patch.object(suite, 'stop_login_resident'), mock.patch.object(suite, 'tidy_desktop'), \
+                mock.patch.object(suite, 'mint_keyboard') as probe, mock.patch.object(suite.source, 'now', return_value={}), \
+                mock.patch.object(self.run_, 'session', return_value=contextlib.nullcontext(self.base / 'root')):
+            with suite.this_desktop(self.run_, None, 0) as place:
+                probe.assert_not_called()
+                for name in ('editor.undo', 'history.first_launch'):
+                    done = suite.attempt(self.run_, dict(name=name, interactions=[], checks=[], timeout=1), place, job)
+                    self.assertEqual(done['reason'], 'the runner failed: ProcessLookupError')
+            probe.assert_called_once_with()
+            self.assertEqual(job.run.call_count, 2)
 
     def execute(self, answers, parked=(), guarded=False, most=None):
         """Run the batch with these recipe results; returns (exit code, recipes started)."""
