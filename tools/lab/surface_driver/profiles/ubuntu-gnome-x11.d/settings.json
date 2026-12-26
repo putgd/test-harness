@@ -1,5 +1,31 @@
 {
+  "settings_page_controls": {
+    "notifications": {"role": "check box", "names": ["Show desktop notifications"]},
+    "mainCaptureAction": {"role": "combo box", "label": "Default action"},
+    "archiveRoot": {"role": "text", "names": ["Save to"]},
+    "shortenerAdd": {"role": "push button", "names": ["Add shortener"]},
+    "textRecognitionEngine": {"role": "combo box", "label": "Recognition engine"},
+    "recordRegionShortcut": {"role": "push button", "names": ["Capture region hotkey: Not set", "Capture region hotkey: Ctrl+Shift+1"]},
+    "recentActivityLimit": {"role": "text", "names": ["Items in recent list"]},
+    "errorLogSearch": {"role": "text", "names": ["Search the error log"]}
+  },
   "settings_aliases": {
+    "settings_pages.sensitive_kinds": {
+      "sensitiveTextKind_card": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Card numbers", "names": ["Card numbers", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_key": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Keys and tokens", "names": ["Keys and tokens", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_list": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "My redaction list", "names": ["My redaction list", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_email": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Email addresses", "names": ["Email addresses", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_phone": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Phone numbers", "names": ["Phone numbers", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_ip": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "IP addresses", "names": ["IP addresses", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_name": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "My username and name", "names": ["My username and name", "Off", "Warn", "Redact automatically"]}
+    },
     "everyday.retry_local_copy": {
       "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry local copy"]}
     },

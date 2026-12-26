@@ -2379,9 +2379,9 @@ def selector_matches(row, selector, candidates):
                     for c in candidates) else None
 
 
-def _settings_control(query, rows):
-    """Resolve the page and control together, in the X11 client about to receive input."""
-    alias, pid = query['settings_alias'], query['pid']
+def settings_rows(query, rows):
+    """One owned X11 Settings walk and the checks for each row used as evidence."""
+    pid = query['pid']
     here = [r for r in rows if r.get('owned') is True and r.get('pid') == pid and
             r.get('visible') is True and r.get('showing') is True and not r.get('popup') and
             re.fullmatch(query['title'], r['window'])]
@@ -2400,11 +2400,49 @@ def _settings_control(query, rows):
             raise RuntimeError('Settings control or viewport has no usable bounds')
         return _unclipped_control(row)
 
+    return here, verified
+
+
+def settings_choices(here, verified, controls, alias):
+    """A unique caption and the choices beside it, including unexpected values."""
+    captions = [r for r in here if r['role'] == 'label' and r['name'] == alias['label']]
+    if alias.get('under'):
+        # My redaction list is also a section title above Sensitive text.
+        headings = [r for r in here if r['role'] == 'label' and r['name'] == alias['under']]
+        if not headings:
+            return []
+        if len(headings) != 1:
+            raise RuntimeError('Settings section heading is ambiguous')
+        _, top, _, height = verified(headings[0])['rect']
+        captions = [r for r in captions if r.get('rect') and r['rect'][1] >= top + height]
+    if not captions:
+        return []
+    if len(captions) != 1:
+        raise RuntimeError('Settings row label is ambiguous')
+    x, y, w, h = verified(captions[0])['rect']
+    return [r for r in controls if r.get('rect') and r['rect'][0] >= x + w and
+            r['rect'][1] <= y + h / 2 < r['rect'][1] + r['rect'][3]]
+
+
+def _settings_control(query, rows):
+    """Resolve the page and control together, in the X11 client about to receive input."""
+    alias = query['settings_alias']
+    here, verified = settings_rows(query, rows)
     page = [r for r in here if r['role'] == 'list item' and r['name'] == alias['page']]
     if len(page) != 1 or verified(page[0]).get('states', {}).get('selected') is not True:
         raise RuntimeError('Settings page is missing, ambiguous or not selected')
     controls = [r for r in here if normalize_role(r['role']) == alias['role']]
     spoken = [r for r in controls if r['name'] in alias['names']]
+    if alias.get('label'):
+        beside = settings_choices(here, verified, controls, alias)
+        if alias.get('under'):
+            # All seven choices can announce Warn. Require a single combo on
+            # this row before comparing its name. Absence permits wheel search.
+            if any(r['name'] not in alias['names'] for r in beside):
+                raise RuntimeError('Settings choice disagrees with its row label')
+            spoken = beside
+        elif spoken and beside != spoken:
+            raise RuntimeError('Settings choice is not the unique combo beside its label')
     if not spoken:
         raise RuntimeError('Settings control (0 matches) among %d of the expected role, %d with IDs' %
                            (len(controls), sum(bool(r.get('objectName')) for r in controls)))
@@ -2415,17 +2453,6 @@ def _settings_control(query, rows):
     named = [r for r in here if r.get('objectName') == query['selector']]
     if any(r.get('objectName') for r in here) and named != spoken:
         raise RuntimeError('Settings control disagrees with exported object names')
-    if alias.get('label'):
-        # Qt can announce the current choice. Check the full row label and
-        # require exactly one combo beside it, regardless of the other values.
-        captions = [r for r in here if r['role'] == 'label' and r['name'] == alias['label']]
-        if len(captions) != 1:
-            raise RuntimeError('Settings row label is missing or ambiguous')
-        x, y, w, h = verified(captions[0])['rect']
-        beside = [r for r in controls if r.get('rect') and r['rect'][0] >= x + w and
-                  r['rect'][1] <= y + h / 2 < r['rect'][1] + r['rect'][3]]
-        if beside != spoken:
-            raise RuntimeError('Settings choice is not the unique combo beside its label')
     return target
 
 

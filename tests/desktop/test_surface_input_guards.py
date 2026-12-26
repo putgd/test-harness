@@ -219,6 +219,88 @@ class SettingsWithoutIds(unittest.TestCase):
         self.refused('linkFormat', label, dict(combo, role='push button'))
         self.refused('linkFormat', label, dict(combo, name='Other'))
 
+    def test_seven_repeated_choices_are_identified_by_the_row_in_sensitive_text(self):
+        from tools.lab.surface_driver.recipes.albums import LABELS
+        self.ctx.recipe.name = 'settings_pages.sensitive_kinds'
+        self.page['name'] = 'Text & redaction'
+        section = self.node('Sensitive text', 'label', rect=[32, 30, 40, 8])
+        title = self.node('My redaction list', 'label', rect=[32, 20, 40, 8])
+        rows = [title, section]
+        for i, label in enumerate(LABELS.values()):
+            rows += [self.node(label, 'label', rect=[32, 40 + 8*i, 20, 6]),
+                     self.node('Warn', 'combo box', rect=[60, 40 + 8*i, 30, 6])]
+        for i, (kind, label) in enumerate(LABELS.items()):
+            for name in ('Off', 'Warn', 'Redact automatically', label):
+                rows[3 + i*2]['name'] = name
+                self.click('sensitiveTextKind_' + kind, *reversed(rows))
+                self.ctx._pointer_click.assert_called_with(75, 43 + i*8, 'left', 0, guarded=True)
+            rows[3 + i*2]['name'] = 'Warn'
+
+    def test_sensitive_choice_requires_one_verified_row_even_if_values_differ(self):
+        self.ctx.recipe.name = 'settings_pages.sensitive_kinds'
+        self.page['name'] = 'Text & redaction'
+        control = 'sensitiveTextKind_card'
+        section = self.node('Sensitive text', 'label', rect=[32, 30, 40, 8])
+        label = self.node('Card numbers', 'label', rect=[32, 40, 20, 10])
+        choice = self.node('Warn', 'combo box')
+        for bad in (dict(owned=False), dict(pid=51), dict(enabled=False), dict(popup={'pid': 50}),
+                    dict(showing=False), dict(visible=False), dict(objectName='sensitiveTextKind_key'),
+                    dict(ancestors=[self.frame, dict(role='filler', pid=50, rect=[60, 40, 29, 10])])):
+            for index in range(3):
+                rows = [section, label, choice]
+                rows[index] = rows[index] | bad
+                self.refused(control, *rows)
+        for extra in (label, section, dict(choice, name='Other')):
+            self.refused(control, section, label, choice, extra)
+        self.refused(control, label, choice)
+        self.refused(control, section, label, dict(choice, name='Other'))
+        self.refused(control, section, label, dict(choice, rect=[60, 55, 30, 10]))
+        self.page['states']['selected'] = False
+        self.refused(control, section, label, choice)
+
+    def test_navigation_keeps_all_eight_page_controls_independent_of_the_rail_and_heading(self):
+        from tools.lab.surface_driver.recipes import settings
+        rail = [self.node(name, 'list item', rect=[11, 21 + 8*i, 20, 7], states={'selected': i == 0})
+                for i, name in enumerate(settings.HEADINGS.values())]
+        heading = self.node('Capture', 'label', rect=[32, 21, 30, 8])
+        caption = lambda text: self.node(text, 'label', rect=[32, 40, 20, 10])
+        for key, controls in {
+                'General': [self.node('Show desktop notifications', 'check box')],
+                'Capture': [caption('Default action'), self.node('Capture region', 'combo box')],
+                'Output': [self.node('Save to', 'text')],
+                'Shorteners': [self.node('Add shortener', 'button')],
+                'Text': [caption('Recognition engine'), self.node('PaddleOCR (default)', 'combo box')],
+                'Shortcuts': [self.node('Capture region hotkey: Not set')],
+                'Advanced': [self.node('Items in recent list', 'text')],
+                'Errors': [self.node('Search the error log', 'text')]}.items():
+            self.ctx.accessible = Mock(return_value=[*reversed(rail), heading, *controls])
+            self.assertEqual(settings._shown_page(self.ctx, True), (['General'], ['Capture'], [key]))
+            self.ctx.accessible.assert_called_once_with(dict(owned=True, visible=True, showing=True, pid=50))
+        extra = self.node('Extra', 'list item', rect=[11, 89, 20, 7], states={'selected': True})
+        self.ctx.accessible.return_value.append(extra)
+        self.assertEqual(settings._shown_page(self.ctx, True)[0], ['General', 'Extra'])
+        self.assertEqual(settings._spoken_page(self.ctx)[1], [*rail, extra])
+
+    def test_navigation_withholds_input_without_a_complete_measured_page(self):
+        from tools.lab.surface_driver.recipes import settings
+        heading = self.node('Hotkeys', 'label', rect=[32, 21, 30, 8])
+        button = self.node('Capture region hotkey: Not set')
+        self.page['name'] = 'Hotkeys'
+        for bad in (dict(pid=51), dict(owned=False), dict(showing=False), dict(visible=False),
+                    dict(enabled=False), dict(objectName='other'), dict(ancestors=[]),
+                    dict(window='History'), dict(popup={'pid': 50}), dict(rect=[90, 40, 30, 10])):
+            for index in range(3):
+                rows = [self.page, heading, button]
+                rows[index] = rows[index] | bad
+                self.ctx.accessible = Mock(return_value=rows)
+                with self.assertRaises(RecipeBlocked):
+                    settings._spoken_page(self.ctx)
+        for rows in ([], [button, button], [self.node('Not set')], [self.node('Capture window hotkey: Not set')]):
+            self.ctx.accessible = Mock(return_value=[self.page, heading, *rows])
+            with self.assertRaises(RecipeBlocked):
+                settings._shown_page(self.ctx, True)
+        self.ctx._pointer_click.assert_not_called()
+
     def test_alias_scope(self):
         ctx = self.ctx
         ctx._probe = Mock()
