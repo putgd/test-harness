@@ -8,12 +8,14 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from PIL import Image, ImageDraw, ImageFont
 
 from tools.lab import dolphin_scroll as d, dolphin_window as w
 from tools.lab.desktop_input import NoInput
+from tools.lab.surface_driver import probe
 
 
 class Clock:
@@ -155,6 +157,129 @@ class Window(unittest.TestCase):
 
     def guard(self, parked=True):
         return w.pointer(self.desktop, 42, "own", self.local, parked)
+
+    def fixture_bus(self):
+        # Only the bus daemon can see other peers. Reject even constructing
+        # a proxy for the registry, shell or an embedded foreign object.
+        daemon = "org.freedesktop.DBus"
+        self.pids = {":1.3": 8, ":1.7": 42}
+        self.broker = Mock()
+        self.broker.ListNames.side_effect = lambda **kw: [probe.REGISTRY, *self.pids]
+        self.broker.GetConnectionUnixProcessID.side_effect = lambda name, **kw: self.pids[name]
+        self.service = Mock()
+        self.service.GetConnectionUnixProcessID.return_value = 42
+        session = Mock()
+        session.get_name_owner.return_value = ":1.12"
+        self.dolphin = Mock()
+        self.dolphin.isUrlOpen.return_value = True
+        session.get_object.side_effect = lambda bus, path: {daemon: self.service, ":1.12": self.dolphin}[bus]
+        dbus = SimpleNamespace(SessionBus=lambda: session, Interface=lambda obj, iface: obj,
+                               DBusException=OSError, UInt32=int)
+        states = SimpleNamespace(STATE_ACTIVE=1, STATE_SELECTED=23, STATE_SHOWING=25, WINDOW_COORDS=1)
+        self.enterContext(patch.dict("sys.modules", dbus=dbus, pyatspi=states))
+        self.enterContext(patch.dict(probe._A11Y, clear=True))
+        self.enterContext(patch.object(probe, "role_name", side_effect=lambda role, fallback: fallback()))
+        self.enterContext(patch.object(w, "kwin_windows", return_value=self.desktop))
+
+        self.rows = [(":1.7", f"/row{i}") for i in range(len(d.NAMES))]
+        self.children = {probe.ROOT_PATH: [(":1.7", "/frame")], "/frame": [(":1.7", "/list")], "/list": self.rows}
+        self.flags = {"/frame": (1 << 25) | (1 << 1), "/list": 1 << 25, "/row0": 1 << 23}
+        names = {path: name for (_, path), name in zip(self.rows, d.NAMES)}
+        names["/list"] = "files"
+
+        def object_for(bus, path, introspect=False):
+            if bus == daemon:
+                return self.broker
+            self.assertEqual(bus, ":1.7")
+            self.assertFalse(introspect)
+
+            def method(key, interface):
+                self.assertNotEqual(interface, "org.a11y.atspi.Cache")
+                return {
+                    "GetChildren": lambda **kw: self.children[path],
+                    "GetRole": lambda **kw: 0,
+                    "GetRoleName": lambda **kw: {"/frame": "frame", "/list": "list"}[path],
+                    "GetState": lambda **kw: [self.flags.get(path, 0), 0],
+                    "Get": lambda iface, prop, **kw: names[path] if prop == "Name" else len(self.children[path]),
+                    "GetExtents": lambda coord, **kw: {1: self.local}[coord],
+                }[key]
+            return SimpleNamespace(get_dbus_method=method)
+
+        bus = SimpleNamespace(get_object=object_for)
+        self.enterContext(patch.object(probe, "a11y_bus", return_value=bus))
+        return Path("/tmp/d28-example")
+
+    def test_align_reads_only_the_owned_list_and_guard_rechecks_live_state(self):
+        self.fixture_bus()
+        self.window["frame"] = [128, 25, 1642, 981]
+        process = Mock(pid=42)
+        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as folder, patch.object(w, "place") as place, patch.object(w.time, "sleep"):
+            root = Path(folder)
+            guard = w.align(root, process, d.NAMES)
+            place.assert_called_once_with(root, self.window, self.window["frame"])
+            self.assertEqual(guard(), w.POINTER)
+            self.dolphin.isUrlOpen.assert_called_with((root / "files").as_uri())
+            with patch.object(self.dolphin, "isUrlOpen", return_value=False), self.assertRaisesRegex(RuntimeError, "active"):
+                guard()
+            for path, flags in (("/frame", 1 << 25), ("/list", 0)):
+                with patch.dict(self.flags, {path: flags}), self.assertRaisesRegex(RuntimeError, "active"):
+                    guard()
+            self.rows.pop()
+            with self.assertRaisesRegex(RuntimeError, "active"):
+                guard()
+            self.broker.ListNames.assert_called_once()
+
+    def test_only_a_vanished_peer_can_be_skipped_during_discovery(self):
+        self.fixture_bus()
+
+        class BusError(OSError):
+            def get_dbus_name(self):
+                return "org.freedesktop.DBus.Error." + str(self)
+
+        lookup = self.broker.GetConnectionUnixProcessID
+        lookup.side_effect = [BusError("NameHasNoOwner"), 42]
+        self.assertEqual(probe.process_root(42).bus, ":1.7")
+        self.assertNotIn(":1.3", probe._A11Y["pids"])
+        for reason in ("NoReply", "AccessDenied", "Disconnected"):
+            lookup.side_effect = BusError(reason)
+            with self.subTest(reason=reason), self.assertRaisesRegex(NotImplementedError, reason):
+                probe.process_root(42)
+
+    def test_wrong_selection_blocks_placement(self):
+        root = self.fixture_bus()
+        self.flags["/row1"] = 1 << 23
+        process = Mock(pid=42)
+        process.poll.return_value = None
+        with patch.object(w.time, "monotonic", side_effect=[0, 13]), patch.object(w, "place") as place, \
+                self.assertRaisesRegex(RuntimeError, "first file selected"):
+            w.align(root, process, d.NAMES)
+        place.assert_not_called()
+
+    def test_refuse_foreign_service_or_ambiguous_accessibility_peer(self):
+        root = self.fixture_bus()
+        self.service.GetConnectionUnixProcessID.return_value = 8
+        with self.assertRaisesRegex(RuntimeError, "another process"):
+            w.inspect_window(root, 42, d.NAMES)
+        self.broker.ListNames.assert_not_called()
+        self.service.GetConnectionUnixProcessID.return_value = 42
+        for peers in ({":1.3": 8}, {":1.7": 42, ":1.8": 42}):
+            with patch.dict(self.pids, peers, clear=True), self.assertRaisesRegex(RuntimeError, "one accessibility"):
+                w.inspect_window(root, 42, d.NAMES)
+
+    def test_refuse_foreign_rows_wrong_order_and_duplicate_lists(self):
+        root = self.fixture_bus()
+        self.rows[0] = (":1.3", "/row0")
+        with self.assertRaisesRegex(RuntimeError, "another connection"):
+            w.inspect_window(root, 42, d.NAMES)
+        self.rows[0] = (":1.7", "/row0")
+        self.rows.reverse()
+        with self.assertRaisesRegex(RuntimeError, "ordered"):
+            w.inspect_window(root, 42, d.NAMES)
+        self.rows.reverse()
+        self.children["/frame"] *= 2
+        with self.assertRaisesRegex(RuntimeError, "ordered"):
+            w.inspect_window(root, 42, d.NAMES)
 
     def test_align_from_actual_chrome(self):
         initial = dict(frame=[580, 224, 760, 578], content=[580, 252, 760, 550])

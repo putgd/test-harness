@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from tools.lab.surface_driver.probe import kwin_windows
+from tools.lab.surface_driver.probe import kwin_windows, process_root
 
 POINTER = [1000, 465]
 # The historical crop starts nine pixels inside the list and ends before
@@ -128,52 +128,49 @@ def pointer(snapshot, pid, identity, local, parked):
     return pos
 
 
-def file_lists(node, at):
-    if node and node.getState().contains(at.STATE_SHOWING):
-        role = node.getRole()
-        if role == at.ROLE_LIST:
+def file_lists(node):
+    if node and node.has_state("showing"):
+        role = node.getRoleName()
+        if role == "list":
             if node.name == "files":
                 yield node
-        elif role not in (at.ROLE_MENU_BAR, at.ROLE_MENU, at.ROLE_TOOL_BAR):
+        elif role not in ("menu bar", "menu", "tool bar"):
             for child in node:
-                yield from file_lists(child, at)
+                yield from file_lists(child)
 
 
 def locate(pid, names):
-    import pyatspi as at
-    desktop = at.Registry.getDesktop(0)
-    frames = [frame for app in desktop if app and app.get_process_id() == pid
-              for frame in app if frame and frame.getRole() == at.ROLE_FRAME]
+    frames = [frame for frame in process_root(pid) if frame and frame.getRoleName() == "frame"]
     if len(frames) != 1:
         raise RuntimeError("expected one accessible Dolphin frame")
-    lists = list(file_lists(frames[0], at))
+    lists = list(file_lists(frames[0]))
     if len(lists) != 1 or [item.name for item in lists[0]] != names:
         raise RuntimeError("expected one ordered 200-file Details list")
     return frames[0], lists[0]
 
 
-def extent(items):
-    import pyatspi as at
-    return list(items.queryComponent().getExtents(at.WINDOW_COORDS))
-
-
 def inspect_window(root, pid, names):
     import dbus
-    import pyatspi as at
     w = owner(kwin_windows(), pid)
-    frame, items = locate(pid, names)
-    obj = dbus.SessionBus().get_object(f"org.kde.dolphin-{pid}", "/dolphin/Dolphin_1")
+    session = dbus.SessionBus()
+    service = session.get_name_owner(f"org.kde.dolphin-{pid}")
+    daemon = dbus.Interface(session.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"),
+                            "org.freedesktop.DBus")
+    if daemon.GetConnectionUnixProcessID(service, timeout=3) != pid:
+        raise RuntimeError("Dolphin service belongs to another process")
+    obj = session.get_object(service, "/dolphin/Dolphin_1")
     window = dbus.Interface(obj, "org.kde.dolphin.MainWindow")
     uri = (root / "files").as_uri()
 
     if not window.isUrlOpen(uri):
         raise RuntimeError("Dolphin has not opened the fixture")
+    frame, items = locate(pid, names)
 
     def guard(parked=True):
-        if (not window.isUrlOpen(uri) or not frame.getState().contains(at.STATE_ACTIVE)
-                or not items.getState().contains(at.STATE_SHOWING) or len(items) != len(names)):
+        if (not window.isUrlOpen(uri) or not frame.has_state("active")
+                or not items.has_state("showing") or items.childCount != len(names)):
             raise RuntimeError("fixture list gone or no longer active")
-        local = extent(items)
+        local = items.window_extents()
         return pointer(kwin_windows(), pid, w["id"], local, parked)
 
     return w, items, guard
@@ -181,21 +178,20 @@ def inspect_window(root, pid, names):
 
 def align(root, process, names):
     import dbus
-    import pyatspi as at
     deadline = time.monotonic() + 12
     while True:
         if process.poll() is not None:
             raise RuntimeError("the new Dolphin process exited")
         try:
             w, items, guard = inspect_window(root, process.pid, names)
-            if [i for i, item in enumerate(items) if item.getState().contains(at.STATE_SELECTED)] != [0]:
+            if [i for i, item in enumerate(items) if item.has_state("selected")] != [0]:
                 raise RuntimeError("expected only the first file selected")
             break
         except (RuntimeError, dbus.DBusException):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(.2)
-    frame = aligned_frame(w, extent(items))
+    frame = aligned_frame(w, items.window_extents())
     place(root, w, frame)
     deadline = time.monotonic() + 5
     while True:
