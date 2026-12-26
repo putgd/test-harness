@@ -793,6 +793,7 @@ def parser():
     p.add_argument('--coverage',type=Path)
     p.add_argument('--profiles',type=Path)
     p.add_argument('--scroll-into-view',action='store_true',help='wheel a control that its panel cuts off into view before a click; without it the click is refused')
+    p.add_argument('--comparison-theme', choices=['dark'], help='pin the app theme for a private picture pair')
     p.add_argument('--red',action='store_true',help="break the real thing where each recipe calls ctx.break_here(); it must then fail")
     return p
 
@@ -800,6 +801,8 @@ def parser():
 @confined
 def main(argv=None):
     args=parser().parse_args(argv)
+    if args.comparison_theme and (args.host != 'container' or args.placement != 'native' or args.destination != 'local'):
+        raise SystemExit('picture comparisons require a local check in a lab container')
     if not re.fullmatch(r'[A-Za-z0-9_.-]+',args.campaign):
         raise SystemExit('campaign must be a filename-safe identifier')
     if args.placement=='native' and args.guest:
@@ -900,9 +903,13 @@ def main(argv=None):
             patch['archive']['keepUploads']=True
             patch['actions']={action:{'destination':'local','profileId':None}
                               for action in ('region','window','desktop','clipboard','edit')}
+        if args.comparison_theme:
+            patch['preferences']['appearance'] = {'theme': args.comparison_theme}
         context.call('settings.patch',{'expectedRevision':settings['metadata']['observedRevision'],'patch':patch})
         if args.destination=='local' and not all(r.name.startswith('outcomes') for r in recipes):   # not Tier 1's flows
             keep_window_state(context)
+        if args.comparison_theme:
+            context.verify_comparison_theme(args.comparison_theme)
         context.start_notifications()
         shell=context.shell_baseline()
         if shell:

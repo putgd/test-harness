@@ -1759,6 +1759,32 @@ SD_CLIPBOARD
             query['compositor'] = self.profile['compositor']
         return self._probe('layout', query)['windows']
 
+    def verify_comparison_theme(self, requested):
+        actual = self.call('settings.get')['document']['preferences'].get('appearance', {}).get('theme')
+        if actual != requested:
+            raise RecipeBlocked('put.gd did not save the requested comparison theme')
+        self.environment['comparison'] = dict(theme=actual, frames=[], steps=[])
+
+    def _record_appearance(self, path, digest):
+        # A recipe may change the theme, including a preview that is not saved.
+        # Keep the frame even if the resident is down. It cannot be paired without proof.
+        comparison = self.environment['comparison']
+        try:
+            state = self.call('ui.viewState')
+            if state.get('state') == 'stopped':
+                # No app window yet. A previous helper's checkpoint may still be present.
+                preferences = self.call('settings.get')['document']['preferences']
+                if preferences.get('appearance', {}).get('theme') == comparison['theme']:
+                    comparison['frames'].append(dict(path=path, sha256=digest, theme=comparison['theme'], source='settings'))
+            elif state.get('state') == 'ready':
+                appearance = state.get('appearance', {})
+                if appearance.get('theme') == appearance.get('scheme') == comparison['theme']:
+                    comparison['frames'].append(dict(path=path, sha256=digest, theme=appearance['scheme'], source='ui.viewState'))
+        except Stopped:
+            raise
+        except (RecipeBlocked, DriverFailed):
+            pass
+
     def frame(self, label, window=None, reference=None):
         """Save evidence: the window's pixels, or the whole desktop without one.
 
@@ -1785,10 +1811,13 @@ SD_CLIPBOARD
             scale = geometry.get('scale',1)
             x=(x-geometry.get('screen_x',0))*scale;y=(y-geometry.get('screen_y',0))*scale
             crop = [x,y,w*scale,h*scale]
-        if not self.evidence.frame(image,path,crop=crop)['visible_pixels']:
+        metadata = self.evidence.frame(image,path,crop=crop)
+        if not metadata['visible_pixels']:
             self.review('frame has no visible pixels; visual approval withheld')
         frame = Frame(label,str(path.relative_to(self.out)),role,reference)
         self.frames.append(frame)
+        if 'comparison' in self.environment and metadata['visible_pixels']:
+            self._record_appearance(frame.path, metadata['sha256'])
         if reference and not (self.recipe and self.recipe.desktop_drawn):
             try:
                 baseline = self.catalog.reference(reference)
