@@ -878,6 +878,11 @@ def main(argv=None):
         if args.boat_cli:
             environment['placement_details']['boat_cli'] = args.boat_cli
         guard_target(args,target)
+        from tools.lab.surface_driver import editor_input
+        if (target.physical or args.host == 'container') and any(r.name == editor_input.RECIPE for r in recipes):
+            if len(recipes) != 1 or args.recipes != editor_input.RECIPE:
+                raise RecipeBlocked('held editor gestures need their own named job')
+            editor_input.guard(args, target)
         from tools.lab.surface_driver.fixtures import checks_links
         local_browser = args.host == 'container' or args.placement == 'native' or args.recipes == checks_links.ABOUT
         if local_browser and any(r.name in checks_links.RECIPES for r in recipes):
