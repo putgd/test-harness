@@ -2842,6 +2842,18 @@ def x11_settle(target, bound=2.5):
 
 def x11_foreground(query):
     if query.get('desktop_node'):
+        if 'positioned' in query.get('gnome_tray', {}):
+            # The VNC send can finish before X11 sees motion. Observe only,
+            # then take a fresh hit test and recheck every owner before input.
+            until = time.monotonic() + .25
+            while True:
+                px, py, mask = x11_pointer()
+                if mask & (0x1f << 8) or time.monotonic() >= until:
+                    return {'ok': False, 'backend': 'gnome-x11-tray',
+                            'obscuring_window': f'pointer did not settle unpressed at tray target ({px}, {py}, mask {mask})'}
+                if (px, py) == tuple(query['point']):
+                    break
+                time.sleep(.015)
         hit = x11_hit(query['point'])
         if 'gnome_tray' in query:
             return gnome_tray_hit(query, hit)
@@ -3299,7 +3311,7 @@ def gnome_tray_hit(query, hit):
             return refused('foreign active X11 client')
     px, py, mask = x11_pointer()
     if mask & (0x1f << 8) or ('positioned' in target and (px, py) != (x, y)):
-        return refused('pointer did not arrive unpressed at the tray target')
+        return refused(f'pointer left the tray target or a button is down ({px}, {py}, mask {mask})')
     pick = json.loads(str(gnome_witness('TrayPick', x, y)))
     if (pick.get('pid') != pid or 'window' not in pick or pick['window'] is not None
             or pick.get('owner') != items[0]['owner'] or pick.get('path') != items[0]['path']

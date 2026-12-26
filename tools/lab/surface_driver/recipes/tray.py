@@ -1702,7 +1702,13 @@ def output_submenu(ctx):
                 ctx.expect(node.get('enabled') is False, 'output row is informational: %d' % index)
             _row_read(ctx, 'Change output…', submenu=True)
             _menu_frame(ctx, 'after', 'output')
-        finally:
+        except BaseException:
+            try:
+                _dismiss_menu(ctx, depth=2)
+            except Exception as error:
+                ctx.note('output menu dismissal failed: ' + type(error).__name__)
+            raise
+        else:
             _dismiss_menu(ctx, depth=2)
 
 

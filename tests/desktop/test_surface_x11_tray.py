@@ -243,6 +243,20 @@ class PanelInput(unittest.TestCase):
                 tray._menu(self.ctx)
         self.target.pointer.assert_not_called()
 
+    def test_delayed_motion_never_resends_and_still_checks_for_interference(self):
+        self.pointer.side_effect = [(0, 0, 0), (0, 0, 0), (220, 16, 0), (220, 16, 0)]
+        tray._menu(self.ctx)
+        self.assertEqual(self.witness.call_count, 2)
+        self.assertEqual(self.target.pointer.call_count, 2)
+        self.assertEqual(self.target.release_pointer.call_count, 1)
+
+    def test_held_button_during_motion_stops_at_once(self):
+        self.pointer.side_effect = [(0, 0, 0), (100, 20, 256)]
+        with self.assertRaisesRegex(RecipeBlocked, 'mask 256'):
+            tray._menu(self.ctx)
+        self.assertEqual(self.target.pointer.call_count, 1)
+        self.target.release_pointer.assert_not_called()
+
     def test_wrong_pointer_or_replaced_row_after_hover_withholds_press(self):
         tray._menu(self.ctx)
         self.target.pointer.reset_mock()
@@ -290,6 +304,17 @@ class PanelInput(unittest.TestCase):
             tray._dismiss_menu(ctx)
         ctx.view.assert_not_called()
         self.assertEqual(self.target.release_pointer.call_count, 3)
+
+    def test_unexpected_submenu_closure_keeps_the_missing_row_failure(self):
+        ctx = self.local('tray.output_submenu')
+        ctx.fixture.return_value.profile_id = 'test'
+        ctx.note = Mock()
+        self.row['name'] = self.popup['shell_nodes'][0]['text'] = 'Output: Local only'
+        with patch.object(tray, '_menu_frame'), patch.object(tray, '_row_read', side_effect=RecipeFailed('missing row')), \
+                self.assertRaisesRegex(RecipeFailed, 'missing row'):
+            tray.output_submenu(ctx)
+        ctx.note.assert_any_call('output menu dismissal failed: RecipeBlocked')
+        self.assertEqual(self.target.release_pointer.call_count, 2)
 
     def test_output_fault_closes_at_the_owned_icon_only_once(self):
         ctx = self.local('tray.output_submenu')
