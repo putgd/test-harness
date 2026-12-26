@@ -1,25 +1,21 @@
 # put.gd desktop tests
 
-These tests drive a packaged Linux app in a fresh desktop session. The [lab](https://github.com/putgd/lab)
-starts Kubernetes jobs. The [app](https://github.com/putgd/put.gd-desktop) supplies the release and the
-matching UI catalog. [map.put.gd](https://map.put.gd/) reads small, audited records from
-[put.gd-evidence](https://github.com/putgd/put.gd-evidence).
+- [put.gd-desktop](https://github.com/putgd/put.gd-desktop) owns the product, packages and release process.
+- [test-harness](https://github.com/putgd/test-harness) owns testing requirements, desktop checks and map generation.
+- [lab](https://github.com/putgd/lab) owns Kubernetes operations and [job commands](https://github.com/putgd/lab/blob/main/docs/bug-checks.md).
+- [put.gd-evidence](https://github.com/putgd/put.gd-evidence) holds reviewed results for [map.put.gd](https://map.put.gd/).
+
+Read [testing and acceptance](docs/testing/README.md) and the
+[Linux matrix](docs/testing/acceptance-matrix.md). Run every test in a Kubernetes
+container, including contracts. Physical sessions, VMs, monitor setups and greeter
+flows are dropped and never count as passes. Record actual Intel or AMD GPU use,
+identify software fallback and leave hardware the lab does not own untested.
 
 ## Choose a check
 
-With a sibling lab checkout and its authorized Kubernetes context, run these commands from a clean
-checkout of this repository. Replace the sample version with a release staged in the lab registry.
-
-```sh
-python3 -B suite_plan.py --desktop kubuntu-kde-wayland --tier nightly --seed 123
-../lab/lab checks 26.1225.11794-nightly settings_folders.config_file --desktop kubuntu
-../lab/lab checks 26.1225.11794-nightly settings_folders.config_file --desktop kubuntu --red
-```
-
-The first command lists the inventory, selection and reasons for exclusions. The second opens
-the app's configuration folder and verifies what the file manager shows. The last deliberately
-misses the click. Expect the lab command to exit 1. Confirm the exact missed assertion in the
-receipt. A timeout or setup error does not prove the test detects a fault.
+Follow the [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md)
+to select a package, desktop and recipe. For a deliberate miss, verify the intended
+assertion in the receipt. A timeout or setup error cannot prove fault detection.
 
 The planner uses profile IDs. The lab command uses the shorter keys in the lab's
 [desktop list](https://github.com/putgd/lab/blob/main/lab.json). A numeric seed advances the
@@ -34,8 +30,7 @@ rotation by one batch. Reuse the same tier, profile, seed and harness commit to 
 | stable | 64 | Private release checks |
 
 The tier controls selection. It does not verify a pull request or authorize a release.
-The scheduled matrix uses only local test data. Live account sessions stay in the separate
-private provider controller. A container run cannot prove a physical monitor or hardware path.
+The scheduled matrix uses only local test data. Live accounts require a separately authorized private container job.
 
 ## Evidence and review
 
@@ -50,10 +45,15 @@ Keep raw run folders private. The exporter accepts the directories containing bo
 results.json. It stages schema 2 JSON and a generated README. Only the trusted controller publishes.
 The public map refreshes on its own schedule. Private trials do not publish automatically.
 
-Run the following contract checks in the lab before updating the pin.
+Before updating the pin, run both [contract checks](.github/workflows/contracts.yml)
+from the root of a clean harness Git checkout in a disposable Kubernetes job.
+The bundle test reads the committed tree with Git. The keyring and notice tests
+need Pillow (`python3-pil` on Ubuntu) for the system Python.
 
 ```sh
-python3 -B -m unittest test_bundle test_suite_plan test_map_export
+set -e
+python3 -B -m unittest test_private_source test_bundle test_suite_plan test_map_export test_container_profiles test_package_lifecycle
+/usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice
 ```
 
 The MCP helper fixture and its dependency lock came from
