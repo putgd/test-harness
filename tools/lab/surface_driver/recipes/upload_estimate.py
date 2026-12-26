@@ -13,7 +13,8 @@ from contextlib import contextmanager
 
 from tools.lab.surface_driver.api import DriverFailed, RecipeFailed, recipe
 from tools.lab.surface_driver.fixtures.base import Fixture
-from tools.lab.surface_driver.fixtures.recordings import actual_working, started
+from tools.lab.surface_driver.fixtures import checks_storage, shell_checks
+from tools.lab.surface_driver.fixtures.recordings import started
 
 from . import in_turn, review, selectors, tray, upload_limit
 from .upload_limit import MB
@@ -29,7 +30,7 @@ CLICKED = 'a click on Upload sends the clip, or the exact limit speaks'
 
 # Catbox's answer to an upload, and how many bytes the file had. They are made up; nothing of them is kept, not even while they arrive.
 SERVER = r"""
-import json, os, sys
+import hashlib, json, os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 root = sys.argv[1]
 def put(name, value):
@@ -48,17 +49,36 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.answer(b'made up')
     def do_POST(self):
-        size = left = int(self.headers['Content-Length'])
-        head = tail = b''
+        left = int(self.headers['Content-Length'])
+        boundary = self.headers.get_boundary()
+        if self.path != '/user/api.php' or not boundary or not 0 < left <= (201 << 20):
+            self.send_error(400)
+            return
+        suffix = b'\r\n--' + boundary.encode('ascii') + b'--\r\n'
+        head = self.rfile.read(min(left, 65536))
+        left -= len(head)
+        marker = head.find(b'filename="')
+        begin = head.find(b'\r\n\r\n', marker)
+        if marker < 0 or begin < 0:
+            self.send_error(400)
+            return
+        tail = head[begin + 4:]
+        size = len(tail) + left - len(suffix)
+        mp4 = tail[4:8] == b'ftyp'
+        digest = hashlib.sha256()
         while left:
             piece = self.rfile.read(min(left, 1 << 20))
             if not piece:
                 return
             left -= len(piece)
-            head, tail = head if len(head) > 1 << 16 else head + piece, (tail + piece)[-4096:]
-        begin = head.find(b'\r\n\r\n', head.find(b'filename="')) + 4
-        end = size - len(tail) + tail.rfind(b'\r\n--')
-        put('arrived.json', {'bytes': end - begin, 'mp4': head[begin + 4:begin + 8] == b'ftyp'})
+            tail += piece
+            digest.update(tail[:-len(suffix)])
+            tail = tail[-len(suffix):]
+        if not tail.endswith(suffix):
+            self.send_error(400)
+            return
+        digest.update(tail[:-len(suffix)])
+        put('arrived.json', {'bytes': size, 'mp4': mp4, 'sha256': digest.hexdigest()})
         self.answer(b'http://127.0.0.1:%d/abc123.mp4' % self.server.server_port)
 server = HTTPServer(('127.0.0.1', 0), Handler)
 put('port.json', server.server_port)
@@ -117,17 +137,31 @@ def _bytes(ctx, path):
 
 @contextmanager
 def _noisy(ctx):
-    """The noisy picture of upload_limit.py, twice as often."""
+    """Stop only our own helper, even if its PID was reused."""
+    scope = ctx._fixture_manager.scope
     program = upload_limit.NOISE.replace('timeout_add(66,', 'timeout_add(33,')
-    pid = int(ctx.shell('nohup python3 -c ' + shlex.quote(program) + ' </dev/null >/dev/null 2>&1 & echo $!')['stdout'])
+    process = scope.launch(['python3', '-c', program], name='estimate-picture')
     try:
-        if ctx.shell('sleep 2; kill -0 %d && echo up; true' % pid)['stdout'].strip() != 'up':
+        time.sleep(2)
+        status = scope.python("from pathlib import Path\nprint(Path('/proc/%d/stat').read_text().rsplit(') ', 1)[1])"
+                              % process['pid']).split()
+        if status[0] == 'Z' or status[19] != process['start']:
             ctx.blocked('the noisy picture did not open')
         ctx.frame('noisy-picture')
         yield
     finally:
-        # It calls itself to the front now and then, so what follows waits until it is gone.
-        ctx.shell('kill %d; for i in $(seq 50); do kill -0 %d 2>/dev/null || break; sleep .1; done; true' % (pid, pid), cleanup=True)
+        scope.stop(process)
+
+
+def actual_working(scope, rid):
+    """Only the active recording under the verified media volume."""
+    if not re.fullmatch('[0-9a-f-]{36}', rid):
+        scope.ctx.blocked('unexpected recording ID')
+    data = checks_storage.MEDIA / 'data'
+    if (scope._environment.get('XDG_DATA_HOME') != str(data)
+            or scope.ctx.call('diagnostics')['locations']['data']['path'] != str(data / 'putgd')):
+        scope.ctx.blocked('the recording left its private media volume')
+    return str(data / 'putgd' / 'recording' / rid / 'working.mkv')
 
 
 def _recorded(ctx, scope):
@@ -142,18 +176,17 @@ def _recorded(ctx, scope):
                 ctx.blocked('the recording ended by itself at %s MB: %s, %s' % (amount(_bytes(ctx, path)), now['state'], now.get('stopReason')))
             if time.monotonic() - began > 420:
                 ctx.blocked('after seven minutes the recording has only %s MB' % amount(_bytes(ctx, path)))
-            time.sleep(3)
+            time.sleep(.5)
         ctx.call('recording.stop', {'id': rid})
     ctx.wait(lambda: review._inspect(ctx, rid)['state'] == 'reviewing', 'the recording is in review', timeout=60)
     ctx._ids['review'] = rid
     ctx.view('recording.review', {'id': rid, 'action': 'inspect'})
     ctx.wait(lambda: review._state(ctx, rid)['visible'], 'the review window is open')
     size = _bytes(ctx, path)
-    # The copy that the profile of these checks keeps of every recording is as large again, and nobody reads it here.
-    ctx.shell('rm -f ' + shlex.quote(scope.root + '/working/' + rid + '.mkv'))
+    # media() disabled the redundant working copy before capture.
     ctx.note('%d seconds of recording have %d bytes' % (time.monotonic() - began, size))
-    if size <= LIMIT:
-        ctx.blocked('the recording has only %s MB once it is in review' % amount(size))
+    if not LIMIT < size <= 256 * MB:
+        ctx.blocked('the working clip is outside the bounded estimate range: %s MB' % amount(size))
     return rid, size
 
 
@@ -179,15 +212,44 @@ def _read(ctx, rid, label):
     return [*tray._ocr(ctx, grey, 11), button]
 
 
-def _above(ctx, rid, wanted, right, words, label):
+def _estimated(now, size, wanted, duration, kept):
+    """Tie both the warning and its absence to the selected destination's actual rule."""
+    active = [choice for choice in now.get('choices', []) if choice.get('active') is True]
+    value = now.get('bytes')
+    if not (now.get('profileId') == 'catbox' and now.get('checked') is True and len(active) == 1
+            and active[0].get('profileId') == 'catbox' and active[0].get('maximumBytes') == LIMIT
+            and type(value) is int and now.get('estimated') is True
+            and now.get('blocked') is False and now.get('uploadEnabled') is True):
+        return False
+    if not (duration > 0 and 0 < kept <= duration and value == int(float(size) * kept / duration)):
+        return False
+    if wanted:
+        return (kept == duration and value > LIMIT and now.get('code') == 'destination_object_too_large'
+                and says_about(now.get('warning') or '', value))
+    return (abs(kept - duration // PART) < 100_000 and 0 < value < LIMIT
+            and not now.get('warning') and now.get('code') is None)
+
+
+def _above(ctx, rid, wanted, right, words, label, size):
     """RIGHT accepts the lines read in the window, put.gd says the same (WANTED: a warning is there), and Upload can be clicked."""
     state = lambda: review._state(ctx, rid)['upload']
     ctx.hover(*review._video(ctx, rid))
     _settle(ctx, lambda: bool(state().get('warning')) == wanted, 'put.gd has looked at the size again', 15)
     said, read = right(_read(ctx, rid, label))
-    now = state()
-    in_turn.found(ctx, read_in_the_window=read, put_gd_says={k: now.get(k) for k in ('warning', 'code', 'blocked', 'uploadEnabled', 'bytes', 'estimated')})
-    ctx.expect(said and bool(now.get('warning')) == wanted and now['estimated'] and not now['blocked'] and now['uploadEnabled'], words)
+    window, info = review._state(ctx, rid), review._inspect(ctx, rid)
+    now = window['upload']
+    in_turn.found(ctx, read_in_the_window=read, working_bytes=size, retained_us=info['retainedUs'],
+                  put_gd_says={k: now.get(k) for k in ('warning', 'code', 'blocked', 'uploadEnabled', 'bytes', 'estimated')})
+    ctx.expect(said and info['state'] == 'reviewing' and info['exports'] == 0 and not info['lastExport']
+               and info['outputSize'] == info['canvas'] and window['outputDurationUs'] == info['retainedUs']
+               and _estimated(now, size, wanted, info['durationUs'], info['retainedUs']), words)
+
+
+def _above_button(lines, accepts):
+    # Only the independently located button can establish the warning's position.
+    button = lines[-1]
+    words = ' '.join(line['text'] for line in lines[:-1] if line['rect'][1] < button['rect'][1])
+    return 'Upload' in button['text'] and accepts(words), words
 
 
 def _clicked(ctx, scope, rid):
@@ -207,14 +269,27 @@ def _clicked(ctx, scope, rid):
         return {'refused': (failed.get('error') or {}).get('code')} if failed.get('status') == 'failed' else None
     seen = ctx.wait(answer, CLICKED, timeout=3 if ctx.broken else 900)
     if 'refused' not in seen:
-        in_turn.found(ctx, after_the_click=seen)
-        ctx.expect('arrived' in seen and seen['arrived']['mp4'] and 0 < seen['arrived']['bytes'] <= LIMIT, CLICKED)
+        arrived = seen.get('arrived') or {}
+        in_turn.found(ctx, received_bytes=arrived.get('bytes'), recorded_mp4=arrived.get('mp4'))
+        ctx.expect(arrived.get('mp4') is True and 0 < arrived['bytes'] <= LIMIT, CLICKED)
+
+        def terminal():
+            op = ctx.call('operation.inspect', {'id': rid})
+            return op if op['state'] in (*ENDED, 'completed') else None
+        op = ctx.wait(terminal, CLICKED, timeout=30)
+        items = op.get('items', [])
+        ctx.expect(op.get('id') == rid and op.get('action') == 'record' and op['state'] == 'completed'
+                   and len(items) == 1 and items[0].get('uploadStatus') == 'uploaded'
+                   and items[0]['artifact'].get('bytes') == arrived['bytes']
+                   and re.fullmatch('[0-9a-f]{64}', arrived.get('sha256', ''))
+                   and items[0]['artifact'].get('sha256') == arrived['sha256'], CLICKED)
         return
     if seen['refused'] != 'destination_object_too_large':
         # Any other failed export leaves no file behind, and is put.gd's own fault.
         in_turn.found(ctx, put_gd_says=seen['refused'])
         ctx.expect(False, CLICKED)
-    listed = ctx.shell('find ' + shlex.quote(ctx.target.root) + " -name 'export-*.mp4' -printf '%s\\n'")['stdout'].split()
+    folder = actual_working(scope, rid).rsplit('/', 1)[0]
+    listed = ctx.shell('find ' + shlex.quote(folder) + " -maxdepth 1 -type f -name 'export-*.mp4' -printf '%s\\n'")['stdout'].split()
     if len(listed) != 1:
         ctx.blocked('%d exported videos are there and not one' % len(listed))
     size = int(listed[0])
@@ -222,10 +297,12 @@ def _clicked(ctx, scope, rid):
     def exact():
         # The estimate is back for a moment before put.gd has the size of the exported file.
         now = review._state(ctx, rid)['upload']
-        return bool(now.get('warning')) and not now['estimated'] and now['blocked'] and not now['uploadEnabled']
+        return (now.get('profileId') == 'catbox' and now.get('code') == 'destination_object_too_large'
+                and now.get('bytes') == size and says_exactly(now.get('warning') or '', size)
+                and now.get('estimated') is False and now.get('blocked') is True and now.get('uploadEnabled') is False)
     _settle(ctx, exact, 'put.gd has the exact size', 15)
     ctx.hover(*review._video(ctx, rid))
-    said, read = upload_limit.above_upload(_read(ctx, rid, 'the-exact-limit'), lambda words: says_exactly(words, size))
+    said, read = _above_button(_read(ctx, rid, 'the-exact-limit'), lambda words: says_exactly(words, size))
     in_turn.found(ctx, read_in_the_window=read, exported_bytes=size, put_gd_says=seen['refused'])
     ctx.expect(said and exact() and size > LIMIT, CLICKED)
 
@@ -234,21 +311,51 @@ def _clicked(ctx, scope, rid):
 @in_turn.check
 def upload_estimate(ctx):
     """A clip that may be over 200 MB is said above Upload, an eighth of it is not, and Upload can be clicked all the same."""
+    checks_storage.authorized(ctx, shell_checks.ESTIMATE)
     scope = ctx._fixture_manager.scope
-    ctx.fixture('selector-desktop')
+    scene = ctx.fixture('selector-desktop')
+    if scene.synthetic is not True:
+        ctx.blocked('record only the synthetic desktop')
+    checks_storage.media(scope)
     scope.write(scope.root + '/catbox.py', SERVER.encode())
     scope.launch(['python3', scope.root + '/catbox.py', scope.root], name='catbox')
     port = int(ctx.wait(lambda: ctx.shell('cat ' + shlex.quote(scope.root + '/port.json') + ' 2>/dev/null; true')['stdout'].strip(), 'the small server is there'))
     catbox = upload_limit._profile('Catbox', 'catbox', {'apiUrl': 'http://127.0.0.1:%d/user/api.php' % port, 'useUserhash': False,
                                                         'connectTimeoutMs': 5000, 'requestTimeoutMs': 120000})
-    scope.patch({'archive': {'keepUploads': False}, 'profiles': [catbox], 'actions': {'record': {'destination': 'upload', 'profileId': catbox['id']}}})
+    scope.patch({'archive': {'keepUploads': False}, 'profiles': [catbox], 'limits': {'maxFileBytes': 312 * MB},
+                 'actions': {'record': {'destination': 'upload', 'profileId': catbox['id']}}})
+    doc = ctx.call('settings.get')['document']
+    action = doc['actions']['record']
+    if (doc['profiles'] != [catbox] or action['destination'] != 'upload' or action['profileId'] != 'catbox'
+            or doc['limits']['maxFileBytes'] != 312 * MB or doc['archive']['keepUploads'] is not False):
+        ctx.blocked('the private recorder did not accept the bounded loopback profile')
     rid, size = _recorded(ctx, scope)
-    may_be = lambda lines: upload_limit.above_upload(lines, lambda words: says_about(words, size))
+    # A real, full-length solid cover keeps the quality-based MP4 export small.
+    # It does not change the size, canvas or retained duration of the working clip.
+    info = review._inspect(ctx, rid)
+    rect = [0, 0, *info['canvas']]
+    review._drive(ctx, rid, 'addMask', kind='solid', rect=rect)
+    edit = review._changed(ctx, rid, info['edit']['revision'])['edit']
+    if not (len(edit['masks']) == 1 and edit['masks'][0]['kind'] == 'solid'
+            and edit['masks'][0]['rect'] == rect and edit['masks'][0]['start'] == 0
+            and edit['masks'][0]['end'] == info['durationUs']):
+        ctx.blocked('the solid cover does not span the whole clip')
+
+    def may_be(lines):
+        return _above_button(lines, lambda words: says_about(words, size))
+
     whole, eighth = (lambda: _keep(ctx, rid, 1)), (lambda: _keep(ctx, rid, PART))
-    in_turn.look(ctx, eighth, lambda: _above(ctx, rid, True, may_be, MAY_BE, 'may-be-over'), whole,
+    in_turn.look(ctx, eighth, lambda: _above(ctx, rid, True, may_be, MAY_BE, 'may-be-over', size), whole,
                  shows=MAY_BE, kept='may-be-over')
     eighth()
-    in_turn.look(ctx, whole, lambda: _above(ctx, rid, False, nothing_said, NOTHING, 'far-below'), eighth, shows=NOTHING, kept='far-below')
+    in_turn.look(ctx, whole, lambda: _above(ctx, rid, False, nothing_said, NOTHING, 'far-below', size), eighth,
+                 shows=NOTHING, kept='far-below')
     whole()
+    _above(ctx, rid, True, may_be, MAY_BE, 'before-upload', size)
+    current = review._inspect(ctx, rid)
+    ctx.expect(current['state'] == 'reviewing' and current['exports'] == 0 and not current['lastExport']
+               and current['retainedUs'] == info['durationUs']
+               and not ctx.shell('test ! -e ' + shlex.quote(scope.root + '/arrived.json'))['returncode'],
+               'the whole clip is still private and has never been exported')
     in_turn.act(ctx, lambda: ctx.click('upload', window='review'), lambda: _clicked(ctx, scope, rid), shows=CLICKED)
     in_turn.end(ctx)

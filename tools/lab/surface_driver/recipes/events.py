@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from tools.lab.map_suite.proof import proves
 from tools.lab.surface_driver.api import Context, DriverFailed, RecipeBlocked, RecipeFailed, beside_the_failure, recipe
+from tools.lab.surface_driver.fixtures import checks_storage, shell_checks
 from tools.lab.surface_driver.fixtures.uploads import track
 from . import in_turn, selectors, tray
 
@@ -1028,57 +1029,8 @@ def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
     restore()
     ctx.wait(lambda: _result(ctx, 'ui.snapshot')['diagnostics']['trayTint'] == before, 'tray tone restored')
 
-def _fill_storage(ctx: Context, fixture_name):
-    """Fill a core-owned, preflight-budgeted tmpfs; never the guest root.
-
-    Descriptor: mountPath (private XDG_DATA_HOME subdirectory, an actual tmpfs
-    mount used by ArtifactStore). The core mounts 1.5--2 GiB before starting the
-    resident. Fill only until below its 1 GiB reserve, keeping journal headroom.
-    The fixture must start with >192 MiB available above the reserve, so the
-    response is caused by this real write rather than its initial capacity.
-    """
-    _guest(ctx)
-    f = _fixture(ctx, fixture_name)
-    ctx.expect(_result(ctx, 'settings.get')['effectiveLimits']['disk']['availableBytes'] > 3 * 64 * 1024 * 1024,
-               'storage admission was possible before filling the filesystem')
-    path = f['mountPath']
-    # The marker and fill path are one recipe-owned file. Leave metadata space
-    # for the resident journal; admission must fail on its normal disk reserve.
-    script = r'''python3 - <<'PYFILL'
-import json, os, pathlib
-p = pathlib.Path(__MOUNT__)
-root = pathlib.Path(os.environ['XDG_DATA_HOME']).resolve()
-assert not p.is_symlink() and p.resolve().is_relative_to(root) and p.resolve() != root
-assert p.stat().st_uid == os.getuid() and p.stat().st_mode & 0o077 == 0
-# findmnt is read-only. Require a separate tmpfs mount of the exact path.
-import subprocess
-mount = json.loads(subprocess.check_output(['findmnt', '-J', '-M', str(p), '-o', 'TARGET,FSTYPE']))['filesystems']
-assert len(mount) == 1 and mount[0]['target'] == str(p) and mount[0]['fstype'] == 'tmpfs'
-v = os.statvfs(p)
-assert 1536 * 1024**2 <= v.f_blocks * v.f_frsize <= 2 * 1024**3
-fd = os.open(p / '.events-fill', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-try:
-    written = 0
-    block = b'\0' * (1024**2)
-    while (v := os.statvfs(p)).f_bavail * v.f_frsize >= 1024**3:
-        assert written < 1100 * 1024**2
-        written += os.write(fd, block)
-    os.fsync(fd)
-    print(json.dumps({'writtenBytes': written, 'availableBytes': v.f_bavail * v.f_frsize}))
-finally:
-    os.close(fd)
-PYFILL'''.replace('__MOUNT__', repr(path))
-    # Cleanup also runs if filling/expectation fails. The fixture creates a new
-    # mount per run and guarantees .events-fill did not exist before this call.
-    cleanup = r'''python3 - <<'PYCLEAN'
-import os, pathlib, stat
-p = pathlib.Path(__MOUNT__) / '.events-fill'
-if p.exists():
-    s = p.lstat()
-    assert stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_mode & 0o077 == 0
-    p.unlink()
-PYCLEAN'''.replace('__MOUNT__', repr(path))
-    return script, cleanup
+# The fresh checks pod supplies an empty memory volume below the app's reserve.
+# A deliberate miss asks the same resident action on ordinary storage first.
 
 
 def _asked(ctx: Context, method, params):
@@ -1089,83 +1041,132 @@ def _asked(ctx: Context, method, params):
     return (None, reply['error']) if reply.get('ok') is False else (reply['result'] if 'ok' in reply else reply, None)
 
 
-def _no_space(error):
-    """put.gd refuses because of the space, with numbers that add up."""
-    if (error or {}).get('code') != 'disk_space_insufficient':
+def _no_space(error, required):
+    """Match this admission and this filesystem, including recording's three shares."""
+    if not isinstance(error, dict) or error.get('code') != 'disk_space_insufficient':
         return False
-    free, reserve, required = (error['details'][name] for name in ('freeBytes', 'reserveBytes', 'requiredBytes'))
-    return free < reserve + required
+    details = error.get('details') or {}
+    free = details.get('freeBytes')
+    return (type(free) is int and checks_storage.SIZE // 2 < free <= checks_storage.SIZE
+            and details.get('reserveBytes') == checks_storage.RESERVE and details.get('availableBytes') == 0
+            and details.get('requiredBytes') == required
+            and (required != checks_storage.MINIMUM or
+                 (details.get('reservedBytes') == 0
+                  and details.get('shortfallBytes') == checks_storage.RESERVE + required - free)))
+
+
+IMPORT = 'the text is not taken, because the disk is full'
+NOTICE = 'the desktop shows the disk space error for this import'
+LATCH = 'Action failed remains in the tray menu after the temporary badge clears'
+RECORD = 'the recording is refused, because the disk is full'
 
 
 @recipe('event.disk-full-import', needs=('events.import-storage',), desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def disk_full_import(ctx: Context):
-    """The disk with put.gd's data is full: copied text is not taken, and put.gd says that there is too little space."""
-    fill, free = _fill_storage(ctx, 'events.import-storage')
-    _fixture(ctx, 'events.clipboard')
-    _show_window(ctx, 'history')
-    ctx.frame('before', window='history')
+    """Import synthetic text. Prove the refusal, its drawn notice and the persistent attention row."""
+    checks_storage.authorized(ctx, shell_checks.IMPORT)
+    storage = _fixture(ctx, 'events.import-storage')
+    source = _fixture(ctx, 'events.clipboard')
+    before = set()
+    message = None
+
+    def constrain():
+        storage.constrain()
+        # A successful control import can replace the clipboard with the saved file.
+        if ctx.red:
+            source.reselect()
+        _show_window(ctx, 'history')
+        if tray._activity(ctx) == 'failed':
+            ctx.blocked('the fresh resident already shows a failure')
+        ctx.frame('before-import', window='history')
 
     def refused():
+        nonlocal message
+        if not source.synthetic or ctx.clipboard_text() != source.text:
+            ctx.blocked('the synthetic clipboard text is no longer selected')
+        before.update(n.get('at') for n in ctx.notifications())
         result, error = _asked(ctx, 'action.invoke', {'action': 'clipboard'})
-        state = 'refused at once'
-        if result is not None:
-            identity = result.get('operationId', result.get('id'))
-            ctx.note('Constrained-storage operation: ' + str(identity))
-            done = ctx.wait(lambda: (o if (o := _operation(ctx, identity)).get('state') in ('completed', 'failed', 'partial') else None), 'the import ends', timeout=30)
-            state, error = done['state'], done.get('error')
-        in_turn.found(ctx, the_import=state, because=(error or {}).get('code'), free_bytes=((error or {}).get('details') or {}).get('freeBytes'))
-        ctx.expect(state != 'completed' and _no_space(error), 'the text is not taken, because the disk is full')
+        if result is None:
+            ctx.blocked('no clipboard operation to bind to the notice and tray row')
+        identity = result.get('operationId') or result.get('id')
+        ctx.expect(bool(identity), 'the import has an operation ID')
+        ctx.note('Constrained-storage operation: ' + identity)
+        done = ctx.wait(lambda: (op if (op := _operation(ctx, identity)).get('state') in ('completed', 'failed', 'partial') else None),
+                        'the import ends', timeout=30)
+        error = done.get('error') or {}
+        message = error.get('message', '')
+        if ctx.broken:
+            items = done.get('items', [])
+            if not (done.get('action') == 'clipboard' and done['state'] == 'completed' and len(items) == 1
+                    and items[0].get('uploadStatus') == 'local_only' and items[0].get('local', {}).get('status') == 'saved'
+                    and items[0].get('artifact', {}).get('bytes') == len(source.text.encode())):
+                ctx.blocked('the control import did not save the synthetic text locally with room on disk')
+        in_turn.found(ctx, the_import=done['state'], because=error.get('code'), budget=error.get('details'))
+        ctx.expect(done.get('action') == 'clipboard' and done['state'] == 'failed' and done.get('items') == []
+                   and _no_space(error, len(source.text.encode())) and message.startswith('Not enough free disk space.'), IMPORT)
 
     def said():
-        told = lambda: [html.unescape(n.get('summary', '') + ': ' + n.get('body', '')) for n in ctx.notifications()]
-        try:
-            ctx.wait(lambda: any('Not enough free disk space' in text for text in told()), 'put.gd says that there is too little space', timeout=5)
-        finally:
-            in_turn.found(ctx, put_gd_told_the_desktop=told())
+        def fresh():
+            return next((n for n in ctx.notifications() if type(n.get('id')) is int and n.get('at') is not None
+                         and n['at'] not in before and n.get('summary') == 'Finished with errors'
+                         and html.unescape(n.get('body', '')) == message), None)
+        notice = ctx.wait(fresh, NOTICE, timeout=5)
+        ctx.wait(lambda: tray._activity(ctx) == 'failed', 'the tray signals this failure', timeout=3)
+        tray._drawn_notice(ctx, notice, by_body=True)
+        ctx.frame('disk-notice')
+
+    def latched():
+        tray._in_menu(ctx, 'Action failed', True, LATCH, 'disk-attention')
+
+    def import_text():
+        in_turn.act(ctx, constrain, refused, shows=IMPORT)
+
+    def with_notice():
+        in_turn.act(ctx, import_text, said, shows=NOTICE, kept='disk-notice')
+
     try:
-        _shell(ctx, fill, 'fill isolated artifact tmpfs below reserve')
-        # Red: first the disk has room, so the text is taken; and the notice is looked for before anything was refused.
-        in_turn.act(ctx, lambda: in_turn.look(ctx, lambda: _shell(ctx, free, 'give the space back'), refused,
-                                              lambda: _shell(ctx, fill, 'fill isolated artifact tmpfs below reserve'), shows='the text is not taken, because the disk is full'),
-                    said, shows='put.gd says that there is too little space')
+        tray._begin(ctx, show_ui=False)
+        in_turn.act(ctx, with_notice, latched, shows=LATCH, kept='disk-attention')
         ctx.frame('after', window='history')
     except Exception:
         _failure_frame(ctx)
         raise
-    finally:
-        _shell(ctx, free, 'release only this recipe fill file')
     in_turn.end(ctx)
 
 
 @recipe('event.disk-full-record', needs=('events.record-storage',), desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def disk_full_record(ctx: Context):
-    """The disk with put.gd's data is full: a recording isn't even prepared, and put.gd says that there is too little space to record."""
-    fill, free = _fill_storage(ctx, 'events.record-storage')
-    _show_window(ctx, 'history')
-    ctx.frame('before', window='history')
+    """Refuse recording.prepare before any recording starts."""
+    checks_storage.authorized(ctx, shell_checks.RECORD)
+    storage = _fixture(ctx, 'events.record-storage')
+
+    def constrain():
+        storage.constrain()
+        _show_window(ctx, 'history')
+        ctx.frame('before-prepare', window='history')
 
     def refused():
-        result, error = _asked(ctx, 'recording.prepare', {'target': {'kind': 'region', 'rect': [0, 0, 320, 240]}, 'format': 'mp4', 'fps': 15})
+        result, error = _asked(ctx, 'recording.prepare', {'target': {'kind': 'region', 'rect': [0, 0, 320, 240]},
+                                                            'format': 'mp4', 'fps': 15, 'audio': {'system': False, 'microphone': False}})
         try:
-            in_turn.found(ctx, the_recording='refused' if error else 'taken on', because=(error or {}).get('code'), put_gd_says=(error or {}).get('message'))
-            ctx.expect(_no_space(error) and 'Not enough free disk space to record' in error['message'], 'the recording is refused, because the disk is full')
+            if ctx.broken and not (result or {}).get('recordingId'):
+                ctx.blocked('the control recording could not prepare with room on disk')
+            in_turn.found(ctx, the_recording='refused' if error else 'taken on', because=(error or {}).get('code'),
+                          budget=(error or {}).get('details'), put_gd_says=(error or {}).get('message'))
+            ctx.expect(result is None and _no_space(error, checks_storage.MINIMUM)
+                       and error.get('message', '').startswith('Not enough free disk space to record.'), RECORD)
         finally:
             if result is not None:
                 _result(ctx, 'recording.cancel', {'id': result['recordingId']})
     try:
-        _shell(ctx, fill, 'fill isolated recording tmpfs below reserve')
-        # Red: the disk has room, so put.gd takes the recording on.
-        in_turn.look(ctx, lambda: _shell(ctx, free, 'give the space back'), refused, lambda: _shell(ctx, fill, 'fill isolated recording tmpfs below reserve'),
-                     shows='the recording is refused, because the disk is full')
+        in_turn.act(ctx, constrain, refused, shows=RECORD)
         _result(ctx, 'ui.snapshot')
         ctx.frame('after', window='history')
     except Exception:
         _failure_frame(ctx)
         raise
-    finally:
-        _shell(ctx, free, 'release only this recipe fill file')
     in_turn.end(ctx)
 
 

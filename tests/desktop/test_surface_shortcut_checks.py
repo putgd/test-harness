@@ -239,8 +239,8 @@ class Capture(unittest.TestCase):
         mark.check.side_effect = lambda actual, wanted: expect(not stale and wanted == 75, 'marker mismatch')
         operations = set()
 
-        def press(chord, head, visible):
-            self.assertEqual(chord, checks.DIGIT)
+        def press(ctx, page, target, visible):
+            self.assertEqual(target, (22, 23))
             self.assertTrue(visible(image))
             operations.add('op')
             path.write_bytes(saved)
@@ -251,7 +251,7 @@ class Capture(unittest.TestCase):
             return done
 
         ctx = NS(expect=expect, wait=wait, reviews=[])
-        self.enterContext(patch.object(native, 'press', lambda ctx, page, visible: press(checks.DIGIT, 0, visible)))
+        self.enterContext(patch.multiple(native, prepare_marker=Mock(return_value=(22, 23)), press=press))
         with patch.multiple(checks, _private=lambda _: folder, _bound=lambda *_: True, _stored=lambda _: checks.DIGIT,
                             _activation=lambda _: last if operations else {}, image_modules=lambda: [NS(open=lambda _: image)]), \
                 patch.multiple(checks.marker, window=lambda *a, **k: nullcontext(), fresh=lambda *_: nullcontext(mark),
@@ -302,14 +302,55 @@ class Boundaries(unittest.TestCase):
         page = NS(identity=dict(pid=42, start='991'))
         row = dict(window_id='22', pid=42, start='991', states=dict(active=True),
                    viewable=True, fullscreen=True, override_redirect=False)
-        with patch.object(native.probe, 'x11_windows', return_value=[row]) as windows:
-            self.assertEqual(native._focused_marker(page), 22)
+        with patch.object(native.probe, 'x11_windows', return_value=[row]) as windows, \
+                patch.object(native.probe, 'x11_focus_owner', return_value='22'):
+            self.assertEqual(native._focused_marker(page), (22, 22))
             for change in (dict(pid=43), dict(start='992'), dict(states=dict(active=False)),
                            dict(viewable=False), dict(fullscreen=False), dict(override_redirect=True)):
                 with patch.dict(row, change), self.assertRaises(RecipeBlocked):
                     native._focused_marker(page)
             windows.return_value = [row, row]
             self.assertRaises(RecipeBlocked, native._focused_marker, page)
+
+    def test_prepare_only_the_owned_marker_and_pin_its_keyboard_child(self):
+        page = NS(identity=dict(pid=42, start='991'))
+        inactive = dict(window_id='22', pid=42, start='991', states=dict(active=False),
+                        viewable=True, fullscreen=True, override_redirect=False)
+        active = dict(inactive, states=dict(active=True))
+        ctx, device = Mock(), Mock()
+        with patch.object(native, 'guard'), patch.object(native.editor_input, '_display', return_value=nullcontext(device)), \
+                patch.object(native.probe, 'x11_windows') as windows, patch.object(native.probe, 'run') as run, \
+                patch.object(native.probe, 'x11_focus_owner', return_value='23') as focus, \
+                patch.object(native.probe, 'x11_ancestors', return_value=['23', '22', '10']) as chain:
+            windows.side_effect = [[inactive], [active]]
+            target = native.prepare_marker(ctx, page)
+            run.assert_called_once_with('xdotool', 'windowactivate', '--sync', '22')
+            self.assertFalse(ctx._input_poisoned)
+            self.assertEqual(target, (22, 23))
+            self.assertEqual(device.focus, 23)
+            self.assertEqual(device.check.call_args_list, [call(require_focus=False), call()])
+            run.reset_mock()
+            windows.side_effect = None
+            windows.return_value = [active]
+            self.assertEqual(native.prepare_marker(ctx, page), target)
+            for change in (dict(pid=43), dict(start='992'), dict(fullscreen=False), dict(override_redirect=True)):
+                windows.return_value = [dict(inactive, **change)]
+                self.assertRaises(RecipeBlocked, native.prepare_marker, ctx, page)
+            run.assert_not_called()
+            for after in (inactive, dict(active, window_id='24'), dict(active, start='992')):
+                windows.side_effect = [[inactive], [after]]
+                self.assertRaises(RecipeBlocked, native.prepare_marker, ctx, page)
+                self.assertTrue(ctx._input_poisoned)
+            windows.side_effect = None
+            run.reset_mock()
+            for window, keyboard, parent in ((inactive, '23', '22'), (active, '23', '99'),
+                                             (active, '24', '22'), (active, '1', '22')):
+                windows.return_value = [window]
+                focus.return_value = keyboard
+                chain.return_value = [keyboard, parent, '10']
+                self.assertRaises(RecipeBlocked, native.press, ctx, page, target, bool)
+            ctx.key_drawn.assert_not_called()
+            run.assert_not_called()
 
     def test_sends_one_chord_only_with_confirmed_focus_and_release(self):
         for fail in (None, 0, 1, 2, 3):
@@ -323,12 +364,12 @@ class Boundaries(unittest.TestCase):
 
             ctx = NS(key_drawn=key, note=Mock(), _input_poisoned=False)
             with patch.object(native.editor_input, '_display', return_value=nullcontext(device)), \
-                    patch.object(native.time, 'sleep'), patch.object(native, '_focused_marker', return_value=22), \
+                    patch.object(native.time, 'sleep'), patch.object(native, '_focused_marker', return_value=(22, 23)), \
                     patch.object(native, 'guard'):
                 if fail is None:
-                    native.press(ctx, 'page', bool)
+                    native.press(ctx, 'page', (22, 23), bool)
                 else:
-                    self.assertRaises(RecipeBlocked, native.press, ctx, 'page', bool)
+                    self.assertRaises(RecipeBlocked, native.press, ctx, 'page', (22, 23), bool)
                 self.assertEqual(sent, [] if fail in (0, 1) else [native.DIGIT])
                 self.assertEqual(ctx._input_poisoned, fail is not None)
 
