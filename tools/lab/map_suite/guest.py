@@ -462,14 +462,16 @@ exit "$code"''' % script, timeout, check=False)
         raise miss
 
 
-def rows():
+def rows(*, include_retired=False):
     """desktop -> where its image and key are on this builder."""
     place = BASE / 'guests.json'
     listed = json.loads(place.read_text()) if place.exists() else []
-    found = {row['desktop']: row for row in listed if row.get('golden') and Path(row['golden']).exists()}
-    # nixos66 keeps its NixOS guest's disk in the Nix store; it holds no key, and tells its own over a private port.
-    for disk in (Path.home() / 'putgd-lab/nixos-hyprland-image').glob('*.qcow2'):
-        found.setdefault('nixos-hyprland-wayland', dict(desktop='nixos-hyprland-wayland', profile='nixos-hyprland', golden=str(disk.resolve())))
+    found = {row['desktop']: row for row in listed if (include_retired or not nightly.retired_guest(row))
+             and row.get('golden') and Path(row['golden']).exists()}
+    if include_retired:
+        # An existing Proton loan may still need its row to clean up.
+        for disk in (Path.home() / 'putgd-lab/nixos-hyprland-image').glob('*.qcow2'):
+            found.setdefault('nixos-hyprland-wayland', dict(desktop='nixos-hyprland-wayland', profile='nixos-hyprland', golden=str(disk.resolve())))
     return found
 
 
@@ -500,6 +502,8 @@ def launch(row, run, out, job, monitors=None, outside=None):
     """Boot a fresh overlay of the desktop's image and leave it clean: no put.gd, no package updater.
     monitors: lab.py's layout of more than one.
     outside: only for proton.py, the environment of a guest that the job must not stop. It keeps no snapshots, and its caller retires it."""
+    if nightly.retired_guest(row):
+        raise CouldntRun('The NixOS guest image has been retired')
     from tools.lab.nightly_desktop_guest import before_install, switch_off_version_count
     heads = monitors.count(',') + 1 if monitors else 1
     pinned, number = [], free_display(job, heads)
@@ -573,11 +577,6 @@ def clean(g):
               if g.package_manager == 'apt' else
               'sudo -n dnf --color=never --setopt=minrate=400k --setopt=timeout=8 install -y --downloadonly "$HOME/map-check/%s"' % package.name, 900)
     add_programs(g)
-    if g.package_manager == 'nix':
-        # Its image takes a typed key only until it starts again.
-        from tools.lab.map_suite.nixos import other_system
-        other_system(g, 'nix-ld')
-        g.reboot()
     g.root('[ -e /etc/putgd/version-count-off ] || install -D -m 644 /dev/null /etc/putgd/version-count-off')
     g.keep('image-leftovers', g.ask('left'))
     if g.package_manager == 'dnf':      # GNOME Software asks about other repositories once, and closes itself after the answer
@@ -738,6 +737,8 @@ def main(argv=None):
         print('\n'.join(c.name for c in chosen) or 'nothing to run')
         return 0 if chosen else 75
     try:
+        if nightly.retired_guest(vars(args)):
+            raise CouldntRun('The NixOS guest image has been retired')
         _, commit = published(args.tag, ASSETS[args.desktop][args.package])
         folder = BASE / 'runs' / ('%s-%s-%s' % (dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ'), args.desktop,
                                                 uuid.uuid4().hex[:4]))

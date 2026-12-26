@@ -76,6 +76,17 @@ class Runner(unittest.TestCase):
         self.assertEqual(copied, contracts.REQUIRED | sources)
         self.assertEqual((self.root / 'src/example.cpp').read_text(), 'src/example.cpp')
 
+    def test_only_the_product_flake_is_required_for_cache_checks(self):
+        image = 'tools/lab/nixos66/nightly-image.nix'
+        repo, pin = self.desktop([image])
+        selected = contracts.fixtures(repo, pin, self.root)
+        self.assertIn('flake.nix', selected)
+        self.assertNotIn(image, selected)
+        self.assertFalse((self.root / image).exists())
+        (repo / 'flake.nix').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing desktop fixtures: flake[.]nix'):
+            contracts.fixtures(repo, self.commit(repo), self.root)
+
     def test_a_mismatched_shared_fixture_is_not_overwritten(self):
         repo, pin = self.desktop([])
         tray = self.root / 'src/strings/en/tray.toml'

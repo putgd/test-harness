@@ -68,6 +68,7 @@ UNSUPPORTED = {}
 STATUS_MARK = {'green': '🟢', 'red': '🔴', 'not_run': '⚪', 'unsupported': '➖'}
 STABLE_TAG = re.compile(r'v\d{2}\.\d{3,4}\.\d+')
 TAG = re.compile(r'v\d{2}\.\d{3,4}\.\d+-nightly')
+# Archive and raw log readers still validate historical hosts against this list.
 HOSTS = ('m74', 'd69', 'k72', 'aurora-amd', 'f44', 'nixos66')
 MAX_ROWS = 2  # Per builder, run in turn; each row is about half an hour.
 # The worker budget includes checkout verification, await_host and setup. Leave
@@ -96,6 +97,11 @@ HOST_BLOCKED_ALERT = 2  # nights running
 
 class NotRun(RuntimeError):
     """Infrastructure prevented a valid app-flow observation."""
+
+
+def retired_guest(row):
+    return (row.get('profile') == 'nixos-hyprland' or row.get('desktop') == 'nixos-hyprland-wayland'
+            or row.get('package') == 'nix')
 
 
 # put.gd's machine-wide switch for the anonymous version count; every lab host has it.
@@ -1258,26 +1264,6 @@ def lease(host, session, out, *, reservation=None):
                 raise
 
 
-def nixos_image(row, out):
-    """Build only the VM image on the host. Nix reuses an unchanged store output."""
-    from tools.lab import overlay_cleanup
-    command([sys.executable, 'tools/lab/desktop_lock.py', 'guard'])
-    public = Path(str(private_file(row['bootstrapKey']))+'.pub').read_text().strip()
-    if not re.fullmatch(r'ssh-ed25519 [A-Za-z0-9+/]{68}(?: [^\r\n]*)?', public):
-        raise NotRun('NixOS guest bootstrap public key missing or malformed')
-    # The symlink is a GC root. Replacing it releases the previous image for
-    # the builder's weekly GC after the earlier guest has been retired.
-    result = Path.home()/'putgd-lab/nixos-hyprland-image'
-    command(['nice', '-n', '10', 'nix', 'build', '--max-jobs', '1', '--cores', '4',
-             '--impure', '--file', 'tools/lab/nixos66/nightly-image.nix',
-             '--argstr', 'bootstrapPublicKey', public, '--out-link', result],
-            log=out/'image-build.log', timeout=1800)
-    images = list(result.resolve(strict=True).glob('*.qcow2'))
-    if len(images) != 1 or not overlay_cleanup.nix_image(images[0]):
-        raise NotRun('NixOS image is not a single immutable store disk')
-    return str(images[0])
-
-
 def preflight(config, row):
     from tools.lab import lab
     if not Path(row['golden']).is_file():
@@ -1649,17 +1635,10 @@ def worker_run(config, tag, identity, artifacts, out, deadline):
         reservation = dict(run=str(run))
         setup_started = None
         try:
+            if host == 'nixos66' or retired_guest(row):
+                raise NotRun('The NixOS guest image has been retired')
             with recovery_deadline():
                 recover_stale_guest(config, rowout)
-            if row['profile'] == 'nixos-hyprland':
-                if host != 'nixos66' or row['package'] not in ('nix', 'appimage'):
-                    raise NotRun('NixOS image requires nixos66 and a published package')
-                from tools.lab import nightly_nix
-                row = dict(row, golden=nixos_image(row, rowout))
-            if row['package'] == 'nix':
-                if row['profile'] != 'nixos-hyprland':
-                    raise NotRun('Nix package requires the NixOS guest')
-                output = nightly_nix.published_path(tag, deadline)
             record['waitSeconds'] = round(await_host(config, rowout, row, worker_deadline=deadline), 3)
             with lease(host, session, rowout, reservation=reservation) as lease_errors:
                 try:
@@ -1671,45 +1650,35 @@ def worker_run(config, tag, identity, artifacts, out, deadline):
                             log=rowout/'sockets.json')
                     ssh_port = config.get('sshPort', 22446)
                     vnc_display = config.get('vncDisplay', 46)
-                    pin_args = []
-                    if row['profile'] != 'nixos-hyprland':
-                        # Remap an authenticated pin. The NixOS guest sends a
-                        # fresh key over its private serial port instead.
-                        pins = Path(row['knownHosts']).read_text().splitlines()
-                        key = next(' '.join(p.split()[1:3]) for p in pins if ' ssh-ed25519 ' in p)
-                        known = rowout/'known_hosts'
-                        known.write_text(f'[127.0.0.1]:{ssh_port} '+key+'\n')
-                        pin_args = ['--known-hosts', known]
+                    pins = Path(row['knownHosts']).read_text().splitlines()
+                    key = next(' '.join(p.split()[1:3]) for p in pins if ' ssh-ed25519 ' in p)
+                    known = rowout/'known_hosts'
+                    known.write_text(f'[127.0.0.1]:{ssh_port} '+key+'\n')
                     command([sys.executable, 'tools/lab/lab.py', 'launch', '--profile', row['profile'],
                         '--golden', row['golden'], '--run', run, '--bootstrap-key', row['bootstrapKey'],
-                        *pin_args, '--ssh-port', str(ssh_port), '--vnc-display', str(vnc_display), '--timeout', '420'],
+                        '--known-hosts', known, '--ssh-port', str(ssh_port), '--vnc-display', str(vnc_display), '--timeout', '420'],
                         log=rowout/'launch.log', timeout=600)
                     before_install(run, rowout)
-                    if row['package'] == 'nix':
-                        receipt = nightly_nix.install(run, output, identity['gitCommit'])
-                        save(rowout/'substitution.json', receipt)
-                        record.update(narHash=receipt['narHash'], storePath=receipt['installedPath'])
+                    package = package_path(artifacts, tag, row, identity)
+                    if digest(package) != identity['packages'][package.name]:
+                        raise RuntimeError('worker package checksum mismatch')
+                    if row['package'] == 'appimage':
+                        looked = fresh_guest.look(run, package, rowout)
+                        if missing := fresh_guest.lacking(looked):
+                            # put.gd's own fault, so red and not "not run". Nothing else can be tried: from here on
+                            # the lab's tools would bring the library and hide it.
+                            record['packageSha256'] = digest(package)
+                            first = next((value for value in cells.values() if value['status'] != 'unsupported'), None)
+                            if first is not None:
+                                first.update(cell('red', missing))
+                            raise RuntimeError(missing)
+                    if row['package'] == 'rpm':
+                        install_rpm(run, package, rowout)
                     else:
-                        package = package_path(artifacts, tag, row, identity)
-                        if digest(package) != identity['packages'][package.name]:
-                            raise RuntimeError('worker package checksum mismatch')
-                        if row['package'] == 'appimage':
-                            looked = fresh_guest.look(run, package, rowout)
-                            if missing := fresh_guest.lacking(looked):
-                                # put.gd's own fault, so red and not "not run". Nothing else can be tried: from here on
-                                # the lab's tools would bring the library and hide it.
-                                record['packageSha256'] = digest(package)
-                                first = next((value for value in cells.values() if value['status'] != 'unsupported'), None)
-                                if first is not None:
-                                    first.update(cell('red', missing))
-                                raise RuntimeError(missing)
-                        if row['package'] == 'rpm':
-                            install_rpm(run, package, rowout)
-                        else:
-                            command([sys.executable, 'tools/lab/lab.py', 'install', '--run', run,
-                                '--appimage' if row['package'] == 'appimage' else '--deb', package],
-                                log=rowout/'install.log', timeout=1600)
-                        record['packageSha256'] = digest(package)
+                        command([sys.executable, 'tools/lab/lab.py', 'install', '--run', run,
+                            '--appimage' if row['package'] == 'appimage' else '--deb', package],
+                            log=rowout/'install.log', timeout=1600)
+                    record['packageSha256'] = digest(package)
                     profiles = prepare(run, row, rowout)
                     if (rowout/'lab-libraries.json').exists():
                         record['labLibraries'] = json.loads((rowout/'lab-libraries.json').read_text())
@@ -2352,13 +2321,8 @@ def controller(args, config, *, local_workers=None):
         if stable_draft:
             # Stable paths only enter Cachix on publication, after draft acceptance.
             configured.pop('nixos66', None)
-        elif 'nixos66' in configured:
-            rows = configured['nixos66']['rows']
-            if (len(rows) != 2 or {row['package'] for row in rows} != {'nix', 'appimage'}
-                    or any(row['profile'] != 'nixos-hyprland' or row['desktop'] != 'nixos-hyprland-wayland'
-                           or not row.get('live') or not row.get('proton') or row.get('s3') is not False
-                           for row in rows)):
-                raise RuntimeError('nixos66 requires Hyprland guests for the flake and AppImage with Live Proton only')
+        if 'nixos66' in configured or any(retired_guest(r) for b in configured.values() for r in b['rows']):
+            raise RuntimeError('The NixOS guest image has been retired')
         builders = selected_builders(configured, args.desktops)
         previous = None
         if args.desktops and not stable_draft:

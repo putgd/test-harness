@@ -1,5 +1,4 @@
-"""What a NixOS guest gets from this machine's Nix store: the lab's own programs, and the systems it can start: its image's,
-with nix-ld or appimage-run for AppImages, or neither."""
+"""Tools for historical NixOS checks. The map still reads their declarations."""
 import shutil
 import subprocess
 
@@ -34,31 +33,9 @@ def lend_tools(run):
 
 
 def other_system(g, appimage):
-    """Give the guest its image's system with this way to run AppImages and the run's own login key, for its next start,
-    as `nixos-rebuild boot` does."""
-    public = ' '.join((g.out / 'login.pub').read_text().split()[:2])
-    image = ROOT / 'tools/lab/nixos66/nightly-image.nix'
-    expression = '(import %s { bootstrapPublicKey = "%s"; appimage = "%s"; }).passthru.config.system.build.toplevel' % (
-        image, public, appimage)
-    if not shutil.which('nix'):
-        raise CouldntRun("this builder has no Nix to build the guest's system with")
-    built = subprocess.run(['nix', 'build', '--impure', '--no-link', '--print-out-paths', '--expr', expression], capture_output=True, text=True,
-                           timeout=600, check=False)
-    if built.returncode:
-        raise CouldntRun('the system with %s could not be built' % appimage)
-    system = built.stdout.strip()
-    needed = subprocess.check_output(['nix-store', '-qR', system], text=True, timeout=60)
-    missing = g.ssh("nix-store --check-validity --print-invalid $(cat <<'PATHS'\n%sPATHS\n)" % needed, 120).split()
-    archive = g.run / 'system.nar'
-    try:
-        with archive.open('wb') as stream:
-            subprocess.run(['nix-store', '--export', *missing], stdout=stream, check=True, timeout=300)
-        g.put(archive)
-    finally:
-        archive.unlink(missing_ok=True)
-    g.root('nix-store --import < %s/map-check/system.nar > /dev/null && rm %s/map-check/system.nar && nix-env -p /nix/var/nix/profiles/system --set %s '
-           '&& %s/bin/switch-to-configuration boot' % (g.home, g.home, system, system), 600)
-    return system
+    # Keep the import used by the original checks. Their file identity is
+    # part of archived results, including each deliberate failure.
+    raise CouldntRun('The NixOS guest image has been retired')
 
 
 def system_now(g):

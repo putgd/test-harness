@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent
 FIXED = {
     '.github/workflows/map-redraw.yml', '.github/workflows/nightly.yml',
     'tools/ci/images/provision.sh', 'tools/diagnostics/check_socket_paths.py',
-    'flake.nix', 'tools/lab/nixos66/nightly-image.nix', 'tools/lab/putgd-map-round.service',
+    'flake.nix', 'tools/lab/putgd-map-round.service',
 }
 REQUIRED = FIXED | {
     'src/app/RecordingService.cpp', 'src/record/ReviewWindow.cpp', 'src/ocr/main.cpp',

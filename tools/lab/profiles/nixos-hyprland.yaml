@@ -12,7 +12,7 @@
   "video": "virtio-vga",
   "display_heads": 1,
   "guest_user": "lab",
-  "status": "nightly",
+  "status": "retired",
   "fixture_hotkeys": {
     "region": {
       "shortcut": "Ctrl+Shift+F9",
