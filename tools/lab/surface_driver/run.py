@@ -347,6 +347,11 @@ def discover(pattern, recipe_dir=None):
         if pattern != ABOUT:
             raise RecipeBlocked('the public website needs a separate, exact page-load trial')
         return [PAGE_TRIAL]
+    if recipe_dir is None and any(p.startswith('appimage_update.') for p in patterns):
+        from tools.lab.surface_driver.recipes.appimage_update import TRIALS
+        if pattern not in TRIALS:
+            raise RecipeBlocked('choose one exact private AppImage update trial')
+        return [TRIALS[pattern]]
     if recipe_dir is None and any(p.startswith('scroll_pane.') for p in patterns):
         if not all(p in PANE_TRIALS for p in patterns):
             raise RecipeBlocked('choose only exact #2706 trial names in a private run')
