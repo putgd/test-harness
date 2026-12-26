@@ -28,5 +28,6 @@ or unverifiable outcome is a gap. No test tier authorizes stable publication.
 | Product contracts | [Suites](testing.md) and [removed tests](removed-tests.md) |
 | Desktop actions | [Driver prerequisites](surface-driver-prerequisites.md), [hotkeys](shortcut-dispatch.md), [X11 refresh](x11-shortcut-refresh.md), [tray progress](tray-progress.md) |
 | Reliability | [Fuzzing](fuzzing.md), [action sequences](action-fuzzing.md), [ThreadSanitizer](thread-sanitizer.md), [race investigation](race-hunting.md) |
+| Exploratory checks | [GUI random walks](gui-fuzz.md), [Quick redact on seeded scenes](redact-fuzz.md), [false prompts on synthetic pages](redact-sites.md) |
 | Provider checks | [Live S3](live-s3.md), [S3 comparisons](s3-differential.md), [Imgur](imgur-canary.md) |
 | Results | [Map checks](map-rounds.md), [retention](evidence-retention.md), [raw evidence](nightly-raw.md) |
