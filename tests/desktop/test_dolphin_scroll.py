@@ -230,6 +230,22 @@ class Window(unittest.TestCase):
                 guard()
             self.broker.ListNames.assert_called_once()
 
+    def test_only_a_vanished_peer_can_be_skipped_during_discovery(self):
+        self.fixture_bus()
+
+        class BusError(OSError):
+            def get_dbus_name(self):
+                return "org.freedesktop.DBus.Error." + str(self)
+
+        lookup = self.broker.GetConnectionUnixProcessID
+        lookup.side_effect = [BusError("NameHasNoOwner"), 42]
+        self.assertEqual(probe.process_root(42).bus, ":1.7")
+        self.assertNotIn(":1.3", probe._A11Y["pids"])
+        for reason in ("NoReply", "AccessDenied", "Disconnected"):
+            lookup.side_effect = BusError(reason)
+            with self.subTest(reason=reason), self.assertRaisesRegex(NotImplementedError, reason):
+                probe.process_root(42)
+
     def test_wrong_selection_blocks_placement(self):
         root = self.fixture_bus()
         self.flags["/row1"] = 1 << 23
