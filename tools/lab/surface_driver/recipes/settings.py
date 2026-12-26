@@ -1019,6 +1019,9 @@ def _in_front(ctx):
 @in_turn.check
 def shortcut_refresh(ctx):
     """Another program had the hotkey, so the desktop refused it to put.gd: once that program is gone, Check again gets put.gd the hotkey."""
+    if getattr(ctx, 'host', None) == 'container' and ctx.placement == 'native':
+        from . import shortcut_checks
+        return shortcut_checks.refresh(ctx)
     opened(ctx, 2)
     fixture = ctx.fixture('settings-binding-conflict')
     if not fixture.controlled:

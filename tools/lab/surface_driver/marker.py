@@ -314,11 +314,11 @@ def window(ctx, head=0, full=False, size=(400, 280), at=None):
     try:
         scope.initialize()
         scope.write(script, Path(marker_window.__file__).read_bytes())
-        scope.launch(['python3', script, wanted, drawn, '%d,%d' % at if at else str(head), *(['full'] if full else map(str, size))], name='marker',
+        identity = scope.launch(['python3', script, wanted, drawn, '%d,%d' % at if at else str(head), *(['full'] if full else map(str, size))], name='marker',
                      environment={'GDK_BACKEND': 'x11' if ctx.profile['session'] == 'x11' else 'wayland'})
         if full:
             _full(ctx, head)
-        yield Fixture(show=show, heads=(head,), shown=shown)
+        yield Fixture(show=show, heads=(head,), shown=shown, identity=identity)
     finally:
         errors = scope.close()
         if errors:
