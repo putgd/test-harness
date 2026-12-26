@@ -211,6 +211,32 @@ class Gestures(unittest.TestCase):
         held.deliver(self.ctx, 'op', 'Ctrl', WHEEL, False)
         self.assertEqual(self.device.send.call_args_list, [call(4, True), call(4, False)] * 2)
 
+    def test_space_leads_button_down_and_control_keeps_the_same_pause(self):
+        self.ctx.red = True
+        self.device.attach_mock(held.time.sleep, 'pause')
+        for modified in (True, False):
+            with self.subTest(modified=modified):
+                self.device.reset_mock()
+                self.device.cursor.side_effect = ['cross', 'cross', 'open', 'closed'] if modified else ['cross'] * 4
+                held.deliver(self.ctx, 'op', 'Space', DRAG, modified)
+                self.device.assert_has_calls(
+                    [call.cursor(), call.check(DRAG[0])] +
+                    ([call.send('Space', True), call.check(DRAG[0], 'Space')] if modified else []) +
+                    [call.cursor(), call.pause(.075), call.cursor(), call.check(DRAG[0], 'Space' if modified else None),
+                     call.send(1, True), call.check(DRAG[0], 'Space' if modified else None, 1), call.pause(.1), call.cursor()])
+                if not modified:
+                    self.assertEqual(self.device.send.call_args_list, [call(1, True), call(1, False)])
+                self.ctx.note.assert_any_call(
+                    f'XTEST Space drag (held={modified}) cursor changed at key check=False, '
+                    f'before left down={modified}, changed again on press={modified}')
+
+    def test_lost_cursor_witness_releases_space_before_any_button(self):
+        self.device.cursor.side_effect = ['cross', 'cross', RecipeBlocked('cursor unavailable')]
+        self.assertRaises(RecipeBlocked, held.deliver, self.ctx, 'op', 'Space', DRAG, True)
+        self.assertEqual(self.device.send.call_args_list, [call('Space', True), call('Space', False)])
+        self.device.flush.assert_called_once()
+        self.assertTrue(self.ctx._input_poisoned)
+
     def test_no_motion_on_wrong_editor_unfocused_space_or_outside_point(self):
         for where, key, value in ((self.window['states'], 'active', False), (self.canvas, 'pid', 101),
                                   (self.canvas, 'owned', False), (self.canvas['states'], 'focused', False),

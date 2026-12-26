@@ -124,6 +124,12 @@ def _display():
         raise RecipeBlocked('could not verify the Mint XTEST connection or input') from error
 
 
+class _Cursor(c.Structure):
+    # XFixesCursorImage through the pixel pointer. Ignore the optional name.
+    _fields_ = [('x', c.c_short), ('y', c.c_short), ('width', c.c_ushort), ('height', c.c_ushort),
+                ('xhot', c.c_ushort), ('yhot', c.c_ushort), ('serial', c.c_ulong), ('pixels', c.POINTER(c.c_ulong))]
+
+
 class _Display(desktop_input.X11):
     """Query focus, key bitmap, pointer and button/modifier masks on the sending connection."""
 
@@ -164,6 +170,23 @@ class _Display(desktop_input.X11):
         require(point is None or ((px.value, py.value) == point and child.value == self.frame),
                 'the pointer did not reach the editor frame')
 
+    def cursor(self):
+        """Compare shapes on this connection, independent of theme names and cursor IDs."""
+        if not hasattr(self, 'fixes'):
+            self.fixes = c.CDLL('libXfixes.so.3')
+            self.fixes.XFixesGetCursorImage.restype = c.POINTER(_Cursor)
+            self.fixes.XFixesGetCursorImage.argtypes = [c.c_void_p]
+        image = self.fixes.XFixesGetCursorImage(self.display)
+        require(bool(image), 'the X server did not report the editor cursor')
+        try:
+            shape = image.contents
+            require(shape.pixels and 0 < shape.width <= 512 and 0 < shape.height <= 512,
+                    'unexpected editor cursor dimensions')
+            return (shape.width, shape.height, shape.xhot, shape.yhot,
+                    tuple(pixel & 0xffffffff for pixel in shape.pixels[:shape.width * shape.height]))
+        finally:
+            self.x11.XFree(image)
+
     def move(self, point):
         require(self.test.XTestFakeMotionEvent(self.display, 0, *point, c.c_ulong(0)), 'XTEST motion refused')
 
@@ -183,11 +206,24 @@ def _press(device, pending, control):
     device.send(control, True)
 
 
-def _stroke(device, pending, key, path):
+def _stroke(device, pending, key, path, modified):
     """No arbitrary callback or second transport while a key is down."""
     start = path[0]
+    pan = key == 'Space'
+    if pan:
+        before = device.cursor()
+        device.check(start)
+    if not modified:
+        key = None
     if key:
         _press(device, pending, key)
+        device.check(start, key)
+    if pan:
+        # Space is latched by the canvas key handler, not a mouse modifier.
+        # Give it a lead before button-down, identical on the no-key control.
+        immediate = device.cursor()
+        time.sleep(.075)
+        ready = device.cursor()
         device.check(start, key)
     if len(path) == 1:
         for _ in range(2):
@@ -202,6 +238,8 @@ def _stroke(device, pending, key, path):
         _press(device, pending, _LEFT)
         device.check(start, key, _LEFT)
         time.sleep(.1)  # As in DriverContext._drag_motion, let Qt consume the press.
+        if pan:
+            pressed = device.cursor()
         previous = start
         for step in range(1, 13):
             point = tuple(round(a + (b - a) * step / 12) for a, b in zip(*path))
@@ -217,6 +255,9 @@ def _stroke(device, pending, key, path):
         device.send(key, False)
         device.check(path[-1])
         pending.pop()
+    if pan:
+        return (f'XTEST Space drag (held={modified}) cursor changed at key check={immediate != before}, '
+                f'before left down={ready != before}, changed again on press={pressed != ready}')
 
 
 @entry
@@ -241,17 +282,19 @@ def _release(ctx, device, pending):
             raise RecipeBlocked('an editor input release could not be dispatched') from failure
 
 
-def _perform(ctx, device, key, path):
+def _perform(ctx, device, key, path, modified=True):
     pending = []
     with armed(ctx.review):
         ctx._input_poisoned = True
         try:
-            _stroke(device, pending, key, path)
+            observation = _stroke(device, pending, key, path, modified)
         finally:
             _release(ctx, device, pending)
             device.check()
             ctx.note('XTEST editor buttons, keys and modifiers released')
         device.check(path[-1])
+        if observation:
+            ctx.note(observation)
         ctx._input_poisoned = False
 
 
@@ -282,7 +325,7 @@ def deliver(ctx, op, key, path, modified):
             require(_canvas(ctx, path, key == 'Space') == owner, 'the editor canvas moved before the gesture')
             ctx.note(f'XTEST {label} on canvas {rect}, path {path}')
             device.check(path[0])
-            _perform(ctx, device, key if modified else None, path)
+            _perform(ctx, device, key, path, modified)
         require(_canvas(ctx, path, False) == owner, 'the editor canvas changed during the gesture')
     except BaseException:
         ctx._input_poisoned = True
