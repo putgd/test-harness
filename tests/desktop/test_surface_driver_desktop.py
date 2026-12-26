@@ -575,6 +575,28 @@ class SettingsPointer(_KWinPointer):
 
 
 class EditorPointer(_KWinPointer):
+    def stroke(self, samples):
+        self.ctx.recipe = Mock()
+        self.ctx.recipe.name = 'editor.tool_pen'
+        self.ctx._current_window = 'editor'
+        self.ctx._input_head = 0
+        self.ctx.geometry.return_value.update(x=100, y=100, width=900, height=600)
+        self.positions = iter([[792, 289], [400, 300], [400, 300], *samples])
+        self.ctx.drag((400, 300), (420, 300), through=((410, 310),), steps=1)
+
+    def test_pen_press_corner_and_release_use_the_same_verified_device(self):
+        self.stroke([[400, 300], [410, 310], [410, 310], [420, 300]])
+        self.assertEqual(self.mouse.rel.call_args_list, [call(-392, 11), call(10, 10), call(10, -10)])
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.target._kwin_buttons)
+
+    def test_stalled_pen_motion_releases_in_place_without_a_second_attempt(self):
+        with self.assertRaisesRegex(RecipeBlocked, 'pointer'):
+            self.stroke([[400, 300], [400, 300]])
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.ctx._press_open)
+        self.assertFalse(self.target._kwin_buttons)
+
     def setUp(self):
         super().setUp()
         self.ctx.placement = 'native'

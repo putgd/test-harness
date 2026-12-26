@@ -1007,6 +1007,14 @@ class DriverContext(Context):
         w,h = self._dimensions(head)
         if any(not 0 <= x < w or not 0 <= y < h for x,y in (start,*through,end)):
             raise RecipeBlocked('drag point outside selected head')
+        if (getattr(self, 'host', None) == 'container' and self.desktop == 'neon-unstable-kde-wayland'
+                and getattr(getattr(self, 'recipe', None), 'name', None) == 'editor.tool_pen'):
+            if (self._current_window != 'editor' or self.placement != 'native' or self.destination != 'local'
+                    or head or button != 'left' or require_resize or cancel or leaves or held
+                    or not self.target.physical or not self.target._plasma_vnc()
+                    or len(self.profile.get('screens', [])) > 1):
+                raise RecipeBlocked('expected a local single-head Neon editor stroke')
+            return self._kwin_stroke(start, end, through, steps, w, h)
         resize_before = resize_target = None
         if require_resize:
             if self.profile.get('compositor',{}).get('kind') != 'gnome-lab-witness':
@@ -1033,6 +1041,43 @@ class DriverContext(Context):
             finally:
                 if self._press_open or not self.target.physical:
                     self._release_pointer(last[0],w,h,button,head)
+
+    def _kwin_stroke(self, start, end, through, steps, width, height):
+        # A VNC move can leave the cursor on the toolbar. Keep the same EIS
+        # device from verified arrival through button-up, even on interruption.
+        editor = self.geometry('editor')
+        if not editor.get('window_id') or not editor.get('pid'):
+            raise RecipeBlocked('cannot identify the editor for the stroke')
+        canvas = self.geometry('editor.canvas')
+        if canvas.get('pid') != editor['pid'] or any(
+                not (canvas['x'] <= x < canvas['x'] + canvas['width']
+                     and canvas['y'] <= y < canvas['y'] + canvas['height']) for x, y in (start, *through, end)):
+            raise RecipeBlocked('stroke outside the owned editor canvas')
+        self._verify_pointer(*start, 0, editor)
+        if self.geometry('editor.canvas') != canvas:
+            raise RecipeBlocked('editor canvas changed before the stroke')
+        self._guard(point=self._global_point(*start, 0), geometry=editor, looks_only=True)
+        self._still_at(*start, 0, editor)
+        with self.target.kwin_buttons(), armed(self.review):
+            try:
+                self._press(*start, width, height, 'left', 0)
+                self._kwin_stroke_motion(editor, (start, *through, end), steps)
+            finally:
+                if self._press_open:
+                    # EIS releases in place, without a motion packet.
+                    self._release_pointer(start, width, height, 'left', 0)
+
+    def _kwin_stroke_motion(self, editor, points, steps):
+        # Keep loop back-edges outside the frame responsible for release.
+        for start, end in zip(points, points[1:]):
+            for step in range(1, steps + 1):
+                point = tuple(round(a + (b-a)*step/steps) for a,b in zip(start, end))
+                expected = self._global_point(*point, 0)
+                self._guard(point=expected, geometry=editor, holding=True, looks_only=True)
+                cursor = self._cursor(editor)
+                self.target.kwin_move(*(round(a-b) for a,b in zip(expected, cursor)))
+                time.sleep(.025)
+                self._still_at(*point, 0, editor)
 
     def _cancel_drag(self,point,w,h,head,how):
         """While the button is still down: the key HOW, or the right button."""
