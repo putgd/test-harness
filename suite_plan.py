@@ -18,6 +18,7 @@ from pathlib import Path
 
 from tools.lab.map_suite import suite
 from tools.lab.surface_driver import editor_input, profiles, run
+from tools.lab.surface_driver.fixtures import virtual_outputs
 from tools.lab.surface_driver.recipes import scroll_dolphin, scroll_pane, shell_window
 from tools.lab.surface_map import automated
 
@@ -114,6 +115,8 @@ def classify(recipe, desktop):
         return 'unported', 'The measured outcome does not prove the entire mapped action.'
     if recipe.destinations != ('local',):
         return 'gated', 'Declares a live provider destination.'
+    if name in virtual_outputs.RECIPES and desktop == virtual_outputs.DESKTOP and recipe.needs == ('two-monitors',):
+        return 'gated', 'Needs two virtual outputs in a dedicated Debian KDE Wayland checks pod with the published DEB.'
     if set(recipe.needs) & {'two-monitors', 'second-monitor'} or name == 'hyprland.rotated_monitor':
         return 'physical', 'Needs a multi-output or rotated display setup beyond the single lab screen.'
     if action.startswith('blocked_') or _never_passes(recipe):

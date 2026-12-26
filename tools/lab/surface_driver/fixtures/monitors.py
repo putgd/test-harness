@@ -73,13 +73,19 @@ def two_monitors(scope, covered=(0, 1)):
     ctx = scope.ctx
     target = ctx.target
     heads = target.info.get('heads', [])
-    if covered is not None and (target.physical or len(heads) != 2):
+    pod = covered == (0, 1) and getattr(ctx, 'host', None) == 'container'
+    if not pod and covered is not None and (target.physical or len(heads) != 2):
         raise RecipeBlocked('needs a guest started with two monitors (lab.py launch --heads 2 --layout ...)')
     hyprland = 'hyprland' in ctx.environment['desktop']
-    if target.physical and not hyprland:
+    if target.physical and not hyprland and not pod:
         raise RecipeBlocked('only a Hyprland desktop tells its monitors here')
     wall = Fixture(scene={**pattern.SCENE}, hover=())
     screens = ctx.profile.get('screens')
+
+    def apply_layout(monitors):
+        wall['monitors'] = monitors
+        ctx.profile['screens'] = [dict(m, head=head, scale=1) for head, m in enumerate(monitors)]
+        target._outputs = None
 
     def read_layout():
         if hyprland:
@@ -89,32 +95,37 @@ def two_monitors(scope, covered=(0, 1)):
         outputs = [o for o in found['outputs'] if o.get('enabled')]
         if (covered is not None and len(outputs) != 2) or not outputs or any(o.get('scale', 1) != 1 for o in outputs):
             raise RecipeBlocked('needs ' + ('exactly two' if covered is not None else 'its') + ' enabled monitors at scale 1')
-        wall['monitors'] = [{k: o[k] for k in ('x', 'y', 'width', 'height')} for o in outputs]
-        ctx.profile['screens'] = [dict(m, head=head, scale=1) for head, m in enumerate(wall.monitors)]
-        # Input is scaled to the whole desktop, whose size this layout sets.
-        target._outputs = None
+        apply_layout([{k: o[k] for k in ('x', 'y', 'width', 'height')} for o in outputs])
 
     def place(spec):
+        if pod:
+            return apply_layout(virtual.place(spec))
         result = lab.layout(target.run, spec)
         if not result['ok']:
             raise RecipeBlocked('the guest did not take the monitor layout ' + spec)
         read_layout()
 
-    if target.info.get('head_layout'):
+    if not pod and target.info.get('head_layout'):
         original = lab.format_layout(lab.parse_layout(target.info['head_layout']))
         scope.defer('monitor layout', lambda: place(original) if wall.get('moved') else None, priority=-100)
     scope.defer('screens', lambda: ctx.profile.__setitem__('screens', screens) if screens else ctx.profile.pop('screens', None),
                 priority=-200)
-    read_layout()
+    if pod:
+        from . import virtual_outputs
+        virtual, initial = virtual_outputs.start(scope)
+        apply_layout(initial)
+    else:
+        read_layout()
     only = [] if covered is None or len(covered) == 2 else ['--monitor', str(covered[0] + 1)]
     covered = tuple(range(len(wall.monitors))) if covered is None else covered
     # An idle guest may have put its displays to sleep; a key press wakes them.
-    target.key(['shift'])
+    if not pod:
+        target.key(['shift'])
     if 'gnome' in ctx.environment['desktop']:
         # After a login Fedora's GNOME opens its overview, which a user leaves first.
         ctx.shell('gdbus call --session --dest org.gnome.Shell --object-path /org/putgd/LabWitness --method org.putgd.LabWitness.HideOverview')
 
-    if 'kde' in ctx.environment['desktop'] and 0 in covered:
+    if not pod and 'kde' in ctx.environment['desktop'] and 0 in covered:
         # Plasma draws its panel over a full-screen window that isn't the active one, unless the panel makes room.
         plasma_panel(ctx, 'dodgewindows')
         scope.defer('panel', lambda: plasma_panel(ctx, 'none'))
@@ -124,14 +135,19 @@ def two_monitors(scope, covered=(0, 1)):
         scope.launch(['python3', '-c', NO_BANNERS], name='no-banners')
     script, output = scope.root + '/pattern.py', scope.root + '/pattern'
     scope.write(script, SOURCE.read_bytes())
-    scope.launch(['python3', script, '--output', output, '--named', *only],
-                 name='pattern',
-                 environment={'GDK_BACKEND': 'x11' if ctx.profile['session'] == 'x11' else 'wayland'})
+    attempt = ['--attempt', scope.token] if pod else []
+    process = scope.launch(['python3', script, '--output', output, '--named', *attempt, *only],
+                           name='pattern',
+                           environment={'GDK_BACKEND': 'x11' if ctx.profile['session'] == 'x11' else 'wayland'})
 
     def read(name):
         reply = ctx.shell('cat ' + output + '/' + name)
         return json.loads(reply['stdout']) if reply['returncode'] == 0 else None
     ready = ctx.wait(lambda: read('ready.json'), 'the monitors show their picture', timeout=20, interval=.5)
+    if pod and (ready.get('pid') != process['pid'] or ready.get('attempt') != scope.token
+                or 'Wayland' not in ready.get('backend', '') or not pattern.geometry_ready(ready['monitors'])
+                or any(m.get('integerScale') != 1 for m in ready['monitors'])):
+        raise RecipeBlocked('the two virtual outputs need separately drawn native fullscreen windows')
     shown = [{k: m[k] for k in ('x', 'y', 'width', 'height')} for m in ready['monitors']]
     if shown != [wall.monitors[head] for head in covered]:
         raise RecipeBlocked('the picture covers ' + json.dumps(shown) + ', the monitors are ' + json.dumps(wall.monitors))
@@ -234,4 +250,6 @@ def two_monitors(scope, covered=(0, 1)):
 
     wall.update(settle=settle, changed_at=changed_at, set=scene, drawn=drawn, solid=solid, pill=pill, difference=difference, expected=expected, move=move, point_at_square=point_at_square, drawn_pointer=drawn_pointer, place=moved)
     settle()
+    if pod:
+        virtual.verify(wall)
     return wall
