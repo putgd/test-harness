@@ -2980,24 +2980,85 @@ PUTGD_POINTER
 
 def _pointer(ctx, name):
     """What the pointer looks like on the screen now, kept four times as large as compared/NAME."""
-    from tools.lab.surface_driver.catalog import image_modules
     ctx.shell('sleep .5')
     read = ctx.shell(POINTER)
     if read['returncode']:
         ctx.blocked('this desktop does not say what the pointer looks like')
     seen = json.loads(read['stdout'])
+    _pointer_picture(ctx, name, seen['size'], seen['argb'])
+    return seen
+
+
+def _pointer_picture(ctx, name, size, argb):
+    from tools.lab.surface_driver.catalog import image_modules
     Image = image_modules()[0]
-    shape = Image.new('RGBA', seen['size'])
-    shape.putdata([(v >> 16 & 255, v >> 8 & 255, v & 255, v >> 24) for v in seen['argb']])
+    shape = Image.new('RGBA', size)
+    shape.putdata([(v >> 16 & 255, v >> 8 & 255, v & 255, v >> 24) for v in argb])
     ground = Image.new('RGB', shape.size, (128, 128, 128))
     ground.paste(shape, (0, 0), shape)
     _kept(ctx, name, ground.resize((shape.width * 4, shape.height * 4), Image.NEAREST))
-    return seen
+
+
+def _checks_cursor(ctx, op):
+    from .. import editor_input
+
+    def keep(label, sample):
+        width, height, xhot, yhot, pixels = sample
+        _pointer_picture(ctx, 'pointer-' + label + '.png', (width, height), pixels)
+        ctx.note(f'{label} pointer {width}x{height}, hotspot {xhot},{yhot}')
+
+    def reference(tool, label):
+        point = _point(ctx, op, 470, 80)
+        sample = editor_input.observe_cursor(ctx, op, point, tool)
+        keep(label, sample)
+        return sample
+
+    _tool(ctx, op, 'select')
+    select = reference('select', 'that-selects')
+    _tool(ctx, op, 'blur')
+    draw = reference('blur', 'that-draws')
+    if select == draw:
+        ctx.blocked('the selecting and drawing cursors are indistinguishable')
+    ctx.drag(_point(ctx, op, 340, 20), _point(ctx, op, 600, 140))
+    ctx.wait(lambda: [s['kind'] for s in _inspect(ctx, op)['shapes']] == ['blur'], 'one mark drawn with the mouse')
+    marks = _inspect(ctx, op)['shapes']
+    x, y, w, h = marks[0]['rect']
+    ctx.expect(x + 12 < 470 < x + w - 12 and y + 12 < 80 < y + h - 12, 'the pointer is inside the mark')
+    move = reference('mark', 'on-the-mark')
+    ctx.expect(move != draw, 'the cursor changes over the mark')
+    point = _point(ctx, op, 470, 80)
+
+    def drawing(modified):
+        before, during, after = editor_input.observe_cursor(ctx, op, point, 'mark', modified=modified)
+        label = 'with-ctrl' if modified else 'without-ctrl'
+        keep(label, during)
+        keep('after-' + label, after)
+        if before != move or _inspect(ctx, op)['shapes'] != marks:
+            ctx.blocked('the mark or its pointer changed before comparison')
+        if not modified and (during != move or after != move):
+            ctx.blocked('the unmodified control did not keep the resting cursor')
+        words = 'with Ctrl held on the mark the pointer is the one that draws'
+        with _claim(ctx, 'editor.key-ctrl-cursor', words, 'compared/pointer-' + label + '.png'):
+            ctx.expect(during == draw, words)
+        ctx.expect(after == move, 'the move cursor returns when Ctrl is released without motion')
+
+    ctx.break_here()
+    if _turning(ctx):
+        _without(ctx, lambda: drawing(False), 'Ctrl')
+    drawing(True)
+    _frame(ctx, 'after')
 
 
 @recipe('editor.key-ctrl-cursor', needs=IMAGE, red=_in_turn)
 def ctrl_cursor(ctx):
     """Over a mark the pointer says that a drag moves it. With Ctrl held it is the one that draws, as before the mark was there."""
+    if ctx.target.physical or ctx.host == 'container':
+        from .. import editor_input
+        editor_input.prepare(ctx, editor_input.CURSOR)
+        with _session(ctx) as op:
+            _checks_cursor(ctx, op)
+        _tell(ctx)
+        return
     from tools.lab.surface_driver import pointer_shape
     with _session(ctx) as op:
         spot, away = _point(ctx, op, 470, 80), _point(ctx, op, 100, 260)
