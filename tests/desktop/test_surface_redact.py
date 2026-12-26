@@ -1,6 +1,7 @@
 """Synthetic evidence confinement tests, never real desktop/provider proof."""
 from contextlib import redirect_stderr, redirect_stdout
 import dataclasses
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -289,6 +290,62 @@ class Secrets(unittest.TestCase):
         self.assert_safe(self.out)
         self.assertTrue(json.loads((self.out/'receipt.json').read_text())['secret_scan']['passed'])
 
+
+    @unittest.skipUnless(Image, 'requires python3-pil')
+    def test_secret_recipe_frame_index_can_be_audited_from_disk(self):
+        evidence = self.ctx.evidence
+        expected = {}
+        for name, colour in [('frames/destinations.show_secret/00-after-show.png', 'white'),
+                             ('frames/destinations.show_secret/01-after-hide.png', 'black')]:
+            path = self.out/name
+            metadata = evidence.frame(Image.new('RGB', (12, 10), colour), path, crop=[1, 2, 8, 5])
+            expected[name] = dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                  size=[8, 5], visible_pixels=colour == 'white')
+            self.assertEqual(json.loads((self.out/'frame-masks.json').read_text()), {'frames': expected})
+            # Neither return values nor readers of the in-memory index own the next write.
+            metadata['sha256'] = SESSION
+            evidence.frames[name]['size'][0] = SESSION
+        self.assertEqual(evidence.frames, expected)
+        self.assertTrue(scan_run(self.out)['passed'])
+        Image.new('RGB', (8, 5), 'white').save(path)
+        self.assertFalse(scan_run(self.out)['passed'])
+
+    def test_frame_index_refuses_untrusted_metadata_and_registered_values(self):
+        evidence = self.ctx.evidence
+        name = 'frames/destinations.show_secret/00-after-show.png'
+        digest = '0123456789abcdef' * 4
+        valid = dict(sha256=digest, size=[8, 5], visible_pixels=True)
+        for bad in [dict(valid, extra=SESSION), dict(valid, sha256=SESSION),
+                    dict(valid, sha256=Sensitive(digest)), dict(valid, sha256=digest + '\n'),
+                    dict(valid, sha256=digest.upper()), dict(valid, visible_pixels=1),
+                    dict(valid, visible_pixels=SESSION), {'sha256': digest, 'size': [8, 5]},
+                    *(dict(valid, size=size) for size in ([1], [1, 2, 3], [True, 5], [1, 0],
+                                                         [1, 2**31], [1., 5], [1, SESSION], (1, 2)))]:
+            with self.subTest(bad=bad), patch('tools.lab.surface_driver.receipts.save_frame', return_value=bad):
+                with self.assertRaisesRegex(ValueError, '^invalid frame metadata$'):
+                    evidence.frame(None, self.out/name)
+        evidence.redactor.remember(Sensitive(digest))
+        with patch('tools.lab.surface_driver.receipts.save_frame', return_value=valid) as save:
+            with self.assertRaisesRegex(ValueError, '^unsafe frame index$'):
+                evidence.frame(None, self.out/name)
+            for path in ('frames/'+digest+'.png', '../outside.png', 'put.gd/shared.png', 'receipt.json'):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, '^unsafe frame path$'):
+                    evidence.frame(None, self.out/path)
+            self.assertEqual(save.call_count, 1)
+        self.assertFalse((self.out/'frame-masks.json').exists())
+        self.assertEqual(evidence.frames, {})
+
+    def test_frame_shaped_values_under_secret_keys_still_redact_in_ordinary_json(self):
+        digest = '0123456789abcdef' * 4
+        forged = dict(sha256=digest, size=[8, 5], visible_pixels=True)
+        name = 'frames/destinations.show_secret/00-after-show.png'
+        path = self.out/'frame-masks.json'
+        write_json(path, {'frames': {name: forged}, 'password': forged, 'token': SESSION})
+        saved = json.loads(path.read_text())
+        for value in (saved['frames'][name], saved['password'], saved['token']):
+            self.assertIs(value['redacted'], True)
+        self.assertNotIn(SESSION, path.read_text())
+        self.assertNotIn(digest, path.read_text())
 
     @unittest.skipUnless(Image, 'requires python3-pil')
     def test_scan_catches_planted_json_logs_png_metadata_and_changed_frames(self):
