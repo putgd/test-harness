@@ -1,12 +1,24 @@
 """Atomic schema-v2 receipt and coverage output; rows come only from ReceiptRow."""
+from copy import deepcopy
 import datetime as dt
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from .api import SCHEMA_VERSION
 from .redact import Redactor, Sensitive, scan_run, save_frame
+
+
+def _valid_frame_metadata(value):
+    """Only the three fields computed from the saved PNG belong in its index."""
+    return (type(value) is dict and all(type(key) is str for key in value)
+            and value.keys() == {'sha256', 'size', 'visible_pixels'}
+            and type(value['sha256']) is str and re.fullmatch('[0-9a-f]{64}', value['sha256']) is not None
+            and type(value['size']) is list and len(value['size']) == 2
+            and all(type(n) is int and 0 < n < 2**31 for n in value['size'])
+            and type(value['visible_pixels']) is bool)
 
 
 class Evidence:
@@ -14,8 +26,13 @@ class Evidence:
     def __init__(self, out):
         self.out = Path(out)
         self.redactor = Redactor()
-        self.frames = {}
+        self._frames = {}
         self.failed_scan = None
+
+    @property
+    def frames(self):
+        """Readers cannot inject records into the next index write."""
+        return deepcopy(self._frames)
 
     def command(self, kind, result):
         # Scripts/argv/stdout/stderr are never included, including on failure.
@@ -30,15 +47,27 @@ class Evidence:
 
     def frame(self, image, path, *, crop=None):
         path = Path(path)
+        relative = path.relative_to(self.out)
+        name = str(relative)
+        if '..' in relative.parts or relative.suffix.lower() != '.png' or self.redactor.text(name) != name:
+            raise ValueError('unsafe frame path')
         self.out.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.out.chmod(0o700)
         metadata = save_frame(image, path, crop=crop)
-        self.frames[str(path.relative_to(self.out))] = metadata
-        write_json(self.out/'frame-masks.json', {'frames': self.frames}, redactor=self.redactor)
+        if not _valid_frame_metadata(metadata):
+            raise ValueError('invalid frame metadata')
+        # A filename such as destinations.show_secret is data, not a field
+        # name. Redact every pair before turning the paths into JSON keys.
+        frames = {**self._frames, name: metadata}
+        safe = dict(self.redactor.safe(list(frames.items())))
+        if safe != frames:
+            raise ValueError('unsafe frame index')
+        _atomic_json(self.out/'frame-masks.json', {'frames': safe})
+        self._frames = safe
         return metadata
 
     def scan(self):
-        result = scan_run(self.out, frames=self.frames, literals=self.redactor.audit_literals,
+        result = scan_run(self.out, frames=self._frames, literals=self.redactor.audit_literals,
                           quarantine=True, hosts=self.redactor.link_hosts)
         if not result['passed']:
             if self.failed_scan:
@@ -79,7 +108,11 @@ def stamp():
 
 
 def write_json(path, value, *, redactor=None):
-    value = (redactor or Redactor()).safe(value)
+    _atomic_json(path, (redactor or Redactor()).safe(value))
+
+
+def _atomic_json(path, value):
+    """Persist an already redacted value."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
