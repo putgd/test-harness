@@ -156,8 +156,25 @@ def _visible(ctx, name):
                and r[0] > -1_000_000 and r[1] > -1_000_000 for node in ctx.accessible({"name": name, "owned": True}))
 
 
-def _expect_rect(ctx, wanted, recording=False):
-    ctx.wait(lambda: _rect(ctx, recording) == wanted, "selector rectangle " + str(wanted))
+def _expect_rect(ctx, wanted, recording=False, *, after=None):
+    # Keep only parsed geometry from this wait. A fresh probe after timeout could see a different selection.
+    last = None
+
+    def matches():
+        nonlocal last
+        observed = _rect(ctx, recording)
+        if observed is not None:
+            last = observed
+        return observed == wanted
+
+    try:
+        ctx.wait(matches, "selector rectangle " + str(wanted))
+    except RecipeFailed as error:
+        if error.expected:
+            step = " after " + after if after else ""
+            detail = "last observed " + str(last) if last is not None else "no rectangle observed"
+            error.args = (str(error) + step + "; " + detail,)
+        raise
     ctx.note("Inspected selector rectangle " + str(wanted))
 
 
@@ -1553,7 +1570,7 @@ def recording_keyboard(ctx):
                 for key, axis, by in arrows + arrows[:2] * more:
                     ctx.keys(prefix + key)
                     rect[axis] += by
-                    _expect_rect(ctx, rect, True)
+                    _expect_rect(ctx, rect, True, after=prefix + key)
                 there()
                 if prefix == "Ctrl+":
                     # GNOME's picker ends after two minutes, less than all these keys take on a busy guest (Ubuntu, 2026-12-23).
