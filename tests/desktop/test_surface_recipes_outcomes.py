@@ -152,6 +152,146 @@ class FileManagerUpload(unittest.TestCase):
             return outcomes._complete_files(SimpleNamespace(ctx=ctx), object(), 'op', wanted)
 
 
+    def test_a_completed_operation_needs_three_uploads_and_three_history_rows(self):
+        with self.assertRaisesRegex(RecipeFailed, '3 selected files make 3 uploads'):
+            self.files_case(items=1)
+        with self.assertRaisesRegex(RecipeFailed, '3 durable result records'):
+            self.files_case(records=1)
+        self.assertEqual(len(self.files_case()), 3)
+
+    def dolphin(self):
+        ctx = self.context('wayland')
+        ctx.profile['file_manager'] = dict(process='dolphin', command=['dolphin', '--new-window'])
+        ctx.geometry.return_value.update(name='fm-aaaaaaaa — Dolphin', window_id='fixture')
+        ctx.keys = Mock()
+        ctx.call = Mock(return_value=dict(operations=[]))
+        ctx.notifications = Mock(return_value=[dict(summary='Upload complete')])
+        ctx.menu = dict(name=outcomes.ENTRY, window='', enabled=True, rect=[489, 270, 185, 26],
+                        coordinate_space='desktop', popup=dict(pid=7, role='menu'))
+        ctx.files = [dict(name=f'fm-aaaaaaaa-{i}.txt', rect=[100*i, 50, 80, 70],
+                          window_id='fixture', window='fm-aaaaaaaa — Dolphin',
+                          coordinate_space='desktop', ancestors=[dict(role='list', rect=[80, 40, 500, 400])],
+                          states=dict(selected=i == 1)) for i in range(1, 4)]
+
+        def accessible(query):
+            self.assertTrue(query['owned'] and query['visible'] and query['showing'])
+            self.assertEqual(query['pid'], 7)
+            return ctx.files + ([ctx.menu] if ctx.click_at.called else [])
+
+        ctx.accessible = Mock(side_effect=accessible)
+        def select_all(key):
+            self.assertEqual(key, 'Ctrl+A')
+            for row in ctx.files:
+                row['states']['selected'] = True
+        ctx.keys.side_effect = select_all
+        return ctx
+
+    def upload_from_dolphin(self, ctx):
+        scope = SimpleNamespace(root='/synthetic', token='a'*32, write=Mock(), defer=Mock(),
+                                launch=Mock(return_value=dict(pid=7)), stop=Mock())
+        with patch.object(outcomes, '_lane', return_value=nullcontext((scope, object()))), \
+             patch.object(outcomes, 'file_manager_notice', return_value='3 links'), \
+             patch.object(outcomes, '_clipboard_reader'), patch.object(outcomes.history, '_wait_window'), \
+             patch.object(outcomes.history, '_new_operation', return_value=dict(id='op')), \
+             patch.object(outcomes.tray, '_notice') as notice, patch.object(outcomes.tray, '_drawn_notice') as drawn, \
+             patch.object(outcomes, '_complete_files') as complete, patch.object(outcomes, '_auto_copy_batch'), \
+             patch.object(outcomes, '_history_rows'), patch.object(outcomes, '_frame'):
+            outcomes.file_manager_upload(ctx)
+        scope.launch.assert_called_once_with(['dolphin', '--new-window', '--select',
+                                              '/synthetic/fm-aaaaaaaa/fm-aaaaaaaa-1.txt'], name='file-manager')
+        notice.assert_called_once_with(ctx, 'Upload complete', '3 links')
+        drawn.assert_called_once_with(ctx, notice.return_value)
+        self.assertEqual(sorted(complete.call_args.args[3]), [r['name'] for r in ctx.files])
+
+    def test_dolphin_waits_for_all_three_then_right_clicks_once_on_a_current_selected_file(self):
+        ctx = self.dolphin()
+        # The first poll after Ctrl+A still sees just the anchor. Only a
+        # second observation sees the change, without another key or click.
+        select_all = ctx.keys.side_effect
+        ctx.keys.side_effect = None
+        def wait(predicate, what, **kwargs):
+            value = predicate()
+            if not value:
+                ctx.keys.assert_called_once_with('Ctrl+A')
+                ctx.click_at.assert_not_called()
+                select_all('Ctrl+A')
+                value = predicate()
+            self.assertTrue(value, what)
+            return value
+        ctx.wait = wait
+        def frame(label):
+            if label == 'file-manager-selection':
+                ctx.files[0] = dict(ctx.files[0], rect=[105, 50, 80, 70])
+        ctx.frame.side_effect = frame
+        self.upload_from_dolphin(ctx)
+        ctx.keys.assert_called_once_with('Ctrl+A')
+        self.assertEqual(ctx.click_at.call_args_list, [call(145, 85, button='right', head=0), call(541, 283, head=0)])
+
+    def test_a_missed_ctrl_a_never_opens_the_menu_or_waits_for_a_banner(self):
+        ctx = self.dolphin()
+        ctx.keys.side_effect = None
+        for row in ctx.files:
+            row['states']['focused'] = True
+        with self.assertRaisesRegex(RecipeFailed, 'all three fixture files after Ctrl'):
+            self.upload_from_dolphin(ctx)
+        ctx.click_at.assert_not_called()
+
+    def test_an_unconfirmed_modifier_stops_before_any_pointer_input(self):
+        ctx = self.dolphin()
+        ctx.keys.side_effect = RecipeBlocked('KWin did not confirm modifier release')
+        with self.assertRaisesRegex(RecipeBlocked, 'modifier release'):
+            self.upload_from_dolphin(ctx)
+        ctx.keys.assert_called_once_with('Ctrl+A')
+        ctx.click_at.assert_not_called()
+
+    def test_dolphin_refuses_ambiguous_or_unrelated_file_rows_before_input(self):
+        for fault in ('duplicate', 'extra', 'wrong name', 'other pane', 'other window', 'wrong title', 'other pid', 'unplaced'):
+            with self.subTest(fault=fault):
+                ctx = self.dolphin()
+                if fault == 'duplicate':
+                    ctx.files.append(ctx.files[0])
+                elif fault == 'extra':
+                    ctx.files.append(dict(ctx.files[0], name='extra.txt'))
+                elif fault == 'wrong name':
+                    ctx.files[1]['name'] += '.bak'
+                elif fault == 'other pane':
+                    ctx.files[1]['ancestors'][0]['rect'][0] += 500
+                elif fault == 'other window':
+                    ctx.files[1]['window_id'] = 'other'
+                elif fault == 'wrong title':
+                    ctx.files[1]['window'] = 'other folder — Dolphin'
+                elif fault == 'other pid':
+                    ctx.geometry.return_value['pid'] = 8
+                else:
+                    ctx.files[1]['rect'] = None
+                with self.assertRaises(RecipeFailed):
+                    self.upload_from_dolphin(ctx)
+                ctx.keys.assert_not_called()
+                ctx.click_at.assert_not_called()
+
+    def test_dolphin_must_keep_the_selection_until_the_upload_click(self):
+        for fault in ('collapsed', 'foreign popup', 'disabled', 'window changed', 'pane changed', 'extra selection'):
+            with self.subTest(fault=fault):
+                ctx = self.dolphin()
+                def frame(label):
+                    if label == 'right-click-menu':
+                        if fault == 'collapsed':
+                            ctx.files[1]['states']['selected'] = False
+                        elif fault == 'foreign popup':
+                            ctx.menu['popup']['pid'] = 8
+                        elif fault == 'disabled':
+                            ctx.menu['enabled'] = False
+                        elif fault == 'window changed':
+                            ctx.geometry.return_value = dict(ctx.geometry.return_value, window_id='replacement')
+                        elif fault == 'pane changed':
+                            ctx.files = [dict(r, ancestors=[dict(role='list', rect=[40, 40, 500, 400])]) for r in ctx.files]
+                        else:
+                            ctx.files.append(dict(ctx.files[0], name='extra.txt'))
+                ctx.frame.side_effect = frame
+                with self.assertRaises(RecipeFailed):
+                    self.upload_from_dolphin(ctx)
+                ctx.click_at.assert_called_once_with(140, 85, button='right', head=0)
+
     def test_a_running_file_manager_goes_first_and_only_the_owned_window_is_used(self):
         ctx = self.context()
         ctx.shell = Mock(side_effect=[dict(returncode=1), dict(returncode=0), dict(returncode=1)])
