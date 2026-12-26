@@ -41,14 +41,18 @@ def download(version):
     return RELEASES + 'download/v%s/putgd-%s-x86_64.AppImage' % (version, version)
 
 
+def _write_page(ctx, feed, version, address, says):
+    text = '<!DOCTYPE html><html><head><title>put.gd %s</title></head><body><h1>%s%s</h1></body></html>' % (version, says, version)
+    file = shlex.quote(feed.root + '/github.com/' + address)
+    ctx.expect(not ctx.shell('mkdir -p -m 700 "$(dirname %s)" && printf %%s %s > %s' % (file, shlex.quote(text), file))['returncode'],
+               "the test's server has its page")
+
+
 def _pages(ctx, feed, *versions):
     """The test's server has a page at both addresses of each version, and it says what it is. The browser for it, still to be started."""
     for version, address, says in ((version, *kind) for version in versions for kind in (
             (notes(version), 'The release notes of put.gd '), (download(version), 'In place of the AppImage of put.gd '))):
-        text = '<!DOCTYPE html><html><head><title>put.gd %s</title></head><body><h1>%s%s</h1></body></html>' % (version, says, version)
-        file = shlex.quote(feed.root + '/github.com/' + address)
-        ctx.expect(not ctx.shell('mkdir -p -m 700 "$(dirname %s)" && printf %%s %s > %s' % (file, shlex.quote(text), file))['returncode'],
-                   "the test's server has its page")
+        _write_page(ctx, feed, version, address, says)
     return default_browser(ctx, 'firefox', comes_forward=True, stand_in={GITHUB: feed.url + 'github.com/'})
 
 

@@ -3545,7 +3545,7 @@ def layout(query):
             rows.append({'id': w['window_id'], 'title': w['name'], 'pid': w['pid'], 'process': process_name(w['pid']),
                          'owned': bool(w['pid'] and owned(w['pid'])),
                          'rect': [frame['x'], frame['y'], frame['width'], frame['height']],
-                         'stack': rank.get(top), 'minimized': w['states']['minimized']})
+                         'stack': rank.get(top), 'minimized': w['states']['minimized'], 'focus': w['states']['active']})
         return {'windows': rows, 'coordinate_space': 'framebuffer'}
     for w in compositor_windows(query.get('compositor'))['windows']:
         if w.get('frame') is None:
@@ -3555,7 +3555,7 @@ def layout(query):
         rows.append({'id': str(w['id']), 'title': w.get('title') or '', 'pid': pid, 'process': process_name(pid) if pid else None,
                      'owned': bool(pid and owned(pid)), 'rect': list(w['frame']),
                      'stack': w.get('stack'), 'minimized': bool(w.get('minimized') or w.get('hidden')),
-                     'layer': w.get('layer')})
+                     'layer': w.get('layer'), 'focus': w.get('focus')})
     return {'windows': rows, 'coordinate_space': 'logical'}
 
 

@@ -341,6 +341,12 @@ def prove_disposable(target, placement, details=None):
 
 def discover(pattern, recipe_dir=None):
     patterns = [p for p in pattern.split(',') if p]
+    from tools.lab.surface_driver.fixtures.checks_links import ABOUT
+    if recipe_dir is None and ABOUT in patterns:
+        from tools.lab.surface_driver.recipes.about_website import PAGE_TRIAL
+        if pattern != ABOUT:
+            raise RecipeBlocked('the public website needs a separate, exact page-load trial')
+        return [PAGE_TRIAL]
     if recipe_dir is None and any(p.startswith('scroll_pane.') for p in patterns):
         if not all(p in PANE_TRIALS for p in patterns):
             raise RecipeBlocked('choose only exact #2706 trial names in a private run')
@@ -358,10 +364,11 @@ def discover(pattern, recipe_dir=None):
 
 
 def validate_recipes(recipes):
+    from tools.lab.surface_driver.recipes.about_website import PAGE_TRIAL
     model = json.loads((ROOT/'tools/lab/surface_map/model.json').read_text())
     known = {i['id'] for i in model['interactions']}
     for recipe in recipes:
-        if not recipe.interactions and not recipe.checks and recipe is not PANE_TRIALS.get(recipe.name):
+        if not recipe.interactions and not recipe.checks and recipe is not PANE_TRIALS.get(recipe.name) and recipe is not PAGE_TRIAL:
             raise ValueError(recipe.name+': recipe names neither an interaction nor a check')
         if any(i not in known for i in recipe.interactions):
             raise ValueError(recipe.name+': recipe names an unknown interaction')
@@ -851,6 +858,12 @@ def main(argv=None):
         if args.boat_cli:
             environment['placement_details']['boat_cli'] = args.boat_cli
         guard_target(args,target)
+        from tools.lab.surface_driver.fixtures import checks_links
+        local_browser = args.host == 'container' or args.placement == 'native' or args.recipes == checks_links.ABOUT
+        if local_browser and any(r.name in checks_links.RECIPES for r in recipes):
+            if len(recipes) != 1 or args.recipes != recipes[0].name:
+                raise RecipeBlocked('the browser needs one named checks job')
+            checks_links.guard(args, target, args.recipes)
         if args.host == 'container':
             from tools.lab.surface_driver.fixtures import checks_keyring
             if any(r.name == checks_keyring.RECIPE for r in recipes):

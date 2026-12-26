@@ -87,8 +87,9 @@ def evidence(folder, done):
 
 
 def private_trial(attempts):
-    """Pane calibration runs are local diagnostics, including when they use a published app."""
-    return any(done['recipe'].startswith('scroll_pane.') for done in attempts)
+    """Partial About and pane trials stay private even when they use a published app."""
+    return any(done['recipe'].startswith('scroll_pane.') or done['recipe'] == 'about_website.website_page'
+               for done in attempts)
 
 
 def rows(folder, looks=proven.signed):
