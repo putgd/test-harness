@@ -1042,26 +1042,45 @@ class DriverContext(Context):
                 if self._press_open or not self.target.physical:
                     self._release_pointer(last[0],w,h,button,head)
 
+    def _stroke_canvas(self, points):
+        """Resolve the live canvas against this editor, retaining its AT-SPI identity across hover."""
+        editor = self.geometry('editor')
+        pid, wid = editor.get('pid'), editor.get('window_id')
+        if type(pid) is not int or pid <= 0 or not wid:
+            raise RecipeBlocked('cannot identify the editor for the stroke')
+        row = self._live_control('text:Image being edited', 'editor', editor, [])
+        popup = row.get('popup', True)  # The probe reports None for an ordinary child.
+        rect = row.get('rect')
+        if (type(row.get('pid')) is not int or row['pid'] != pid or row.get('window_id') != wid
+                or row.get('owned') is not True or (popup is not None and popup is not False)
+                or row.get('coordinate_space') != 'desktop' or row.get('name') != 'Image being edited'
+                or not row.get('a11y_bus') or not row.get('a11y_path')
+                or not isinstance(rect, (list, tuple)) or len(rect) != 4
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in rect)):
+            raise RecipeBlocked('cannot identify the owned editor canvas')
+        # The pointer tolerance is one logical pixel. Keep it inside the canvas along every segment.
+        left, top, width, height = rect
+        for px, py in points:
+            x, y = self._global_point(px, py, 0)
+            if not (left + 1 <= x <= left + width - 1 and top + 1 <= y <= top + height - 1):
+                raise RecipeBlocked('stroke outside the owned editor canvas')
+        return editor, (pid, wid, row['a11y_bus'], row['a11y_path'], row.get('role'), tuple(rect))
+
     def _kwin_stroke(self, start, end, through, steps, width, height):
         # A VNC move can leave the cursor on the toolbar. Keep the same EIS
         # device from verified arrival through button-up, even on interruption.
-        editor = self.geometry('editor')
-        if not editor.get('window_id') or not editor.get('pid'):
-            raise RecipeBlocked('cannot identify the editor for the stroke')
-        canvas = self.geometry('editor.canvas')
-        if canvas.get('pid') != editor['pid'] or any(
-                not (canvas['x'] <= x < canvas['x'] + canvas['width']
-                     and canvas['y'] <= y < canvas['y'] + canvas['height']) for x, y in (start, *through, end)):
-            raise RecipeBlocked('stroke outside the owned editor canvas')
+        points = (start, *through, end)
+        editor, original = self._stroke_canvas(points)
         self._verify_pointer(*start, 0, editor)
-        if self.geometry('editor.canvas') != canvas:
+        editor, current = self._stroke_canvas(points)
+        if current != original:
             raise RecipeBlocked('editor canvas changed before the stroke')
         self._guard(point=self._global_point(*start, 0), geometry=editor, looks_only=True)
         self._still_at(*start, 0, editor)
         with self.target.kwin_buttons(), armed(self.review):
             try:
                 self._press(*start, width, height, 'left', 0)
-                self._kwin_stroke_motion(editor, (start, *through, end), steps)
+                self._kwin_stroke_motion(editor, points, steps)
             finally:
                 if self._press_open:
                     # EIS releases in place, without a motion packet.
