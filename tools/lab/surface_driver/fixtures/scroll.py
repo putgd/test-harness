@@ -19,7 +19,7 @@ import tempfile
 import time
 
 from .. import leftovers
-from ..api import DriverFailed, Frame, RecipeBlocked, RecipeFailed
+from ..api import DriverFailed, Frame, RecipeBlocked, RecipeFailed, beside_the_failure
 from ..critical import armed
 from .scroll_ruler import Layout, paint, score
 
@@ -107,6 +107,11 @@ class Scroll:
         for name, path in PROGRAMS.items():
             scope.write(f"{self.folder}/{name}", path.read_bytes())
         self.show(app, rows=rows, width=width, height=height, header=header, footer=footer, left=left, top=top, **look)
+        if look.get("chat"):
+            # This capture is entirely automatic. Never click to recover
+            # focus or clear a foreign window over the private kiosk.
+            self.own_windows = leftovers.windows(self.ctx)
+            return self.state()
         scope.launch(["python3", self.folder + "/scroll_host.py", "hand", self.folder], name="hand")
         scope.defer("the hand", self._drop_hand, priority=50)
         self._soon("hand-done.json", 10, "the test mouse could not be created")
@@ -302,6 +307,11 @@ print(json.dumps({'app':app,'command':command,'folder':str(folder)}))
         argv = [*kind, "--new-instance", "--profile", folder["folder"], url] if app == "firefox" else [
             "--user-data-dir=" + folder["folder"], *CHROMIUM,
             *(["--start-maximized", "--app=" + url] if self.spec.get("window") else ["--kiosk", url])]
+        if self.spec.get("chat"):
+            if app == "chrome":
+                argv.insert(0, "--ozone-platform=wayland")
+            return self.scope.launch(self._native(folder["command"] + argv), name=f"browser{self.shown}",
+                                     environment={"MOZ_ENABLE_WAYLAND": "1"})
         return self.scope.launch(self._native(folder["command"] + argv), name=f"browser{self.shown}")
 
     def _drop_profile(self):
@@ -496,10 +506,11 @@ t.write_text(TEXT);t.replace(p)
         try:
             self.ctx.expect(right, what if right else f"{what} ({seen})" if seen else what)
         except RecipeFailed as failure:
-            log = self.lines("scroll", *PLACED)
-            failure.issue = None if self.ctx.broken else known or stopped_itself(log, self.view, self.rect)
-            (self.ctx.out / "scroll.log").write_text("\n".join(log) + "\n")
-            self.ctx.note("put.gd's log: " + " | ".join(line[-200:] for line in log[-25:]))
+            with beside_the_failure(self.ctx, "scroll diagnostics"):
+                log = self.lines("scroll", *PLACED)
+                failure.issue = None if self.ctx.broken else known or stopped_itself(log, self.view, self.rect)
+                (self.ctx.out / "scroll.log").write_text("\n".join(log) + "\n")
+                self.ctx.note("put.gd's log: " + " | ".join(line[-200:] for line in log[-25:]))
             raise
 
     def misses(self, seen):
@@ -539,7 +550,7 @@ t.write_text(TEXT);t.replace(p)
                 self.expect(False, what, "it is " + self.describe(view), known)
             time.sleep(.15)
 
-    def by_itself(self, *, quiet=30, limit=150):
+    def by_itself(self, *, quiet=30, limit=150, guard=None):
         """put.gd scrolls alone. Returns when the capture ended, or stopped getting anywhere.
 
         QUIET seconds: at the end of a page put.gd first makes sure that nothing moves any more. Once that took it more than
@@ -552,6 +563,8 @@ t.write_text(TEXT);t.replace(p)
                 if time.monotonic() - since > 5:
                     self.ctx.note("the capture ended %.0f s after the page had last moved" % (time.monotonic() - since))
                 return view
+            if guard:
+                guard()
             height = (view.get("result") or {}).get("height") or view.get("height") or 0
             place = (height, self.poll()["state"]["y"], view["state"], view.get("activity"))
             if place != tall:
@@ -945,7 +958,7 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         """The page gets a click given where the bar was."""
         x, y = self.beside_buttons()
         before = self.state()["clicks"]
-        self.ctx.click_drawn(x, y, 0, lambda _image: True)
+        self.ctx.click_drawn(x, y, 0, getattr(self, "click_guard", lambda _image: True))
         deadline = time.monotonic() + 3
         while self.state()["clicks"] == before and time.monotonic() < deadline:
             time.sleep(.15)
@@ -984,8 +997,11 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         """IMAGE, a picture of the whole screen that was already looked at, as evidence."""
         path = self.ctx.out / "frames" / self.ctx.recipe.name / f"{len(self.ctx.frames):02d}-{label.replace(' ', '-')}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.ctx.evidence.frame(image, path)
-        self.ctx.frames.append(Frame(label, str(path.relative_to(self.ctx.out))))
+        metadata = self.ctx.evidence.frame(image, path)
+        frame = Frame(label, str(path.relative_to(self.ctx.out)))
+        self.ctx.frames.append(frame)
+        if "comparison" in getattr(self.ctx, "environment", {}) and metadata["visible_pixels"]:
+            self.ctx._record_appearance(frame.path, metadata["sha256"])
 
     def saved(self):
         """The image History says was saved, checked against the capture's own checksum."""

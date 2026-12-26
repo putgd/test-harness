@@ -717,7 +717,7 @@ callDBus(RECEIVER, RECEIVER_PATH, "org.putgd.LabWitness", "Report",
 """
 
 
-def kwin_windows(activate=None):
+def kwin_windows(activate=None, *, before_read=None):
     """KWin's own stacking order through a one-shot KWin script, which only reads unless ACTIVATE names a window.
 
     The script reports back over D-Bus to a private receiver name owned by
@@ -757,7 +757,10 @@ def kwin_windows(activate=None):
         except dbus.DBusException:
             identifier = int(scripting.loadScript(path, signature='s'))  # older one-argument form
         script = bus.get_object('org.kde.KWin', '/Scripting/Script%d' % identifier)
-        dbus.Interface(script, 'org.kde.kwin.Script').run()
+        reader = dbus.Interface(script, 'org.kde.kwin.Script')
+        if before_read is not None:
+            before_read()
+        reader.run()
         GLib.timeout_add(3000, loop.quit)
         loop.run()
     finally:
