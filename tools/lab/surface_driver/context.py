@@ -93,7 +93,7 @@ class DriverContext(Context):
             self._input_poisoned = True  # An earlier recipe's release never completed.
         self.recipe, self.broken, self.proved = recipe, False, []
         self._missed = self._told = None   # what selectors._in_turn left out, in the check before this one
-        for kept in ('_left_out', '_slip', '_tray_other_colours', '_tray_by_pixels', '_tray_drawn', '_tray_rows_drawn', '_tray_pattern', '_file_limit'):
+        for kept in ('_left_out', '_slip', '_tray_other_colours', '_tray_by_pixels', '_tray_drawn', '_tray_rows_drawn', '_tray_pattern', '_gnome_tray', '_file_limit'):
             self.__dict__.pop(kept, None)   # and what else it noted about its own run
         self.profile.update(self._tier1_policy if recipe is None or recipe.name.startswith('outcomes') else self._map_policy)
         self._current_window, self._popup, self._input_head = None, None, 0
@@ -1501,10 +1501,22 @@ asyncio.run(main())
             time.sleep(.1)
         return node
 
-    def _desktop_guard(self, node, point, *, keep_banners=False):
+    def _desktop_guard(self, node, point, *, keep_banners=False, gnome_tray=None):
         failure = self.shell_failure(full=False)
         if failure:
             raise RecipeBlocked(failure, issue=814)
+        if gnome_tray is not None:
+            if (self.host != 'container' or self.placement != 'native' or self.destination != 'local'
+                    or self.desktop != 'ubuntu-gnome-x11' or self.profile.get('session') != 'x11'
+                    or self.recipe.name not in self.profile.get('tray', {}).get('gnome_panel_recipes', ())):
+                raise RecipeBlocked('GNOME X11 tray witness requires the native desktop')
+            witness = self._probe('foreground', dict(desktop_node=node, point=point, gnome_tray=gnome_tray))
+            if (witness.get('ok') is not True or witness.get('backend') != 'gnome-x11-tray'
+                    or not witness.get('source') or not witness.get('actor')):
+                raise RecipeBlocked('GNOME tray ' + gnome_tray['part'] + ' refused at %s: %s' %
+                                    (point, witness.get('obscuring_window', 'unverified panel owner')))
+            gnome_tray['source'] = witness['source']
+            return witness['actor']
         def probe():
             return self._probe('foreground', {'desktop_node':node,'point':point,
                                'compositor_script':self.profile.get('focus',{}).get('compositor_script'),
@@ -1521,7 +1533,7 @@ asyncio.run(main())
         if not witness.get('ok'):
             raise DriverFailed('desktop input is obscured by '+repr(witness.get('obscuring_window','unknown window')))
 
-    def _accessible_pointer(self, query, button, node=None, *, wheel=None):
+    def _accessible_pointer(self, query, button, node=None, *, wheel=None, gnome_tray=None):
         """Real pointer input to one visible desktop node, with a fresh hit-test.
 
         This is for desktop-drawn content (notifications/tray/browser), not a
@@ -1532,7 +1544,7 @@ asyncio.run(main())
         """
         if self._input_poisoned or self._press_open:
             raise RecipeBlocked('input release was not confirmed; further input is withheld for this run')
-        # Only notification_action passes a resolved node, and its target is a banner.
+        # Resolved banner and panel targets must survive the guard without screen clearing.
         keep_banners = node is not None
         if node is None:
             if not any(k in query for k in ('pid','application','owned')):
@@ -1546,12 +1558,25 @@ asyncio.run(main())
             node = nodes[0]
         x,y,w,h = node['rect']
         point = (x+w/2,y+h/2)
-        self._desktop_guard(node,point,keep_banners=keep_banners)
+        if gnome_tray is None:
+            self._desktop_guard(node,point,keep_banners=keep_banners)
+        else:
+            # Witness exactly the framebuffer pixel the pointer will use, including for odd widths.
+            point = tuple(map(round, point))
+            actor = self._desktop_guard(node, point, gnome_tray=gnome_tray)
         mapped = self._map_geometry({'x':point[0],'y':point[1], 'coordinate_space':
                                       'framebuffer' if self.profile['session']=='x11' else 'logical'})
         scale = mapped.get('scale',1)
         px,py = (round((point[i]-mapped.get(('screen_x','screen_y')[i],0))*scale) for i in (0,1))
-        if wheel is not None:
+        if gnome_tray is not None:
+            # Moving onto a panel item can open a different menu. Pick again before pressing.
+            width, height = self._dimensions(mapped['head'])
+            if (mapped['head'] != 0 or (px, py) != point or not 0 <= px < width or not 0 <= py < height):
+                raise RecipeBlocked('tray point outside selected head')
+            self.target.pointer(px, py, width, height, head=mapped['head'])
+            self._desktop_guard(node, point, gnome_tray=dict(gnome_tray, positioned=actor))
+            self._pointer_click(px, py, button, mapped['head'], guarded=True, positioned=True)
+        elif wheel is not None:
             for index in range(abs(wheel)):
                 if index:
                     self._desktop_guard(node,point,keep_banners=keep_banners)

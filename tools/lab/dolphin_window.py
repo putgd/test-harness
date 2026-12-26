@@ -166,12 +166,13 @@ def inspect_window(root, pid, names):
         raise RuntimeError("Dolphin has not opened the fixture")
     frame, items = locate(pid, names)
 
-    def guard(parked=True):
+    def guard(parked=True, *, before_read=None):
         if (not window.isUrlOpen(uri) or not frame.has_state("active")
                 or not items.has_state("showing") or items.childCount != len(names)):
             raise RuntimeError("fixture list gone or no longer active")
         local = items.window_extents()
-        return pointer(kwin_windows(), pid, w["id"], local, parked)
+        snapshot = kwin_windows() if before_read is None else kwin_windows(before_read=before_read)
+        return pointer(snapshot, pid, w["id"], local, parked)
 
     return w, items, guard
 
