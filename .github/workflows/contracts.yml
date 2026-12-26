@@ -19,4 +19,5 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-pil
+          /usr/bin/python3 -B -m unittest tests.desktop.test_dolphin_scroll
           /usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice

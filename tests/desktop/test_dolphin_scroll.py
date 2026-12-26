@@ -1,16 +1,29 @@
 """Offline #2822 tests. No session, display, or input devices."""
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PIL import Image, ImageDraw, ImageFont
 
 from tools.lab import dolphin_scroll as d, dolphin_window as w
+from tools.lab.desktop_input import NoInput
+
+
+class Clock:
+    now = 0.
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
 
 
 class Fixture(unittest.TestCase):
@@ -18,6 +31,8 @@ class Fixture(unittest.TestCase):
         root = d.prepare()
         self.addCleanup(shutil.rmtree, root)
         d.verify_folder(root)
+        self.assertTrue((root / "archive").is_dir())
+        self.assertEqual((root / "archive").stat().st_mode & 0o077, 0)
         files = sorted((root / "files").iterdir())
         self.assertEqual([f.name for f in files], [f"{i:04d} Test file.txt" for i in range(200)])
         self.assertEqual({f.stat().st_size for f in files}, {15})
@@ -27,27 +42,32 @@ class Fixture(unittest.TestCase):
             d.verify_folder(root)
 
     def test_absolute_wheel_timing(self):
-        now = [0.]
+        clock = Clock()
         seen = []
 
-        def advance(seconds):
-            now[0] += seconds
-
         def wheel(direction):
-            seen.append((round(now[0] - .35, 9), direction))
-            advance(.012)
+            seen.append((round(clock() - .35, 9), direction))
+            clock.advance(.012)
 
-        self.assertEqual(d.replay(wheel, lambda: None, lambda: now[0], advance), 0)
+        self.assertEqual(d.replay(wheel, lambda: None, clock, clock.advance), 0)
         self.assertEqual(seen, [tuple(event) for event in d.REPLAY])
         self.assertEqual(len(seen), 77)
         self.assertEqual([i for i, (_, sign) in enumerate(seen) if sign == 1], [7, 8])
-        self.assertAlmostEqual(now[0], .35 + 22.28274568 + .012 + .55)
+        self.assertAlmostEqual(clock(), .35 + 22.28274568 + .012 + .55)
+
+    def test_stalled_guard_stops_before_dispatch(self):
+        clock = Clock()
+        wheel = Mock()
+        with self.assertRaisesRegex(ValueError, "dispatch"):
+            d.replay(wheel, lambda: clock.advance(.025), clock, clock.advance)
+        wheel.assert_not_called()
 
     def test_stop_before_next_pulse_on_focus_loss(self):
         guard = Mock(side_effect=[None, RuntimeError("lost focus")])
         wheel = Mock()
+        clock = Clock()
         with self.assertRaisesRegex(RuntimeError, "lost focus"):
-            d.replay(wheel, guard, lambda: 0., lambda delay: None)
+            d.replay(wheel, guard, clock, clock.advance)
         wheel.assert_called_once_with(-1)
 
     def test_no_desktop_by_default(self):
@@ -55,13 +75,56 @@ class Fixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "lab pod"):
                 d.target(Path("/tmp"), 1)
 
-    def test_reject_upload_route(self):
-        with patch.object(d, "call", side_effect=[
-            {"available": True, "frames": "kde-screencast"},
-            {"document": {"actions": {"scroll": {"destination": "default"}}}},
-        ]):
-            with self.assertRaisesRegex(ValueError, "local"):
-                d.local_session()
+    def test_standalone_requires_this_private_archive_before_input(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(d, "target"), \
+                patch("tools.lab.desktop_input.Plasma") as mouse:
+            root = Path(folder)
+            archive = root / "archive"
+            archive.mkdir(mode=0o700)
+            storage = dict(root=str(archive), keepUploads=True,
+                           folders=dict.fromkeys(("images", "videos", "text", "other")))
+            scroll = {"destination": "local"}
+            replies = [{"available": True, "frames": "kde-screencast"},
+                       {"document": {"archive": storage, "actions": {"scroll": scroll}}}]
+            with patch.object(d, "call", side_effect=replies) as api:
+                d.local_session(root)
+                self.assertEqual(api.call_args_list, [call("scroll.capabilities"), call("settings.get")])
+            with patch.dict(scroll, destination="default"), patch.object(d, "call", side_effect=replies), \
+                    self.assertRaisesRegex(ValueError, "local"):
+                d.capture(root, "new", 1)
+            for change in (dict(root=folder), dict(keepUploads=False), dict(keepUploads=1),
+                           dict(folders=dict(storage["folders"], images=folder))):
+                with self.subTest(change=change), patch.dict(storage, change), \
+                        patch.object(d, "call", side_effect=replies), self.assertRaisesRegex(ValueError, "private"):
+                    d.capture(root, "new", 1)
+            (archive / "images").symlink_to(root)
+            with patch.object(d, "call", side_effect=replies), self.assertRaisesRegex(ValueError, "private"):
+                d.capture(root, "new", 1)
+            mouse.assert_not_called()
+
+    def test_blockers_are_never_reported_as_capture_failures(self):
+        for error in (NoInput("input"), Exception("desktop service"), TypeError("bad result")):
+            with self.subTest(error=error), patch("sys.argv", ["fixture", "fresh"]), \
+                    patch.object(d, "fresh", side_effect=error), patch("sys.stderr", new_callable=io.StringIO) as log, \
+                    self.assertRaises(SystemExit) as exit_status:
+                d.main()
+            self.assertEqual(exit_status.exception.code, 2)
+            self.assertIn(f"Unusable run: {error}", log.getvalue())
+
+    def test_failed_cancel_and_close_preserve_stop_error(self):
+        replies = [{"id": "own", "driver": "user", "state": "ready", "rect": d.RECT},
+                   {"driver": "user", "state": "capturing"},
+                   RuntimeError("stop failed"), RuntimeError("cancel failed")]
+        with tempfile.TemporaryDirectory() as root, patch.object(d, "target"), patch.object(d, "local_session"), \
+                patch.object(d, "screen"), patch.object(d, "check_start"), patch.object(d, "replay"), \
+                patch("tools.lab.desktop_input.Plasma") as mouse, patch.object(d, "call", side_effect=replies) as api, \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            mouse.return_value.close.side_effect = NoInput("close failed")
+            with self.assertRaisesRegex(RuntimeError, "stop failed"):
+                d.capture(Path(root), "new", 1)
+            self.assertEqual(api.call_args_list[-2:], [call("scroll.stop", id="own"), call("scroll.cancel", id="own")])
+            self.assertIn("cancel failed", log.getvalue())
+            self.assertIn("close failed", log.getvalue())
 
     def test_lost_focus_cancels_only_this_manual_session(self):
         guard = Mock(side_effect=[None, None, RuntimeError("lost focus")])
@@ -135,9 +198,39 @@ class Window(unittest.TestCase):
             self.desktop["windows"].append(dict(pid=42, normal=False, minimized=False, stack=3,
                                                 frame=[990, 460, 50, 50]))
         events = []
+        clock = Clock()
         with self.assertRaisesRegex(RuntimeError, "covers"):
-            d.replay(wheel, self.guard, lambda: 0., lambda delay: None, events=events)
+            d.replay(wheel, self.guard, clock, clock.advance, events=events)
         self.assertEqual(len(events), 1)
+
+    def test_one_pixel_of_header_or_status_bar_must_be_clear(self):
+        popup = dict(pid=42, normal=False, minimized=False, stack=2)
+        self.desktop["windows"].append(popup)
+        for y in (101, 130, 976, 1005):
+            popup["frame"] = [1717, y, 1, 1]
+            with self.subTest(y=y), self.assertRaisesRegex(RuntimeError, "covers"):
+                self.guard()
+        for y in (100, 1006):
+            popup["frame"] = [1717, y, 1, 1]
+            self.assertEqual(self.guard(), w.POINTER)
+
+    def test_content_must_include_status_bar_and_full_width(self):
+        for width, height in ((1642, 923), (1642, 952), (1589, 953)):
+            self.window["content"] = [128, 53, width, height]
+            with self.assertRaisesRegex(RuntimeError, "content"):
+                self.guard()
+
+    def test_launch_isolates_state_and_cache_too(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path, "read_text", return_value="[General]"), \
+                patch.object(w.subprocess, "Popen") as launch, \
+                patch.dict(os.environ, XDG_STATE_HOME="/outside", XDG_CACHE_HOME="/outside"):
+            root = Path(folder)
+            w.launch(root, d.NAMES[0])
+            env = launch.call_args.kwargs["env"]
+            for name in ("config", "data", "state", "cache"):
+                self.assertEqual(env[f"XDG_{name.upper()}_HOME"], str(root / name))
+                self.assertTrue((root / name).is_dir())
+            self.assertEqual(os.environ["XDG_STATE_HOME"], "/outside")
 
     def test_no_reuse_or_setting_changes_on_an_existing_desktop(self):
         with patch.object(w, "pod"), patch.object(w, "kwin_windows", return_value=self.desktop), \
@@ -150,7 +243,8 @@ class Window(unittest.TestCase):
             {"available": True, "frames": "kde-screencast"}, {"metadata": {"observedRevision": "r"}},
             {}, {"document": {"archive": {"root": "elsewhere"}}}
         ]) as call, self.assertRaisesRegex(ValueError, "private"):
-            d.local_session(Path(folder))
+            (Path(folder) / "archive").mkdir(mode=0o700)
+            d.local_session(Path(folder), configure=True)
         change = call.call_args_list[2].kwargs
         self.assertEqual(change["expectedRevision"], "r")
         self.assertEqual(change["patch"]["actions"]["scroll"]["destination"], "local")
@@ -167,13 +261,22 @@ class Window(unittest.TestCase):
                 patch.object(d, "capture", side_effect=RuntimeError("lost focus")) as capture, \
                 self.assertRaisesRegex(RuntimeError, "lost focus"):
             d.fresh()
-        route.assert_called_once_with(root)
+        route.assert_called_once_with(root, configure=True)
         verify.assert_called_once_with(root)
         launch.assert_called_once_with(root, "0000 Test file.txt")
         align.assert_called_once_with(root, process, d.NAMES)
         capture.assert_called_once_with(root, "new", 123, guard=guard)
         process.terminate.assert_called_once()
         process.wait.assert_called_once_with(timeout=5)
+
+    def test_terminate_timeout_kills_and_reaps_the_launched_process(self):
+        process = Mock()
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("dolphin", 5), -9]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            d.stop_dolphin(process)
+        self.assertEqual(process.method_calls, [call.poll(), call.terminate(), call.wait(timeout=5),
+                                                call.kill(), call.wait(timeout=5)])
 
     def test_no_input_with_service_account_mount(self):
         with patch.object(Path, "read_text", return_value="kubernetes"), \
@@ -207,12 +310,13 @@ class Images(unittest.TestCase):
         self.start.save(self.out / "start.png")
         self.end.save(self.out / "end.png")
         (self.out / "events.json").write_text(json.dumps([[t, sign, t] for t, sign in d.REPLAY]))
+        (self.out / "timing.json").write_text('{"maxLateMs": 0}')
 
     def save(self, image, **changes):
         path = self.out / "saved.png"
         image.save(path, compress_level=1)
         view = dict(state="done", endReason="done", scrolledBy="user", truncated=False,
-                    mismatched=0, rect=d.RECT, driver="user",
+                    mismatched=0, orderUnsure=0, rect=d.RECT, driver="user",
                     endedLost=False, reachedEnd=False, result={"sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
         view.update(changes)
         (self.out / "inspect.json").write_text(json.dumps(view))
@@ -220,6 +324,25 @@ class Images(unittest.TestCase):
     def test_complete(self):
         self.save(self.page)
         self.assertEqual(d.check(self.out)["problems"], [])
+
+    def test_uncertain_order_fails_even_with_complete_image(self):
+        self.save(self.page, orderUnsure=1)
+        result = d.check(self.out)
+        self.assertEqual(result["problems"], ["orderUnsure"])
+        self.assertEqual(result["orderUnsure"], 1)
+
+    def test_missing_order_or_null_result_is_unusable(self):
+        self.save(self.start)
+        path = self.out / "inspect.json"
+        view = json.loads(path.read_text())
+        del view["orderUnsure"]
+        for row in (view, dict(view, orderUnsure=False), dict(view, orderUnsure=0, result=None)):
+            path.write_text(json.dumps(row))
+            with patch("sys.argv", ["fixture", "check", str(self.out)]), \
+                    patch("sys.stderr", new_callable=io.StringIO) as log, self.assertRaises(SystemExit) as exit_status:
+                d.main()
+            self.assertEqual(exit_status.exception.code, 2)
+            self.assertIn("Unusable run", log.getvalue())
 
     def test_selected_start(self):
         other = self.out.with_name("new")
@@ -286,7 +409,9 @@ class Images(unittest.TestCase):
 
     def test_history_skips_stale_copy_even_with_matching_checksum(self):
         self.save(self.start)
-        path = self.out / "saved.png"
+        path = self.out.parent / "archive/images/scroll.png"
+        path.parent.mkdir(parents=True)
+        (self.out / "saved.png").rename(path)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         record = {"sha256": digest, "operationId": "own", "uploadStatus": "local_only",
                   "local": {"status": "saved", "path": str(path)}}
@@ -294,6 +419,26 @@ class Images(unittest.TestCase):
                 patch.object(d.time, "monotonic", side_effect=[0, 1, 26]), patch.object(d.time, "sleep"):
             with self.assertRaisesRegex(RuntimeError, "no new local file"):
                 d.saved(self.out, digest, path.stat().st_mtime_ns + 1, "own")
+
+    def test_history_requires_the_same_private_archive(self):
+        path = self.out.parent / "other.png"
+        self.start.save(path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        record = {"sha256": digest, "operationId": "own", "uploadStatus": "local_only",
+                  "local": {"status": "saved", "path": str(path)}}
+        with patch.object(d, "call", return_value={"records": [record]}):
+            with self.assertRaisesRegex(ValueError, "private"):
+                d.saved(self.out, digest, 0, "own")
+            actual = self.out.parent / "archive/images/scroll.png"
+            actual.parent.mkdir(parents=True)
+            actual.symlink_to(path)
+            record["local"]["path"] = str(actual)
+            with self.assertRaisesRegex(ValueError, "private"):
+                d.saved(self.out, digest, 0, "own")
+            actual.unlink()
+            path.rename(actual)
+            d.saved(self.out, digest, 0, "own")
+            self.assertEqual((self.out / "saved.png").read_bytes(), actual.read_bytes())
 
     def test_no_credit_for_other_operations_or_uploads(self):
         self.save(self.start)
@@ -315,3 +460,50 @@ class Images(unittest.TestCase):
         path.write_text(json.dumps(events))
         with self.assertRaisesRegex(ValueError, "pulses"):
             d.check(self.out)
+
+    def test_late_and_irregular_dispatches_invalidate_complete_image(self):
+        self.save(self.page)
+        for delay, reported, reason in ((.025, 25, "dispatch"), (.017, 17, "interval"),
+                                        (-.001, 0, "dispatch"), (.010, 0, "timing")):
+            events = [[t, sign, t] for t, sign in d.REPLAY]
+            events[8][2] += delay
+            (self.out / "events.json").write_text(json.dumps(events))
+            (self.out / "timing.json").write_text(json.dumps({"maxLateMs": reported}))
+            with self.subTest(delay=delay), self.assertRaisesRegex(ValueError, reason):
+                d.check(self.out)
+
+    def test_reject_slow_stepping_even_with_matching_summary(self):
+        self.save(self.page)
+        events = [[t, sign, t + i * .1] for i, (t, sign) in enumerate(d.REPLAY)]
+        (self.out / "events.json").write_text(json.dumps(events))
+        (self.out / "timing.json").write_text('{"maxLateMs": 7600}')
+        with patch("sys.argv", ["fixture", "check", str(self.out)]), \
+                patch("sys.stderr", new_callable=io.StringIO) as log, self.assertRaises(SystemExit) as exit_status:
+            d.main()
+        self.assertEqual(exit_status.exception.code, 2)
+        self.assertIn("Unusable run", log.getvalue())
+
+    def test_invalid_dispatch_or_timing_cannot_count_as_zero(self):
+        path = self.out / "events.json"
+        events = json.loads(path.read_text())
+        for invalid in (None, False, "0", float("nan"), float("inf"), events[1][2]):
+            events[0][2] = invalid
+            path.write_text(json.dumps(events))
+            with self.subTest(sent=invalid), self.assertRaisesRegex(ValueError, "dispatch"):
+                d.check_replay(self.out)
+        events[0][2] = 0
+        path.write_text(json.dumps(events))
+        for invalid in ({}, None, {"maxLateMs": False}, {"maxLateMs": float("nan")}):
+            (self.out / "timing.json").write_text(json.dumps(invalid))
+            with self.subTest(timing=invalid), self.assertRaisesRegex(ValueError, "timing"):
+                d.check_replay(self.out)
+
+    def test_recorded_dispatches_round_trip_with_guard_overhead(self):
+        clock = Clock()
+        events = []
+        late = d.replay(lambda sign: clock.advance(.012), lambda: clock.advance(.012345678),
+                        clock, clock.advance, events=events)
+        self.assertEqual(late, 12.346)
+        (self.out / "events.json").write_text(json.dumps(events))
+        (self.out / "timing.json").write_text(json.dumps({"maxLateMs": late}))
+        d.check_replay(self.out)

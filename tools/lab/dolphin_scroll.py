@@ -5,11 +5,13 @@ The fixture never registers a map result. Only 'fresh' and 'capture' use the des
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime
@@ -18,11 +20,11 @@ from zoneinfo import ZoneInfo
 from PIL import Image, ImageChops
 
 from tools.lab import dolphin_window
+from tools.lab.dolphin_window import RECT
 
 NAMES = [f"{i:04d} Test file.txt" for i in range(200)]
 CONTENT = b"Test file data\n"
 STAMP = int(datetime(2026, 12, 21, 12, 42, 39, tzinfo=ZoneInfo("America/Chicago")).timestamp())
-RECT = [300, 101, 1418, 905]
 WIDTH, VIEW = RECT[2:]
 PITCH, HEADER, FOOTER = 52, 30, 30
 HEIGHT = HEADER + len(NAMES) * PITCH + FOOTER
@@ -31,10 +33,15 @@ TRACE = Path(__file__).with_name("dolphin-wheel-replay.json").read_bytes()
 if hashlib.sha256(TRACE).hexdigest() != "0e9499eeebd1d681f4fc72cc096bfcb1245f2f584bba674016cce9dfc8713c21":
     raise ValueError("the recorded 77-pulse wheel trace changed")
 REPLAY = json.loads(TRACE)
+# Allow at most 10% of a 240 ms notch interval for dispatch overhead,
+# and less than one 60 Hz frame of variation between consecutive delays.
+MAX_LATE = .024
+MAX_DRIFT = .016
 
 
 def prepare():
     root = Path(tempfile.mkdtemp(prefix="d28-", dir="/tmp"))
+    (root / "archive").mkdir(mode=0o700)
     folder = root / "files"
     folder.mkdir(mode=0o700)
     for name in NAMES:
@@ -57,20 +64,51 @@ def verify_folder(root):
             raise ValueError(f"fixture changed at {name}")
 
 
+def dispatch_delay(due, sent, previous):
+    if type(sent) not in (int, float) or not due <= sent <= round(due + MAX_LATE, 9):
+        raise ValueError("wheel pulse outside its dispatch window")
+    if previous is not None:
+        last_due, _, last_sent = previous
+        drift = (sent - last_sent) - (due - last_due)
+        if sent <= last_sent or abs(round(drift, 9)) > MAX_DRIFT:
+            raise ValueError("wheel pulse interval changed")
+    return round(sent - due, 9)
+
+
 def replay(wheel, guard, clock=time.monotonic, sleep=time.sleep, *, events=None):
     origin = clock() + .35
     late = 0
+    previous = None
     for offset, direction in REPLAY:
         due = origin + offset
         sleep(max(0, due - clock()))
         guard()
-        sent = clock()
-        late = max(late, sent - due)
+        sent = round(clock() - origin, 9)
+        late = max(late, dispatch_delay(offset, sent, previous))
         wheel(direction)
+        previous = [offset, direction, sent]
         if events is not None:
-            events.append([offset, direction, round(sent - origin, 9)])
+            events.append(previous)
     sleep(.55)
     return round(late * 1000, 3)
+
+
+def check_replay(out):
+    events = json.loads((out / "events.json").read_text())
+    if not isinstance(events, list) or len(events) != len(REPLAY):
+        raise ValueError("missing or extra wheel pulses")
+    previous = None
+    late = 0
+    for event, expected in zip(events, REPLAY):
+        if (not isinstance(event, list) or len(event) != 3 or event[:2] != expected
+                or type(event[0]) not in (int, float) or type(event[1]) is not int):
+            raise ValueError("missing or altered wheel pulses")
+        late = max(late, dispatch_delay(event[0], event[2], previous))
+        previous = event
+    timing = json.loads((out / "timing.json").read_text())
+    reported = timing.get("maxLateMs") if isinstance(timing, dict) else None
+    if type(reported) not in (int, float) or reported != round(late * 1000, 3):
+        raise ValueError("timing.json disagrees with wheel dispatches")
 
 
 def png(path):
@@ -86,15 +124,13 @@ def screen(path):
     """Ask for a complete new framebuffer, never buffered deltas from before the scroll."""
     from tools.lab.rfb import RFB
     view = RFB(5900, pointer=False)
-    try:
+    with cleanup_after(view.close):
         w, h, data = view.frame()
         if (w, h) != (1920, 1080):
             raise ValueError("expected one 1920x1080 output at 100%")
         x, y, width, height = RECT
         Image.frombytes("RGB", (w, h), data, "raw", "BGRX").crop(
             (x, y, x + width, y + height)).save(path)
-    finally:
-        view.close()
 
 
 def call(method, **params):
@@ -106,20 +142,23 @@ def call(method, **params):
     return reply["result"]
 
 
-def local_session(root=None):
+def local_session(root, *, configure=False):
     cap = call("scroll.capabilities")
-    if not cap["available"] or cap["frames"] != "kde-screencast":
+    if cap["available"] is not True or cap["frames"] != "kde-screencast":
         raise ValueError("need Plasma Wayland scrolling capture")
-    if root:
+    archive = root / "archive"
+    if (archive.is_symlink() or not archive.is_dir() or archive.stat().st_uid != os.getuid()
+            or archive.stat().st_mode & 0o077 or (archive / "images").is_symlink()):
+        raise ValueError("need the private archive created by prepare")
+    if configure:
         current = call("settings.get")
-        archive = root / "archive"
-        archive.mkdir(mode=0o700)
         call("settings.patch", expectedRevision=current["metadata"]["observedRevision"],
              patch={"actions": {"scroll": {"destination": "local"}},
                     "archive": {"root": str(archive), "keepUploads": True}})
     settings = call("settings.get")["document"]
-    if root and (settings["archive"]["root"] != str(archive) or not settings["archive"]["keepUploads"]
-                 or any(settings["archive"]["folders"].values())):
+    storage = settings["archive"]
+    if (storage["root"] != str(archive) or storage["keepUploads"] is not True
+            or storage["folders"] != dict.fromkeys(("images", "videos", "text", "other"))):
         raise ValueError("need a private archive without folder overrides")
     if settings["actions"]["scroll"]["destination"] != "local":
         raise ValueError("set the scroll action to local first")
@@ -133,6 +172,9 @@ def saved(out, digest, requested, operation):
             if (record.get("operationId") == operation and record.get("sha256") == digest
                     and record.get("uploadStatus") == "local_only" and local.get("status") == "saved"):
                 path = Path(local["path"])
+                if (path.parent != out.parent / "archive" / "images"
+                        or path.resolve(strict=True) != path or not path.is_file()):
+                    raise ValueError("History file outside the private image archive")
                 if path.stat().st_mtime_ns >= requested:
                     data = path.read_bytes()
                     if hashlib.sha256(data).hexdigest() != digest:
@@ -150,22 +192,45 @@ def target(root, pid):
     return dolphin_window.inspect_window(root, pid, NAMES)[2]
 
 
+@contextmanager
+def cleanup_after(action, *, only_on_error=False):
+    """Cleanup failure invalidates a run, but keep any earlier failure primary."""
+    try:
+        yield
+    except BaseException:
+        try:
+            action()
+        except Exception as error:
+            print(f"Cleanup also failed: {error}", file=sys.stderr)
+        raise
+    else:
+        if not only_on_error:
+            action()
+
+
+def stop_dolphin(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+            raise
+
+
 def fresh():
     dolphin_window.pod()
     if any(w["wm_class"] == "org.kde.dolphin" for w in dolphin_window.kwin_windows()["windows"]):
         raise ValueError("use a fresh desktop without Dolphin")
     root = prepare()
     print(root, flush=True)
-    local_session(root)
+    local_session(root, configure=True)
     process = dolphin_window.launch(root, NAMES[0])
-    try:
+    with cleanup_after(lambda: stop_dolphin(process)):
         guard = dolphin_window.align(root, process, NAMES)
         verify_folder(root)
         return capture(root, "new", process.pid, guard=guard)
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(timeout=5)
 
 
 def capture(root, case, pid, *, guard=None):
@@ -174,13 +239,13 @@ def capture(root, case, pid, *, guard=None):
     automatic = guard is not None
     if not automatic:
         guard = target(root, pid)
-    local_session()
+    local_session(root)
     if case == "used" and (root / "new" / "pid").read_text() != str(pid):
         raise ValueError("use the same Dolphin window after Ctrl+Home")
     out = root / case
     out.mkdir(mode=0o700)
     mouse = Plasma()
-    try:
+    with cleanup_after(mouse.close):
         mouse.prepare_pointer()
         if automatic:
             dolphin_window.park(mouse, guard)
@@ -194,25 +259,18 @@ def capture(root, case, pid, *, guard=None):
         guard()
         session = call("scroll.prepare", driver="user", rect=RECT, maxHeight=20000)
         token = session["id"]
-        try:
+        with cleanup_after(lambda: call("scroll.cancel", id=token), only_on_error=True):
             if session["driver"] != "user" or session["state"] != "ready" or session["rect"] != RECT:
                 raise RuntimeError("manual session not ready")
             started = call("scroll.start", id=token)
             if started["state"] != "capturing" or started["driver"] != "user":
                 raise RuntimeError("manual session did not start")
             events = []
-            try:
+            with cleanup_after(lambda: (out / "events.json").write_text(json.dumps(events, indent=2) + "\n")):
                 late = replay(mouse.wheel, guard, events=events)
-            finally:
-                (out / "events.json").write_text(json.dumps(events, indent=2) + "\n")
             guard()
             screen(out / "end.png")
             call("scroll.stop", id=token)
-        except BaseException:
-            call("scroll.cancel", id=token)
-            raise
-    finally:
-        mouse.close()
     view = call("scroll.inspect", id=token)
     (out / "inspect.json").write_text(json.dumps(view, indent=2) + "\n")
     (out / "timing.json").write_text(json.dumps({"maxLateMs": late}) + "\n")
@@ -305,6 +363,7 @@ def check_terminal(out, reader):
 def check(out):
     if out.name not in ("new", "used"):
         raise ValueError("expected a new or used run directory")
+    check_replay(out)
     reader = check_start(out)
     check_terminal(out, reader)
     view = json.loads((out / "inspect.json").read_text())
@@ -315,12 +374,12 @@ def check(out):
     count = min(len(NAMES), max(0, (image.height - HEADER - FOOTER + PITCH // 2) // PITCH))
     got = reader.names(image, HEADER, count)
     prefix = next((i for i, name in enumerate(got) if name != NAMES[i]), len(got))
-    events = json.loads((out / "events.json").read_text())
-    if [[due, direction] for due, direction, sent in events] != REPLAY:
-        raise ValueError("missing or altered wheel pulses")
-    manual = {"state": "done", "driver": "user", "rect": RECT, "mismatched": 0, "endReason": "done", "scrolledBy": "user", "truncated": False,
+    manual = {"state": "done", "driver": "user", "rect": RECT, "mismatched": 0, "orderUnsure": 0,
+              "endReason": "done", "scrolledBy": "user", "truncated": False,
               "endedLost": False, "reachedEnd": False}
-    problems = [key for key, expected in manual.items() if view.get(key) != expected]
+    if any(type(view.get(key)) is not type(expected) for key, expected in manual.items()):
+        raise ValueError("missing or malformed scroll.inspect fields")
+    problems = [key for key, expected in manual.items() if view[key] != expected]
     if image.height != HEIGHT:
         problems.append("height")
     if got != NAMES:
@@ -328,7 +387,7 @@ def check(out):
     return {"case": out.name, "terminal": "0199", "height": image.height, "prefix": prefix,
             "firstUnexpected": got[prefix] if prefix < len(got) else None,
             "endReason": view.get("endReason"), "foundAgain": view.get("foundAgain"),
-            "mismatched": view.get("mismatched"), "problems": problems}
+            "mismatched": view["mismatched"], "orderUnsure": view["orderUnsure"], "problems": problems}
 
 
 def main():
@@ -342,10 +401,10 @@ def main():
     live.add_argument("pid", type=int)
     commands.add_parser("check").add_argument("out", type=Path)
     args = parser.parse_args()
-    if args.command == "prepare":
-        print(prepare())
-        return 0
     try:
+        if args.command == "prepare":
+            print(prepare())
+            return 0
         if args.command == "fresh":
             out = fresh()
         elif args.command == "capture":
@@ -353,10 +412,12 @@ def main():
         else:
             out = args.out
         result = check(out)
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        print(json.dumps(result))
+        return int(bool(result["problems"]))
+    except Exception as error:
+        # Only a completed check can return 1. D-Bus, AT-SPI and input
+        # failures may come from modules loaded only in a live session.
         parser.exit(2, f"Unusable run: {error}\n")
-    print(json.dumps(result))
-    return int(bool(result["problems"]))
 
 
 if __name__ == "__main__":

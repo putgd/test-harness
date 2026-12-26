@@ -11,6 +11,7 @@ POINTER = [1000, 465]
 # The historical crop starts nine pixels inside the list and ends before
 # the scrollbar. The last 30 px are the full-width status bar.
 LIST = [291, 101, 1458, 875]
+RECT = [300, 101, 1418, 905]
 ROWS = [300, 131, 1418, 845]
 OUTPUT = [0, 0, 1920, 1080]
 
@@ -41,7 +42,11 @@ def launch(root, first):
     props.mkdir(parents=True)
     (props / ".directory").write_text(
         "[Dolphin]\nVersion=4\nViewMode=1\nPreviewsShown=false\nTimestamp=2026,12,24,12,0,0.000\n")
+    state, cache = root / "state", root / "cache"
+    state.mkdir(mode=0o700)
+    cache.mkdir(mode=0o700)
     env = dict(os.environ, XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data),
+               XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(cache),
                QT_QPA_PLATFORM="wayland", QT_QPA_PLATFORMTHEME="kde", QT_FONT_DPI="96",
                TZ="America/Chicago", LANG="en_US.UTF-8", QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
     return subprocess.Popen(["dolphin", "--new-window", "--select", root / "files" / first],
@@ -101,15 +106,20 @@ def pointer(snapshot, pid, identity, local, parked):
     w = owner(snapshot, pid, identity)
     if global_rect(w, local) != LIST:
         raise RuntimeError("Dolphin list moved")
-    # Both ends of the only motion must already lie in our visible rows.
+    # The capture includes the header and status bar, even though neither
+    # is a safe place to start the pointer motion.
+    x, y, width, height = RECT
+    left, top, wide, high = w["content"]
+    if not (left <= x and top <= y and left + wide >= x + width and top + high >= y + height):
+        raise RuntimeError("Dolphin content does not contain the capture")
     # Reject even partial overlaps, including popups of the same process.
-    x, y, width, height = ROWS
     for other in snapshot["windows"]:
         if other["stack"] <= w["stack"] or other["minimized"]:
             continue
         a, b, c, d = other["frame"]
         if a < x + width and b < y + height and a + c > x and b + d > y:
             raise RuntimeError("another surface covers the Dolphin list")
+    x, y, width, height = ROWS
     pos = snapshot["cursor"]
     if not pos or not (x <= pos[0] < x + width and y <= pos[1] < y + height):
         raise RuntimeError("pointer outside the Dolphin list")
