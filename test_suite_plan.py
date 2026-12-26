@@ -48,7 +48,9 @@ class SuitePlanTests(unittest.TestCase):
         self.assertIn('outcomes.region_upload', self.local)
         self.assertIn('editor.undo', self.local)  # has a separate red callback
         self.assertEqual('physical', self.recipes['monitors.capture_monitor']['category'])
-        for name in ('core_demo.text_tool', 'events.update_links', 'tray.locked_session',
+        for name in ('update_browser.update_links', 'update_browser.update_notification'):
+            self.assertEqual('gated', self.recipes[name]['category'])
+        for name in ('core_demo.text_tool', 'tray.locked_session',
                      'history.blocked_cli_launcher_background', 'links.history_copy_link',
                      'scroll.real_pages', 'outcomes_live.s3_region_upload', 'text.redact_runaway',
                      'update_buttons.open_updater', 'upload_limit.upload_limit', 'recording_long.whole_screen'):
@@ -57,6 +59,16 @@ class SuitePlanTests(unittest.TestCase):
         for name in self.local:
             self.assertEqual(['local'], self.recipes[name]['destinations'])
             self.assertTrue(0 < self.recipes[name]['timeout'] <= planner.MAX_SECONDS)
+
+    def test_missing_container_fixtures_remain_in_the_untested_inventory(self):
+        for name in ('editor.tool_line', 'editor.mouse_pan', 'history.edit_chooser_failure',
+                     'dialogs.failure_strip_portal'):
+            self.assertEqual(self.recipes[name]['category'], 'unported')
+            self.assertNotIn(name, self.local)
+        suffix = run.discover('tray.shortcut_suffix')[0]
+        for desktop in (MINT, 'nixos-hyprland-wayland'):
+            self.assertEqual(planner.classify(suffix, desktop)[0], 'gated')
+        self.assertEqual(planner.classify(suffix, 'kubuntu-kde-wayland')[0], 'local')
 
     def test_new_or_unbounded_checks_fail_closed(self):
         ordinary = run.discover('editor.undo')[0]

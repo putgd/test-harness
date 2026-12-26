@@ -851,6 +851,12 @@ def main(argv=None):
         if args.boat_cli:
             environment['placement_details']['boat_cli'] = args.boat_cli
         guard_target(args,target)
+        if args.host == 'container':
+            from tools.lab.surface_driver.fixtures import checks_keyring
+            if any(r.name == checks_keyring.RECIPE for r in recipes):
+                if args.recipes != checks_keyring.RECIPE:
+                    raise RecipeBlocked('the locked keyring needs a checks job of its own')
+                checks_keyring.guard(args, target)
         authorized=True
         environment['placement_details'].update(run_id=target.info['id'],lab_profile=target.info['profile'],
                                                  run_directory=str(target.run),session_root=target.root,socket=target.socket,

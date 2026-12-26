@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "notes": "Inventory of every surface and interaction of put.gd for acceptance coverage. Kinds: button, menu-item, field, key, shortcut, gesture, state, cli, mcp, event, edge. `control` names an objectName (or text:LABEL, text-glob:PATTERN, glob:NAME-PATTERN, class:QtClass; one or a list) in the interaction's `capture` state (a name or list of names), falling back to the surface's catalog capture; `keys` are Qt portable key names; `method` is the resident method; `to` is the surface the interaction leads to. Visual applies unless `visual` is false (cli and mcp default to false). `desktops` lists the release matrix. `droppedDesktops` are outside the release matrix. A release record may still name them, and `containerLabel` registers an ID for container results only. Hostless v1 coverage stays unspecified.",
+ "notes": "Inventory of every surface and interaction of put.gd for acceptance coverage. Kinds: button, menu-item, field, key, shortcut, gesture, state, cli, mcp, event, edge. `control` names an objectName (or text:LABEL, text-glob:PATTERN, glob:NAME-PATTERN, class:QtClass; one or a list) in the interaction's `capture` state (a name or list of names), falling back to the surface's catalog capture; `keys` are Qt portable key names; `method` is the resident method; `to` is the surface the interaction leads to. Visual applies unless `visual` is false (cli and mcp default to false). `desktops` lists the release matrix. `droppedDesktops` are outside the release matrix. A release record may still name them unless `containerOnly` is true. `containerLabel` registers an ID for container results. Hostless v1 coverage stays unspecified.",
  "builds": {
   "cc9d9410d6e982dd93d58bcfda82f112c44a82f6": "v26.1030.3203-nightly",
   "b5613bfc3a6c": "v26.1030.2516-nightly"
@@ -20,12 +20,12 @@
   {"id": "ubuntu-gnome-x11", "label": "Ubuntu GNOME/X11", "containerLabel": "Ubuntu GNOME/X11"},
   {"id": "kubuntu-kde-x11", "label": "Kubuntu KDE/X11", "containerLabel": "Kubuntu KDE/X11"},
   {"id": "neon-kde-wayland", "label": "KDE neon (Unstable/User)", "containerLabel": "KDE neon User/Wayland"},
-  {"id": "fedora45-gnome-wayland", "label": "Fedora 45 GNOME/Wayland", "containerLabel": "Fedora 45 GNOME/Wayland"},
-  {"id": "fedora45-kde-wayland", "label": "Fedora 45 KDE/Wayland", "containerLabel": "Fedora 45 KDE/Wayland"},
-  {"id": "neon-unstable-kde-wayland", "label": "KDE neon Unstable/Wayland", "containerLabel": "KDE neon Unstable/Wayland"},
-  {"id": "fedora44-budgie-wayland", "label": "Fedora 44 Budgie/Wayland", "containerLabel": "Fedora 44 Budgie/Wayland"},
-  {"id": "ubuntu-budgie-wayland", "label": "Ubuntu Budgie 26.04/Wayland", "containerLabel": "Ubuntu Budgie 26.04/Wayland"},
-  {"id": "ubuntu-budgie-x11", "label": "Ubuntu Budgie 24.04/X11", "containerLabel": "Ubuntu Budgie 24.04/X11"},
+  {"id": "fedora45-gnome-wayland", "label": "Fedora 45 GNOME/Wayland", "containerLabel": "Fedora 45 GNOME/Wayland", "containerOnly": true},
+  {"id": "fedora45-kde-wayland", "label": "Fedora 45 KDE/Wayland", "containerLabel": "Fedora 45 KDE/Wayland", "containerOnly": true},
+  {"id": "neon-unstable-kde-wayland", "label": "KDE neon Unstable/Wayland", "containerLabel": "KDE neon Unstable/Wayland", "containerOnly": true},
+  {"id": "fedora44-budgie-wayland", "label": "Fedora 44 Budgie/Wayland", "containerLabel": "Fedora 44 Budgie/Wayland", "containerOnly": true},
+  {"id": "ubuntu-budgie-wayland", "label": "Ubuntu Budgie 26.04/Wayland", "containerLabel": "Ubuntu Budgie 26.04/Wayland", "containerOnly": true},
+  {"id": "ubuntu-budgie-x11", "label": "Ubuntu Budgie 24.04/X11", "containerLabel": "Ubuntu Budgie 24.04/X11", "containerOnly": true},
   {"id": "nixos-kde-wayland", "label": "NixOS KDE/Wayland", "containerLabel": "NixOS KDE/Wayland"}
  ],
  "surfaces": [
@@ -322,7 +322,7 @@
   {"id": "settings.update-status", "surface": "settings-general", "kind": "button", "label": "Update status and Check now", "control": "updateStatus", "method": "update.check", "source": "src/ui/SettingsWindow.cpp"},
   {"id": "settings.update-install", "surface": "settings-general", "kind": "button", "label": "Download and install / Switch to CHANNEL VERSION (older asks first); progress and status", "to": "confirm", "method": "update.install", "source": "src/ui/SettingsWindow.cpp"},
   {"id": "settings.update-restart", "surface": "settings-general", "kind": "button", "label": "Restart put.gd after an installed update", "method": "update.restart", "source": "src/ui/SettingsWindow.cpp"},
-  {"id": "settings.open-software-updates", "surface": "settings-general", "kind": "button", "label": "Open software updates (Update Manager / Discover / GNOME Software / Software Updater)", "method": "update.openSoftwareUpdates", "source": "src/ui/SettingsWindow.cpp"},
+  {"id": "settings.open-software-updates", "surface": "settings-general", "kind": "button", "label": "Open software updates (Update Manager / Discover / GNOME Software / Software Updater); on Omarchy, which has none of them, the terminal command with Copy", "titleSince": "2026-12-24", "method": "update.openSoftwareUpdates", "source": "src/ui/SettingsWindow.cpp"},
   {"id": "settings.update-links", "surface": "settings-general", "kind": "button", "label": "Release notes / Download <version>, both in the browser (browser feedback on failure)", "source": "src/ui/SettingsWindow.cpp"},
   {"id": "settings.update-commands", "surface": "settings-general", "kind": "button", "label": "Terminal command + Copy; other channel commands + Copy; How switching channels works", "source": "src/ui/SettingsWindow.cpp"},
   {"id": "settings.footer", "surface": "settings-general", "kind": "state", "label": "Status footer; conflict banner Reload from file…; Retry saving", "to": "confirm", "source": "src/ui/SettingsWindow.cpp"},

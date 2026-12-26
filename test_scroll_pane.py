@@ -8,7 +8,9 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
+import map_export
 import suite_plan
+from tools.lab.map_suite import results
 from tools.lab.map_suite.api import recipe_version
 from tools.lab.surface_driver import run
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
@@ -27,6 +29,16 @@ END = dict(state="done", endReason="end_of_content", scrolledBy="putgd", reached
 
 
 class Admission(unittest.TestCase):
+    def test_no_export_of_private_trials_even_on_published_builds(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'run.json').write_text(json.dumps(dict(tag='v26.1225.11794-nightly', red=False)))
+        for result in ('passed', 'failed', 'couldnt-run'):
+            attempts = [dict(recipe=name, result=result) for name in pane.TRIALS]
+            (root / 'results.json').write_text(json.dumps(dict(results=attempts)))
+            self.assertEqual(list(results.rows(root)), [])
+            self.assertIsNone(map_export.export([root], root / 'public'))
+            self.assertFalse((root / 'public').exists())
+
     def test_explicit_private_checks_only(self):
         names = set(pane.TRIALS)
         self.assertEqual(names, {"scroll_pane." + case for case in ("firefox", "firefox_body", "chrome", "chrome_body")})

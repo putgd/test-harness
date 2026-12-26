@@ -217,7 +217,7 @@ def capture(ctx, browser, pane):
     if view.get("state") != "done":
         if view.get("state") not in ("cancelled", "failed"):
             ctx.call("scroll.cancel", {"id": s.id})
-        ctx.expect(False, "auto-scroll did not finish on its own")
+        s.expect(False, "auto-scroll did not finish on its own", s.describe(view))
     saved = s.saved()
     report, errors = score(saved, body, first, pane)
     ctx.note("#2706 " + json.dumps(report))

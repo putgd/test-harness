@@ -25,7 +25,7 @@ A run writes one coverage file, coverage/DATE-NAME.json:
   result than the same check at 100%.
 - `proof` says how each name was shown: [{"name", "shown_by", "sha256"}], with the words of the test and the hash of
   the file that shows it. On a red row it has the tests that missed.
-- `code` is the file of the check and its git blob. The page says when that file has changed since; no number depends on it.
+- `code` is the file of the check and its git blob. For checks in this repository the page says when that file has changed since.
   A confirmed failure without `code` stays red, and the page says that the version wasn't recorded.
 - `source` is the version of our own code that made the result: its `commit`, whether something was `changed` on top
   of it, and `files`, a checksum of the code as it was used. For a container, the page links a clean
@@ -43,7 +43,7 @@ it is automated, whether a script exists, a recipe is missing, the lab lacks som
 person is needed, and why. A check that several recipes prove together lists them under
 `recipes`: it passed only when each of them passed on the same build. Interactions are listed only when the lab lacks something or a
 person is needed. `with` lists what a test needed that people have to install themselves: for one `recipe`, or for all that show an
-action of one `surface`, and for one `desktop` or all. The page says so with every pass there. Everything else on the page is worked
+action of one `surface`, and for the listed `desktops` or all. The page says so with every pass there. Everything else on the page is worked
 out from the results and the recipes.
 """
 import argparse
@@ -62,7 +62,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(HERE.parents[2]))
 from tools.lab.map_suite.api import version  # noqa: E402
 from tools.lab.surface_map import link_keys  # noqa: E402
-from tools.lab.surface_map.release_checks import ALWAYS_PRIVATE, PRIVATE  # noqa: E402
+from tools.lab.surface_map.release_checks import ALWAYS_PRIVATE, PRIVATE, dropped_desktops  # noqa: E402
 
 RESULTS = ('passed', 'failed', 'couldnt-run')
 PLACEMENTS = ('guest', 'physical', 'container')
@@ -206,7 +206,7 @@ def unknown(row, model, rules):
         found.append('unknown check %r' % row['key'])
     found += ['unknown interaction %r' % i for i in row.get('interactions', []) if i not in known]
     if ('desktop' in row and row['desktop'] not in {d['id'] for d in model['desktops']}
-            and not (row['placement'] == 'container' and row['desktop'] in container_desktops(model))):
+            and not (row.get('placement') == 'container' and row['desktop'] in container_desktops(model))):
         found.append('unknown desktop %r' % row['desktop'])
     return found
 
@@ -236,8 +236,9 @@ def load(paths, model, recorded=(), keep=list):
 
 
 def for_page(row):
+    """Keep only public fields and the commit IDs needed for links, before combining recipes."""
     shown = {k: v for k, v in row.items() if k not in NOT_SHOWN}
-    if row['placement'] == 'container':
+    if row.get('placement') == 'container':
         if row.get('commit'):
             shown['buildCommit'] = row['commit']
         if row.get('source') and not row['source']['changed']:
@@ -314,8 +315,8 @@ def plan(model, rules):
     """automation.json, checked: every check has an entry, and nothing is manual without a reason."""
     document, wrong = read('automation.json'), []
     keys, known = {r['key'] for r in rules}, {i['id'] for i in model['interactions']}
-    dropped = {name for name, desktop, _ in read('release/checks.json')['desktops'].values()
-               if desktop in {d['id'] for d in model.get('droppedDesktops', [])}}
+    retired = dropped_desktops(model)
+    dropped = {name for name, desktop, _ in read('release/checks.json')['desktops'].values() if desktop in retired}
     wrong += ['no entry for check ' + k for k in sorted(keys - set(document['checks']))
               if next(r['title'] for r in rules if r['key'] == k) not in dropped]
     wrong += ['unknown check ' + k for k in sorted(set(document['checks']) - keys)]

@@ -69,7 +69,7 @@ LOCAL_RECIPES = {
     'tray_rows.repeat_region': (),
 }
 GATED = {
-    'about_website', 'links', 'settings_updates', 'update_buttons',
+    'about_website', 'links', 'settings_updates', 'update_browser', 'update_buttons',
     'scroll.real_pages', 'scroll.browsers', 'outcomes.link_browser',
     'tray.update_available', 'tray_rows.update_row', 'tray.upload_complete',
 }
@@ -103,6 +103,12 @@ _never_passes = cache(suite.never_passes)
 def classify(recipe, desktop):
     name = recipe.name
     lane, _, action = name.partition('.')
+    if name in {'editor.tool_line', 'editor.mouse_pan'}:
+        return 'unported', 'Needs scoped held-key cleanup on container input.'
+    if 'chooser-failure' in recipe.needs:
+        return 'unported', 'The stand-in chooser currently refuses container sessions.'
+    if name == 'tray.shortcut_suffix' and desktop in {'nixos-hyprland-wayland', 'mint-cinnamon-x11'}:
+        return 'gated', 'This tray does not display the keyboard shortcut labels.'
     if name in {'outcomes.idle_memory', 'outcomes.copy_text', 'outcomes.survives_exit'}:
         return 'unported', 'The measured outcome does not prove the entire mapped action.'
     if recipe.destinations != ('local',):
@@ -119,8 +125,7 @@ def classify(recipe, desktop):
         return 'gated', 'Hyprland does not minimize windows.'
     if name == 'selectors.bar_drag' and not profiles.load_profile(desktop).get('selectors', {}).get('bar_drag'):
         return 'gated', 'This profile does not support dragging the recording bar.'
-    if set(recipe.needs) & {'release', 'events.browser-handler', 'settings-update-feed', 'events.update-feed',
-                            'events.update-notification', 'open-wallet'}:
+    if set(recipe.needs) & {'release', 'settings-update-feed', 'events.update-feed', 'open-wallet'}:
         return 'gated', 'Needs a release, browser, update service or desktop wallet fixture.'
     if {lane, name} & GATED:
         return 'gated', 'Needs a browser, external site or update service.'
