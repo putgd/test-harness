@@ -821,6 +821,67 @@ def stop_login_resident():
         time.sleep(.2)
 
 
+def mint_shell():
+    """One user-owned Cinnamon on the container display, identified by PID and start time."""
+    from tools.lab.surface_driver.probe import shell_state
+    instances = shell_state({'process': 'cinnamon'})['instances']
+    if not instances:
+        return None
+    if len(instances) != 1 or instances[0]['dumping']:
+        raise CouldntRun('Mint needs one Cinnamon shell that is not dumping core')
+    try:
+        values = Path('/proc/%d/environ' % instances[0]['pid']).read_bytes().split(b'\0')
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    if b'DISPLAY=:0' in values and b'XDG_SESSION_TYPE=x11' in values:
+        return instances[0]
+
+
+def mint_keyboard():
+    """The login marker can outlive Cinnamon. Require focus on the same live shell through the keyboard check."""
+    deadline = time.monotonic() + 20
+    expired = 'Mint did not get a stable Cinnamon session with keyboard focus within 20 seconds'
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise CouldntRun(expired)
+        return left
+
+    # lab-test.service supplies the bus and display independently of the shell.
+    if os.environ.get('DISPLAY') != ':0' or os.environ.get('XDG_SESSION_TYPE') != 'x11':
+        raise CouldntRun('the Mint container needs its X11 display')
+    closing, toggled = CLOSE_OLD, False
+    while True:
+        remaining()
+        if before := mint_shell():
+            # Never repeat notification cleanup or a key press when waiting for focus.
+            try:
+                answer = subprocess.run([PYTHON, '-c', closing + CAPS_LOCK_LOOK], capture_output=True,
+                                        text=True, timeout=remaining())
+            except subprocess.TimeoutExpired:
+                raise CouldntRun(expired) from None
+            closing = ''
+            state = answer.stdout.strip()
+            if answer.returncode or state not in ('', 'plain', 'caps'):
+                raise CouldntRun('the Mint keyboard probe failed')
+            if state and mint_shell() == before:
+                # Another login during setup could have started the resident again.
+                resident = subprocess.run(['pgrep', '-u', str(os.getuid()), '^putgd'],
+                                          capture_output=True, timeout=remaining())
+                if resident.returncode != 1:
+                    raise CouldntRun('could not confirm the Mint login resident is gone')
+                remaining()
+                if state == 'plain':
+                    return
+                if toggled:
+                    raise CouldntRun('Caps Lock is on and could not be turned off')
+                toggled = True
+                subprocess.run(['sudo', '-n', PYTHON, '-c', CAPS_LOCK, str(ROOT)],
+                               capture_output=True, timeout=remaining())
+        time.sleep(min(.2, remaining()))
+
+
 def tidy_desktop():
     """Close old notifications and turn Caps Lock off: with it on, every letter the driver types is a capital."""
     environment, _ = desktop_environment()
@@ -965,6 +1026,8 @@ class Here:
 
     def __init__(self, run, lock, tools):
         self.owner, self.lock, self.tools = run, lock, tools
+        self.prepare_mint = False
+        self.startup_problem = None
 
     @property
     def lost(self):
@@ -987,6 +1050,18 @@ class Here:
     @contextmanager
     def session(self, run):
         """What the driver must know to work on this desktop, and its environment."""
+        # After the first job's load wait, before any private session. Keep a
+        # couldn't-run receipt for every selection without replaying setup.
+        if self.prepare_mint:
+            self.prepare_mint = False
+            try:
+                mint_keyboard()
+            except CouldntRun as error:
+                self.startup_problem = str(error)
+            except (OSError, subprocess.SubprocessError) as error:
+                self.startup_problem = 'the Mint keyboard probe failed: ' + type(error).__name__
+        if self.startup_problem:
+            raise CouldntRun(self.startup_problem)
         with run.session() as root:
             lock_args = ['--lock-session', self.lock.session] if self.lock.session else []
             yield (['--placement', 'native', '--host-profile', str(run.folder / 'host.json'), *lock_args,
@@ -1021,10 +1096,13 @@ def this_desktop(run, package, wait):
     holder = NoLock() if container else Lock(plan['host'], 'map-' + run.folder.name, 'map suite, %s' % plan['tag'], wait)
     with holder as lock:
         try:
+            place = Here(run, lock, tools)
             if container:
                 stop_login_resident()
-            tidy_desktop()
-            yield Here(run, lock, tools)
+            place.prepare_mint = container and plan['desktop'] == 'mint-cinnamon-x11'
+            if not place.prepare_mint:
+                tidy_desktop()
+            yield place
         finally:
             run.clear()
 

@@ -143,8 +143,8 @@ with open(os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as f:
  f.write(base64.b64decode(DATA))
 '''.replace('PATH', repr(path)).replace('DATA', repr(base64.b64encode(data).decode())))
 
-    def launch(self, argv, *, environment=None, name='helper'):
-        """Start exactly one owned process; retain PID + Linux start time, not a pattern."""
+    def launch(self, argv, *, environment=None, name='helper', priority=0):
+        """Pin one process by PID and Linux start time. Priority orders its stop with other finalizers."""
         self.initialize()
         result = self.json('''import json,os,subprocess
 from pathlib import Path
@@ -153,7 +153,7 @@ with open(LOG,'xb') as out:
 identity={'pid':p.pid,'start':Path('/proc/%d/stat'%p.pid).read_text().split(') ',1)[1].split()[19]}
 print(json.dumps(identity))
 '''.replace('LOG', repr(self.root+'/'+name+'.log')).replace('ARGV', repr(argv)).replace('ENV', repr(environment or {})))
-        self.defer(name, lambda: self.stop(result), guest_only=True)
+        self.defer(name, lambda: self.stop(result), priority=priority, guest_only=True)
         self.processes.append(result)
         return result
 
@@ -188,7 +188,7 @@ except (ProcessLookupError,FileNotFoundError):pass
         return self.ctx.call('settings.save', {'expectedRevision': current['metadata']['observedRevision'], 'document': document})
 
     def restart(self, environment=None, *, before=None):
-        """Restart only this private resident; keep the real desktop/portal bus."""
+        """Restart only this private resident, inheriting the desktop bus unless explicitly overridden."""
         target = self.ctx.target
         if environment is None:
             self._environment.clear()
