@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import tarfile
 
 from .receipts import write_json
@@ -22,6 +23,9 @@ def mark_terminal(out, exit_code):
         'coverage_export': receipt.get('environment', {}).get('coverage_export', {}).get('published') is True,
         'files': {name: digest(out / name) for name in ('receipt.json', 'coverage.json')},
     }
+    environment = receipt.get('environment', {})
+    if 'inventorySha256' in environment:
+        proof['inventorySha256'] = environment['inventorySha256']
     write_json(out / 'terminal.json', proof)
 
 
@@ -31,6 +35,11 @@ def require_terminal(out):
         proof = json.loads((out / 'terminal.json').read_text())
         receipt = json.loads((out / 'receipt.json').read_text())
         export = receipt.get('environment', {}).get('coverage_export', {})
+        environment = receipt.get('environment', {})
+        if 'inventorySha256' in proof or 'inventorySha256' in environment:
+            if (not re.fullmatch('[0-9a-f]{64}', proof.get('inventorySha256', ''))
+                    or proof['inventorySha256'] != environment.get('inventorySha256')):
+                raise ValueError('private inventory proof does not match the receipt')
         if (proof.get('schemaVersion') != 1 or type(proof.get('exit_code')) is not int
                 or proof['exit_code'] not in (0, 1, 2)
                 or proof.get('secret_scan') is not True or proof.get('coverage_export') is not True
