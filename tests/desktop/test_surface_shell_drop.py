@@ -9,7 +9,7 @@ from unittest.mock import Mock, call, patch
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 from tools.lab import desktop_lock
 from tools.lab.map_suite import proof
-from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed, REGISTRY
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, REGISTRY
 from tools.lab.surface_driver.context import DriverContext
 from tools.lab.surface_driver.fixtures.base import Scope
 from tools.lab.surface_driver.profiles import load_profile
@@ -51,10 +51,12 @@ class DropImage(unittest.TestCase):
         self.source = dict(pid=42, window_id='one', x=900, y=100, width=800, height=500)
         self.history = dict(pid=12, window_id='two', x=100, y=50, width=1200, height=800)
         self.window = dict(pid=42, id='one', normal=True, wm_class='org.kde.dolphin', focus=True,
+                           desktop=False, frame=[900, 70, 800, 530], content=[900, 100, 800, 500],
                            minimized=False, surface_class='KWin::XdgToplevelWindow', output=[0, 0, 1920, 1080])
         self.file = dict(window_id='one', rect=[1000, 200, 80, 80], states=dict(selected=True), coordinate_space='desktop')
         self.edit = dict(window_id='two', rect=[300, 150, 80, 40])
-        ctx._probe = Mock(side_effect=lambda *_: dict(windows=[self.window] if scope.launch.called else []))
+        self.stack = [self.window]
+        ctx._probe = Mock(side_effect=lambda *_: dict(windows=self.stack if scope.launch.called else []))
         ctx.geometry = lambda role: dict(self.history if role == 'history' else self.source)
         ctx.accessible = Mock(side_effect=lambda q: [self.edit if q['pid'] == 12 else self.file])
         self.edits = [dict(id='previous', action='edit')]
@@ -203,9 +205,58 @@ class DropImage(unittest.TestCase):
             self.ctx.drag.assert_not_called()
             self.assertIs(self.ctx.profile['windows'], self.windows)
 
+    def test_dolphin_title_bar_over_edit_tiles_before_guarding_history(self):
+        # (940, 80) is inside the frame but 20 pixels above the client.
+        self.edit['rect'] = [900, 60, 80, 40]
+
+        def tile(key):
+            self.assertEqual(key, 'Super+Right')
+            self.ctx._guard.assert_not_called()
+            self.window.update(frame=[960, 0, 960, 1040], content=[960, 30, 960, 1010])
+            self.source.update(x=960, y=30, width=960, height=1010)
+            self.file['rect'] = [1060, 130, 80, 80]
+
+        self.ctx.keys.side_effect = tile
+        with patch.object(shell.time, 'sleep'):
+            shell.drop_image(self.ctx)
+        self.ctx.keys.assert_called_once_with('Super+Right')
+        guard = call(window='history', geometry=self.history, point=(940, 80), looks_only=True)
+        self.assertEqual(self.ctx._guard.call_args_list, [guard, guard])
+        self.assertEqual(self.ctx.drag.call_args.args, ((1100, 170), (940, 80)))
+
+    def test_point_just_outside_the_frame_does_not_tile(self):
+        self.edit['rect'][0] = 859  # centre x=899, one pixel left of Dolphin
+        shell.drop_image(self.ctx)
+        self.ctx.drag.assert_called_once()
+        self.assert_clean()
+
+    def test_popup_above_dolphin_does_not_trigger_tiling(self):
+        self.edit['rect'][0] = 1000
+        self.stack.append(dict(self.window, id='popup', normal=False, focus=False, frame=[1000, 150, 80, 40]))
+        self.ctx._guard.side_effect = DriverFailed('obscured by popup')
+        with self.assertRaisesRegex(DriverFailed, 'obscured by popup'):
+            shell.drop_image(self.ctx)
+        self.ctx.drag.assert_not_called()
+        self.assert_clean()
+
+    def test_title_bar_overlap_after_the_frame_prevents_tiling_and_dragging(self):
+        self.ctx.frame.side_effect = lambda label: self.edit.update(rect=[900, 60, 80, 40])
+        with self.assertRaisesRegex(RecipeBlocked, 'Dolphin now covers the edit button'):
+            shell.drop_image(self.ctx)
+        self.ctx.drag.assert_not_called()
+        self.assert_clean()
+
     def test_obscured_destination_after_the_frame_blocks_the_press(self):
-        self.ctx._guard.side_effect = [True, RecipeBlocked('covered')]
-        with self.assertRaisesRegex(RecipeBlocked, 'covered'):
+        self.ctx._guard.side_effect = [True, DriverFailed('covered')]
+        with self.assertRaisesRegex(DriverFailed, 'covered'):
+            shell.drop_image(self.ctx)
+        self.ctx.drag.assert_not_called()
+        self.assert_clean()
+
+    def test_red_run_blocks_on_an_unrelated_guard_failure(self):
+        self.ctx.red = True
+        self.ctx._guard.side_effect = DriverFailed('covered')
+        with self.assertRaisesRegex(RecipeBlocked, 'the red run stopped before its end: covered'):
             shell.drop_image(self.ctx)
         self.ctx.drag.assert_not_called()
         self.assert_clean()

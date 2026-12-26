@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager, nullcontext
 
 from tools.lab import dolphin_window
-from tools.lab.surface_driver import seen
+from tools.lab.surface_driver import probe, seen
 from tools.lab.surface_driver.api import RecipeFailed, Stopped, beside_the_failure, recipe
 from tools.lab.surface_driver.fixtures.base import Scope
 from tools.lab.surface_driver.fixtures.resident import identity
@@ -263,8 +263,8 @@ def _kwin(ctx):
     return ctx._probe('compositor_windows', {'compositor': ctx.profile['compositor']})
 
 
-def _dolphin_file(ctx, role, source, name):
-    """One selected file in the exact window of the process Scope launched."""
+def _dolphin_file(ctx, role, source, name, point):
+    """Locate the selected file and check whether its window covers the drop point."""
     from .outcomes import _node_point
     pid, wid = source['pid'], source['window_id']
 
@@ -282,10 +282,11 @@ def _dolphin_file(ctx, role, source, name):
         ctx.blocked('the Dolphin window changed while locating the file')
     snapshot = _kwin(ctx)
     try:
-        dolphin_window.owner(snapshot, pid, wid)
+        owner = dolphin_window.owner(snapshot, pid, wid)
     except RuntimeError:
         ctx.blocked('the expected active native Dolphin window on the Kubuntu output could not be verified')
-    return box, icon, []
+    # Use the guard's stacking order and decorated frames from this same snapshot.
+    return icon, probe.kwin_pick(point, snapshot)['window'] is owner
 
 
 @recipe('shell.drop-image', desktop_drawn=True, timeout=300, red=in_turn.red)
@@ -336,14 +337,15 @@ def drop_image(ctx):
                 if (target.get('head', 0) != 0 or not target.get('window_id') or edit.get('window_id') != target['window_id']
                         or any(target[k] != original.get(k) for k in ('pid', 'window_id'))):
                     ctx.blocked('the edit button is not on the owned History window')
-                box, icon, ctx.leaves_at = _dolphin_file(ctx, role, source, name)
                 point = ctx._global_point(*button, 0)
+                icon, covered = _dolphin_file(ctx, role, source, name, point)
+                ctx.leaves_at = []
+                if not covered:
+                    ctx._guard(window='history', geometry=target, point=point, looks_only=True)
             else:
                 box, icon, ctx.leaves_at = _file(ctx, scope, role, name, manager, button)
-                point = button
-            covered = all(box[at] - 10 <= value < box[at] + box[size] + 10 for value, at, size in zip(point, ('x', 'y'), ('width', 'height')))
-            if container and not covered:
-                ctx._guard(window='history', geometry=target, point=point, looks_only=True)
+                covered = all(box[at] - 10 <= value < box[at] + box[size] + 10
+                              for value, at, size in zip(button, ('x', 'y'), ('width', 'height')))
             return icon, None if covered else button
         ctx.focus(role, raise_window=False)
         if manager.get('view_keys'):

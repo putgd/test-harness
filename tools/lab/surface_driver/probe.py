@@ -785,10 +785,12 @@ def dim_strip(window):
     return x <= left and x + w >= left + width and (y <= top) != (y + h >= top + height)
 
 
-def kwin_pick(point):
+def kwin_pick(point, snapshot=None):
     """Topmost visible KWin window containing the point (panels and notifications included)."""
     x, y = point
-    for window in reversed(kwin_windows()['windows']):
+    if snapshot is None:
+        snapshot = kwin_windows()
+    for window in reversed(snapshot['windows']):
         if window['minimized'] or window['desktop'] or dim_strip(window):
             continue
         fx, fy, fw, fh = window['frame']
