@@ -1080,6 +1080,38 @@ class ArrowKeysOfTheRecording(unittest.TestCase):
             with self.subTest(key), self.assertRaisesRegex(RecipeFailed, 'selector rectangle'):
                 self.run_it(dead=(key,))
 
+    def test_ctrl_left_timeout_names_the_chord_and_both_rectangles(self):
+        with self.assertRaises(RecipeFailed) as caught:
+            self.run_it(dead=('Ctrl+Left',))
+        self.assertTrue(caught.exception.expected)
+        self.assertEqual(str(caught.exception), 'timeout: selector rectangle [482.0, 282.0, 960.0, 540.0] after Ctrl+Left; '
+                                                'last observed [492.0, 282.0, 960.0, 540.0]')
+
+    def test_timeout_keeps_only_the_last_parsed_geometry_from_the_wait(self):
+        ctx = PressesInTurn.Context(False)
+        ctx.accessible = Mock(side_effect=[[{'description': text}] for text in (
+            'Region 960 × 540 at 492, 282.', 'Region 960 × 540 at 491, 282. Unrelated text', 'No region. Unrelated text')])
+
+        def wait(matches, what):
+            for _ in range(3):
+                self.assertFalse(matches())
+            ctx.expect(False, 'timeout: ' + what)
+
+        ctx.wait = wait
+        with self.assertRaises(RecipeFailed) as caught:
+            selectors._expect_rect(ctx, [482, 282, 960, 540], True)
+        self.assertEqual(str(caught.exception), 'timeout: selector rectangle [482, 282, 960, 540]; last observed [491.0, 282.0, 960.0, 540.0]')
+        self.assertEqual(ctx.accessible.call_count, 3)
+
+    def test_no_geometry_and_an_unavailable_probe_remain_distinct(self):
+        ctx = PressesInTurn.Context(False)
+        ctx.accessible = Mock(return_value=[{'description': 'No region. Unrelated text'}])
+        with self.assertRaisesRegex(RecipeFailed, r'; no rectangle observed$'):
+            selectors._expect_rect(ctx, [480, 270, 960, 540], True)
+        ctx.accessible.return_value = []
+        with self.assertRaises(RecipeBlocked):
+            selectors._expect_rect(ctx, [480, 270, 960, 540], True)
+
 
 class PlaysTheKeptPart(unittest.TestCase):
     """review.playback against a scripted player: 10 s, cut from 3 to 5 s, trimmed at 8.5 s."""

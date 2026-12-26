@@ -26,14 +26,14 @@ class MapExportTests(unittest.TestCase):
         self.now = int(time.time())
 
     def run_folder(self, name='one', *, result='passed', age=0, exit_code=None,
-                   desktop='kubuntu-kde-wayland', issue=None, **changes):
+                   desktop='kubuntu-kde-wayland', issue=None, frame='frames/after.png', **changes):
         run = self.base / name
         recipe = 'review.trim'
         out = run / 'recipes' / recipe
         (out / 'frames').mkdir(parents=True)
-        (out / 'frames/after.png').write_bytes(b'synthetic frame')
+        (out / frame).write_bytes(b'synthetic frame')
         info = dict(sha256=hashlib.sha256(b'synthetic frame').hexdigest(), visible_pixels=True)
-        (out / 'frame-masks.json').write_text(json.dumps(dict(frames={'frames/after.png': info})))
+        (out / 'frame-masks.json').write_text(json.dumps(dict(frames={frame: info})))
         plan = dict(desktop=desktop, package='appimage', host='container', mode='container',
                     tag='v26.1222.9030-nightly', commit='a' * 40, red=False)
         done = dict(recipe=recipe, interactions=['review.trim-in', 'review.trim-out'], checks=[],
@@ -49,7 +49,7 @@ class MapExportTests(unittest.TestCase):
         env = dict(where, observed_build=dict(gitCommit=plan['commit'], dirty=False),
                    coverage_export=dict(published=True, scanned_before_copy=True, copy_scan_passed=True))
         rows = [dict(where, recipe=recipe, interaction=i, at=done['at'], functional=result,
-                     frames=[dict(path='frames/after.png')]) for i in done['interactions']]
+                     frames=[dict(path=frame)]) for i in done['interactions']]
         if result == 'failed':
             for row in rows:
                 row.update(cause='outcome', issue=issue)
@@ -82,6 +82,27 @@ class MapExportTests(unittest.TestCase):
         with self.assertRaises(automated.ResultError):
             export([run], self.output)
         self.assertEqual((record / 'README.md').read_text(), 'changed')
+
+    def test_redacted_frame_metadata_cannot_prove_a_pass_or_hide_a_failure(self):
+        name = 'frames/show_secret.png'
+        run = self.run_folder(frame=name)
+        index = run / 'recipes/review.trim/frame-masks.json'
+        marker = dict(redacted=True, length=3, present=True)
+        index.write_text(json.dumps(dict(frames={name: marker})))
+        self.assertIsNone(export([run], self.output))
+        other = self.run_folder('other', desktop='debian-kde-wayland')
+        self.assertEqual(self.record([run, other]), self.record([other]))
+        failure = self.run_folder('failure', result='failed', frame=name)
+        (failure / 'recipes/review.trim/frame-masks.json').write_bytes(index.read_bytes())
+        self.assertEqual(self.record([run, failure]), self.record([failure]))
+        for wrong in (dict(marker, length=2), dict(marker, extra=True), dict(marker, present=1)):
+            index.write_text(json.dumps(dict(frames={name: wrong})))
+            with self.assertRaises(automated.ResultError):
+                export([run, other], self.output)
+        other_index = other / 'recipes/review.trim/frame-masks.json'
+        other_index.write_text(json.dumps(dict(frames={'frames/after.png': marker})))
+        with self.assertRaises(automated.ResultError):
+            export([other], self.output)
 
     def test_terminal_proof_and_verdict_are_required_even_with_a_clean_summary(self):
         for name in ('missing', 'changed', 'frame', 'swapped', 'live', 'exit', 'dirty', 'wrong-build', 'wrong-place', 'failed'):
