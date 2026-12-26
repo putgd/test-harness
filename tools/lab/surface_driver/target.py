@@ -338,6 +338,7 @@ class Target:
     _kwin_buttons = False
     _kwin_mouse = None
     _modifiers_pending = False
+    _modifier_observer = None
 
     def __init__(self, *, run=None, host_profile=None, session_root=None, bin_dir=None, app_executable="putgd", placement=None):
         self.physical = PhysicalHost(json.loads(Path(host_profile).read_text())) if host_profile else None
@@ -869,7 +870,7 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             from .kwin_keys import MODIFIERS, watch
             if (len(names) > 1 or any(name in MODIFIERS for name in names)) and self._plasma_vnc():
                 self._modifiers_pending = True
-                with watch(names) as wait:
+                with watch(names, self._modifier_observer) as wait:
                     connection.key(*names, wait_modifiers=wait, final_modifier=names[-1] in MODIFIERS)
                 self._modifiers_pending = False
             else:
@@ -1023,6 +1024,12 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             errors.append(message)
             if guest_local:
                 local.append(message)
+        if self._modifier_observer is not None:
+            try:
+                self._modifier_observer.close()
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                errors.append('KWin modifier observer cleanup failed')
+            self._modifier_observer = None
         try:
             self._close_probe()
         except (OSError, subprocess.TimeoutExpired):

@@ -16,7 +16,7 @@ UNLOCKED, PRESSED = 0, 3
 
 
 class Modifiers(Client):
-    def start(self):
+    def discover(self):
         # One budget for discovery and every state change, even if unrelated
         # notifications keep arriving while input_release defers signals.
         self.deadline = time.monotonic() + 1
@@ -24,8 +24,13 @@ class Modifiers(Client):
         self.registry = self.new_id('wl_registry')
         self.send(message(1, 1, struct.pack('<I', self.registry)))
         self.sync()
-        if self.globals.get(INTERFACE, (0, 0))[1] < 5:
-            raise RecipeBlocked('KWin cannot report pressed modifiers')
+        return self.globals.get(INTERFACE, (0, 0))[1]
+
+    def start(self):
+        version = self.discover()
+        if version < 5:
+            reason = 'v%d' % version if version else 'interface absent'
+            raise RecipeBlocked('KWin cannot report pressed modifiers (' + reason + ')')
         key_state = self.next_id
         self.bind(INTERFACE, 5, INTERFACE)
         self.send(message(key_state, 0))  # fetchStates, then changes are pushed
@@ -60,18 +65,27 @@ class Modifiers(Client):
             raise RecipeBlocked('KWin did not confirm modifier ' + action) from error
 
 
+def display_path():
+    runtime = '/run/user/%d' % os.getuid()
+    display = os.path.join(runtime, os.environ.get('WAYLAND_DISPLAY', ''))
+    if not re.fullmatch(runtime + r'/wayland-\d+', display):
+        raise RecipeBlocked('expected the Plasma container display')
+    return display
+
+
 @contextmanager
-def watch(names):
+def watch(names, observer=None):
     # KRFB can receive Ctrl before A and still deliver A first to the Wayland
     # client. Wait for KWin to see each modifier before sending the next key.
     if not all(name in MODIFIERS for name in names[:-1]):
         raise RecipeBlocked('expected only modifiers before the final key')
     if len(names) != len(set(names)):
         raise RecipeBlocked('duplicate modifier in Plasma chord')
-    runtime = '/run/user/%d' % os.getuid()
-    display = os.path.join(runtime, os.environ.get('WAYLAND_DISPLAY', ''))
-    if not re.fullmatch(runtime + r'/wayland-\d+', display):
-        raise RecipeBlocked('expected the Plasma container display')
+    display = display_path()
+    if observer is not None:
+        with observer(display) as wait:
+            yield wait
+        return
     witness = Modifiers(display, timeout=1)
     try:
         witness.start()

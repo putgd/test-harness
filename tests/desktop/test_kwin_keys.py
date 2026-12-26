@@ -1,4 +1,5 @@
 """Script KWin's replies independently of the RFB socket. No desktop or clock waits."""
+import io
 import os
 from pathlib import Path
 import struct
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from tools.lab import desktop_lock, lab, rfb, wayland_toplevels as wl
+from tools.lab.surface_driver import kwin_observer as observer
 from tools.lab.surface_driver.api import RecipeBlocked
 from tools.lab.surface_driver.target import Target, qcodes
 
@@ -38,7 +40,8 @@ class PlasmaChords(unittest.TestCase):
     def replies(self, *updates, version=5, ctrl=0):
         # Registry 2, sync 3, org_kde_kwin_keystate 4, sync 5.
         interface = wl.encode_string('org_kde_kwin_keystate')
-        advertised = wl.message(2, 0, struct.pack('<I', 42) + interface + struct.pack('<I', version))
+        advertised = (wl.message(2, 0, struct.pack('<I', 42) + interface + struct.pack('<I', version))
+                      if version is not None else b'')
         initial = b''.join(state(key, ctrl if key == 4 else 0) for key in range(3, 8))
         replies = iter([advertised + wl.message(3, 0, bytes(4)), initial + wl.message(5, 0, bytes(4)), *updates])
         self.read_at = []
@@ -164,6 +167,147 @@ class PlasmaChords(unittest.TestCase):
         with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
             self.target.key(['esc'])
         self.assertEqual(self.events, [])
+
+    def test_only_absent_interface_on_guarded_debian_gets_a_private_observer(self):
+        with patch.object(observer.Observer, 'install') as install:
+            observer.prepare(self.target, {})  # Kubuntu
+            self.target.info['profile'] = 'debian-kde-wayland'
+            self.container.return_value = False
+            observer.prepare(self.target, {})
+            self.container.return_value = True
+            self.connect.assert_not_called()
+            for version in (4, 5):
+                self.replies(version=version)
+                report = {}
+                observer.prepare(self.target, report)
+                self.assertEqual(report['kwin_modifiers']['direct_version'], version)
+            install.assert_not_called()
+            self.replies(version=None)
+            observer.prepare(self.target, {})
+            install.assert_called_once()
+
+    def register(self, failure=None):
+        self.target.info['profile'] = 'debian-kde-wayland'
+        self.target.monitor_pid, self.target.started = None, False
+        self.enterContext(patch.object(Path, 'home', return_value=self.target.run))
+        self.enterContext(patch.object(observer.shutil, 'copyfile', side_effect=lambda src, dst: dst.touch()))
+        refresh = self.enterContext(patch.object(observer, 'refresh', side_effect=failure))
+        self.replies(version=None)
+        report = {}
+        observer.prepare(self.target, report)
+        self.addCleanup(self.target.close)
+        entry, = (self.target.run / '.local/share/applications').glob('*.desktop')
+        return report['kwin_modifiers'], entry, refresh
+
+    def test_registration_is_private_read_only_and_removed_on_close(self):
+        report, entry, refresh = self.register()
+        executable = Path(self.target._modifier_observer.command[0])
+        self.assertEqual(executable.parent.stat().st_mode & 0o777, 0o700)
+        self.assertIn('Exec=' + str(executable) + ' -I -B -S ', entry.read_text())
+        self.assertEqual([line for line in entry.read_text().splitlines() if line.startswith('X-')],
+                         ['X-KDE-Wayland-Interfaces=org_kde_kwin_keystate'])
+        self.assertEqual(self.target.close(), [])
+        self.assertFalse(entry.exists())
+        self.assertFalse(executable.parent.exists())
+        self.assertEqual(refresh.call_count, 2)
+        self.assertTrue(report['cleaned'])
+
+    def test_failed_registration_blocks_before_input_and_still_cleans_up(self):
+        report, entry, _ = self.register([OSError(), None])
+        with self.assertRaisesRegex(RecipeBlocked, 'registration unavailable'):
+            self.target.key(qcodes('Ctrl+Z'))
+        self.assertEqual(self.events, [])
+        self.assertEqual(report['confirmed_chords'], 0)
+        self.assertEqual(self.target.close(), [])
+        self.assertFalse(entry.exists())
+
+    def test_cleanup_refuses_a_replaced_entry(self):
+        report, entry, _ = self.register()
+        entry.write_text('replacement')
+        self.assertIn('KWin modifier observer cleanup failed', self.target.close())
+        self.assertEqual(entry.read_text(), 'replacement')
+        self.assertNotIn('cleaned', report)
+
+    def test_observer_only_acknowledges_actual_v5_transitions(self):
+        # Control, Control+Shift, neutral. Extra AltGr must clear first.
+        self.replies(state(7, 3) + state(4, 3), state(7, 0), state(5, 3), state(4, 0) + state(5, 0))
+        output = io.BytesIO()
+        observer.observe(io.BytesIO(b'\x10\x30\x00'), output)
+        self.assertEqual(output.getvalue(), b'\x05\x10\x30\x00')
+        self.assertEqual(len(self.read_at), 6)
+        for version, ctrl, expected in ((None, 0, b''), (4, 0, b''), (5, 3, b''), (5, 0, b'\x05')):
+            with self.subTest(version=version, ctrl=ctrl):
+                self.replies(state(4, 1), version=version, ctrl=ctrl)
+                output = io.BytesIO()
+                with self.assertRaises(RecipeBlocked):
+                    observer.observe(io.BytesIO(b'\x10'), output)
+                self.assertEqual(output.getvalue(), expected)
+
+    def child(self, replies):
+        child = self.enterContext(patch.object(observer.subprocess, 'Popen')).return_value.__enter__.return_value
+        child.stdout = io.BytesIO(replies)
+        child.stdin = io.BytesIO()
+        child.wait.return_value = 0
+        child.poll.return_value = None
+        self.read_at = []
+
+        def ready(*args):
+            self.read_at.append(len(self.events))
+            return [child.stdout], [], []
+
+        self.enterContext(patch.object(observer.select, 'select', side_effect=ready))
+        return child
+
+    def test_debian_chord_waits_for_each_observer_ack_and_never_relays_the_payload(self):
+        report, _, _ = self.register()
+        child = self.child(b'\x05\x10\x30\x00')
+        self.target.key(qcodes('Ctrl+Shift+6'))
+        self.assertEqual(self.read_at, [0, 1, 2, 6])
+        self.assertEqual(child.stdin.getvalue(), b'\x10\x30\x00')
+        self.assertEqual(self.events, [(1, 0xffe3), (1, 0xffe1), (1, ord('^')),
+                                       (0, ord('^')), (0, 0xffe1), (0, 0xffe3)])
+        self.assertEqual(report['confirmed_chords'], 1)
+
+    def test_wrong_ack_unwinds_without_payload_or_retry(self):
+        report, _, _ = self.register()
+        child = self.child(b'\x05\x20')
+        with self.assertRaisesRegex(RecipeBlocked, 'modifier press'):
+            self.target.key(qcodes('Ctrl+Z'))
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.target.key(['esc'])
+        self.assertEqual(self.events, [(1, 0xffe3), (0, 0xffe3)])
+        child.kill.assert_called_once()
+        self.assertEqual(report['confirmed_chords'], 0)
+
+    def test_missing_observer_handshake_sends_nothing(self):
+        report, _, _ = self.register()
+        self.child(b'')
+        with self.assertRaisesRegex(RecipeBlocked, 'neutral initial'):
+            self.target.key(qcodes('Ctrl+Z'))
+        self.assertNotIn('observer_version', report)
+        self.assertEqual(self.events, [])
+
+    def test_observer_start_and_each_ack_share_one_second(self):
+        self.register()
+        self.child(b'\x05\x10')
+        with patch('time.monotonic', return_value=0) as clock:
+            def ready(*args):
+                clock.return_value = 1.1 if self.events else .8
+                return [True], [], []
+            with patch.object(observer.select, 'select', side_effect=ready):
+                with self.assertRaisesRegex(RecipeBlocked, 'modifier press'):
+                    self.target.key(qcodes('Ctrl+Z'))
+        self.assertEqual(self.events, [(1, 0xffe3), (0, 0xffe3)])
+
+    def test_dead_observer_cannot_confirm_release(self):
+        report, _, _ = self.register()
+        self.child(b'\x05\x10')
+        with self.assertRaisesRegex(RecipeBlocked, 'modifier release'):
+            self.target.key(qcodes('Ctrl+Z'))
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.target.pointer(1, 1, 100, 100, True)
+        self.assertEqual(self.events, [(1, 0xffe3), (1, 122), (0, 122), (0, 0xffe3)])
+        self.assertEqual(report['confirmed_chords'], 0)
 
     def test_plain_keys_other_sessions_and_host_input_keep_their_transport_and_timing(self):
         self.target.key(qcodes('Left'))

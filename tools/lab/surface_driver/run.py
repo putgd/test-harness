@@ -889,6 +889,9 @@ def main(argv=None):
             graphics = Graphics(target, profile['session'])
             environment['graphics'] = graphics.report
             configure(target, profile, environment)
+            if args.desktop == 'debian-kde-wayland':
+                from tools.lab.surface_driver.kwin_observer import prepare
+                prepare(target, environment)
         target.start()
         environment['kwin_entry_staging'] = getattr(target, 'kwin_entry_receipts', [])
         clipboard_report = getattr(target, 'clipboard_report', None)
