@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Inventory the map and plan ordinary local runs on disposable Kubernetes desktops.
+
+    python3 suite_plan.py --desktop mint-cinnamon-x11 --tier nightly --seed 42
+
+No driver, guest or feed check is started. The plan contains exact recipe IDs
+for the local destination, without --red. An optional red callback in a recipe
+is a separate mode of the driver. Eligibility says nothing about a pass.
+"""
+import argparse
+import hashlib
+import json
+import math
+import re
+from collections import Counter, defaultdict
+from functools import cache
+from pathlib import Path
+
+from tools.lab.map_suite import suite
+from tools.lab.surface_driver import profiles, run
+from tools.lab.surface_map import automated
+
+ROOT = Path(__file__).resolve().parent
+LAB = ROOT.parent / 'lab/lab.json'
+LIMITS = {'pr': 2, 'commit': 4, 'nightly': 30, 'weekly': 32, 'stable': 64}
+MAX_SECONDS = 600
+
+# Only these lanes use private test data and local or loopback destinations
+# in normal mode, subject to the exclusions below. New lanes need review.
+LOCAL_LANES = set("""
+    agents albums area_to_bar capture_routes capture_style destinations destinations_effects
+    dialogs editor error_log everyday history history_copy_delete history_view notices
+    outcomes recording review scroll selector_owner selectors settings settings_pages
+    shell_menus text tray
+""".split())
+GATED = {
+    'about_website', 'links', 'settings_updates', 'update_buttons',
+    'scroll.real_pages', 'scroll.browsers', 'outcomes.link_browser',
+    'tray.update_available', 'tray_rows.update_row', 'tray.upload_complete',
+}
+UNSAFE = {
+    'events', 'hotkey_back', 'keyring', 'shorteners', 'upload_estimate', 'upload_limit',
+    'tray.keyboard_layout_change', 'tray.in_flight_limit', 'tray.locked_session',
+    'settings.shortcut_refresh', 'scroll.fractional',
+    'scroll.memory', 'text.redact_runaway', 'text.failures', 'text.nothing_on_disk',
+    'editor.held_modifiers', 'editor.ctrl_cursor', 'text.redact_own', 'albums.check_settings',
+    'outcomes.file_manager_upload',
+}
+
+
+def desktops():
+    """Use the lab's profile IDs, not its VM labels or the map's historical desktop list."""
+    if not LAB.exists():
+        return {p.stem: {} for p in sorted((profiles.HERE / 'profiles').glob('*.json'))
+                if p.name != 'control-names.json'}
+    lab = json.loads(LAB.read_text())
+    nightly = dict(lab['nightly'])
+    return {d['checks']: {'desktop': name, 'package': d['package'], 'nightly': nightly.get(name)}
+            for name, d in lab['desktops'].items() if d.get('checks')}
+
+
+# Parsing a function's source is relatively expensive and independent of desktop.
+_never_passes = cache(suite.never_passes)
+
+
+def classify(recipe, desktop):
+    name = recipe.name
+    lane, _, action = name.partition('.')
+    if name in {'outcomes.idle_memory', 'outcomes.copy_text', 'outcomes.survives_exit'}:
+        return 'unported', 'The measured outcome does not prove the entire mapped action.'
+    if recipe.destinations != ('local',):
+        return 'gated', 'Declares a live provider destination.'
+    if set(recipe.needs) & {'two-monitors', 'second-monitor'} or name == 'hyprland.rotated_monitor':
+        return 'physical', 'Needs a multi-output or rotated display setup beyond the single lab screen.'
+    if action.startswith('blocked_') or _never_passes(recipe):
+        return 'unported', 'The driver declares a blocker instead of a complete check.'
+    if name == 'selector_owner.selector_of_this_desktop' and desktop.endswith('-x11') and 'cinnamon' not in desktop:
+        return 'unported', 'This X11 selector check only knows Cinnamon.'
+    if name == 'selectors.selector_is_a_layer' and '-hyprland-' not in desktop:
+        return 'gated', 'Only Hyprland lists the surfaces this check inspects.'
+    if name == 'history.minimize' and '-hyprland-' in desktop:
+        return 'gated', 'Hyprland does not minimize windows.'
+    if name == 'selectors.bar_drag' and not profiles.load_profile(desktop).get('selectors', {}).get('bar_drag'):
+        return 'gated', 'This profile does not support dragging the recording bar.'
+    if set(recipe.needs) & {'release', 'events.browser-handler', 'settings-update-feed', 'events.update-feed',
+                            'events.update-notification', 'open-wallet'}:
+        return 'gated', 'Needs a release, browser, update service or desktop wallet fixture.'
+    if {lane, name} & GATED:
+        return 'gated', 'Needs a browser, external site or update service.'
+    if {lane, name} & UNSAFE:
+        return 'unsafe', 'Session changes, fault injection or resource stress need separate isolation.'
+    if lane == 'text' and action not in {'three_ways', 'copy_image', 'x11_hotkey'}:
+        return 'gated', 'Requires a separate review of recognition fixtures and external corpus files.'
+    if type(recipe.timeout) not in (float, int) or not 0 < recipe.timeout <= MAX_SECONDS:
+        return 'unsafe', f'Needs a positive deadline of at most {MAX_SECONDS} seconds.'
+    # selectors.region_mode_live is a display mode, independent of providers.
+    subject = lane if name == 'selectors.region_mode_live' else name
+    tokens = set(re.split(r'[._-]', '.'.join((subject, *recipe.needs))))
+    if not re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', name) or tokens & {
+            'dev', 'red', 'adversarial', 'fuzz', 'external', 'live', 'unbounded'}:
+        return 'unsafe', 'Only exact ordinary driver names and local fixtures are eligible.'
+    if lane not in LOCAL_LANES and name != 'settings_folders.config_file':
+        return 'unported', 'This lane has no reviewed local container policy.'
+    # The lab starts the driver with --parked, so filter before handing it the IDs.
+    if reason := suite.parked(name, desktop, 'container'):
+        return 'gated', reason
+    made_for = getattr(recipe.function, 'made_for', None)
+    if made_for and not made_for(desktop, None):
+        return 'gated', 'Requires another desktop or a specific package not fixed by this plan.'
+    return 'local', 'Ordinary run using private fixtures on one disposable desktop.'
+
+
+@cache
+def _recipes():
+    recipes = sorted(run.discover('*'), key=lambda r: r.name)
+    if len({r.name for r in recipes}) != len(recipes):
+        raise ValueError('duplicate surface driver recipe ID')
+    return recipes
+
+
+@cache
+def _classified(desktop):
+    if desktop not in desktops():
+        raise ValueError(f'unknown check profile {desktop!r}')
+    profiles.load_profile(desktop)
+    rows = {r.name: classify(r, desktop) for r in _recipes()}
+    run.validate_recipes([r for r in _recipes() if rows[r.name][0] == 'local'])
+    return rows
+
+
+def _rank(desktop, value):
+    return hashlib.sha256((desktop + '\0' + value).encode()).digest()
+
+
+@cache
+def _pool(desktop):
+    local = [name for name, (kind, _) in _classified(desktop).items() if kind == 'local']
+    return sorted(local, key=lambda name: _rank(desktop, name))
+
+
+def plan(desktop: str, tier: str, seed: str) -> list[str]:
+    """Consecutive decimal seeds walk the entire pool. Other seeds choose a stable offset."""
+    tier = tier.lower()
+    if tier not in LIMITS:
+        raise ValueError(f'unknown tier {tier!r}')
+    if not isinstance(seed, str):
+        raise TypeError('seed must be a string')
+    local = _pool(desktop)
+    if not local:
+        return []
+    offset = int(seed) * LIMITS[tier] if seed.isdecimal() else int.from_bytes(_rank(desktop, seed), 'big')
+    start = offset % len(local)
+    return (local[start:] + local[:start])[:LIMITS[tier]]
+
+
+def inventory(desktop, tier='pr', seed='0'):
+    """Link every interaction to all its declared implementations, including excluded ones."""
+    selected = plan(desktop, tier, seed)
+    decisions = _classified(desktop)
+    claims = automated.claims()
+    model = automated.read('model.json')['interactions']
+    declared = {item['id'] for item in model}
+    policy = automated.read('automation.json')['interactions']
+    drivers, checks, by_action = [], [], defaultdict(list)
+
+    def row(name, kind, reason, actions):
+        for action in actions:
+            by_action[action].append((name, kind))
+        return dict(id=name, category=kind, reason=reason, interactions=sorted(actions))
+
+    for r in _recipes():
+        actions = set(r.interactions) | (declared & claims.get(r.name, set()))
+        drivers.append(dict(row(r.name, *decisions[r.name], actions),
+                            destinations=list(r.destinations), needs=list(r.needs), checks=list(r.checks),
+                            timeout=r.timeout if isinstance(r.timeout, (int, float)) and math.isfinite(r.timeout) else None))
+    for name in sorted(claims.keys() - decisions.keys()):
+        if name == 'update.feeds-agree':
+            kind, reason = 'gated', 'Reads public release feeds outside the desktop.'
+        elif name.startswith('proton.'):
+            kind, reason = 'gated', 'Requires a live Proton session.'
+        else:
+            kind, reason = 'unported', 'Requires the whole-guest map suite with VM snapshots.'
+        checks.append(row(name, kind, reason, claims[name] & declared))
+
+    interactions = []
+    for item in model:
+        name = item['id']
+        owners = by_action[name]
+        if owners:
+            kind = next(k for k in ('local', 'gated', 'physical', 'unsafe', 'unported')
+                        if any(category == k for _, category in owners))
+            reason = ('Has a local recipe.' if kind == 'local' else
+                      'No local recipe. See the reasons for the listed checks and recipes.')
+        else:
+            note = policy.get(name, {})
+            kind = 'gated' if note.get('state') in ('manual', 'lab') else 'unported'
+            reason = note.get('why', 'No driver or map suite check declares this interaction.')
+        interactions.append(dict(id=name, label=item['label'], surface=item['surface'], category=kind,
+                                 reason=reason, recipes=sorted(n for n, _ in owners)))
+    return dict(desktop=desktop, profiles=desktops(), tier=tier.lower(), seed=seed, plan=selected,
+                limits=LIMITS, max_recipe_seconds=MAX_SECONDS, recipes=drivers, map_suite=checks,
+                interactions=interactions,
+                counts={key: dict(Counter(r['category'] for r in rows))
+                        for key, rows in [('recipes', drivers), ('map_suite', checks), ('interactions', interactions)]})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--desktop', choices=sorted(desktops()), default='mint-cinnamon-x11')
+    parser.add_argument('--tier', type=str.lower, choices=LIMITS, default='pr')
+    parser.add_argument('--seed', default='0')
+    args = parser.parse_args(argv)
+    print(json.dumps(inventory(args.desktop, args.tier, args.seed), sort_keys=True, allow_nan=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()

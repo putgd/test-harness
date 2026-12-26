@@ -1083,6 +1083,12 @@ def execute(run, wait=0, most=None, minutes=None, in_a_row=2):
     return 0
 
 
+def placement(guest):
+    if guest:
+        return 'guest'
+    return 'container' if desktop_lock.in_container() else 'physical'
+
+
 def plan_run(args):
     guest = getattr(args, 'guest', False)      # round.py's runs are only on real desktops
     if guest:
@@ -1099,7 +1105,7 @@ def plan_run(args):
         recipes = [failure for r in recipes for failure in failures(r)]
     if not recipes:
         raise CouldntRun('nothing to run')
-    return dict(tag=args.tag, commit=commit, desktop=args.desktop, mode='guest' if guest else 'physical', host=guard.machine(),
+    return dict(tag=args.tag, commit=commit, desktop=args.desktop, mode=placement(guest), host=guard.machine(),
                 package=kind, asset=name, sha256=nightly.digest(package), catalog=str(catalog(args.tag, commit, getattr(args, 'catalog', None))), red=args.red,
                 parked=args.parked, started=utc(), recipes=recipes)
 
@@ -1162,7 +1168,7 @@ def main(argv=None):
         for recipe in choose(args.recipes, args.desktop, args.missing_since, args.package or 'appimage'):
             if args.red and not recipe.red:
                 continue
-            print(recipe.name, *filter(None, [parked(recipe.name, args.desktop, 'guest' if args.guest else 'physical',
+            print(recipe.name, *filter(None, [parked(recipe.name, args.desktop, placement(args.guest),
                                                     args.package or (None if args.guest else 'appimage'))]), sep=': ')
         return 0
 
