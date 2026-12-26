@@ -1060,6 +1060,8 @@ def attempt(run, recipe, place, job):
                        '--destination', 'local', '--recipes', name, '--catalog', plan['catalog'],
                        '--build', plan['commit'], '--out', str(out),
                        '--campaign', 'map-suite', '--coverage', str(out) + '-coverage.json']
+            if 'comparisonTheme' in plan.get('privateSource', {}):
+                command.extend(['--comparison-theme', plan['privateSource']['comparisonTheme']])
             with open(str(out) + '.log', 'ab') as log:
                 job.run(command + (['--red'] if red else []), cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
                         lowered=plan['mode'] == 'guest', stderr=log, env={**environment, **({'PYTHONPATH': os.pathsep.join(map(str, paths))} if paths else {}), **DRIVER, **({proof.OLDER: '1'} if older else {})})

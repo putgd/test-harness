@@ -52,6 +52,13 @@ def _note(ctx, kind, names, shown_by, picture):
     picture = picture() if callable(picture) else picture
     frame = next((f.path for f in reversed(getattr(ctx, 'frames', ())) if f.label == picture), picture)
     more = {'file': str(frame)} if frame and (out / frame).is_file() else {}
+    # Keep the order of assertions inside a comparison's audited receipt. A pass
+    # may continue well beyond the point where the other run stopped.
+    environment = getattr(ctx, 'environment', None)
+    if isinstance(environment, dict) and 'comparison' in environment:
+        step = hashlib.sha256(json.dumps([names, shown_by]).encode()).hexdigest()
+        path = next((f.path for f in reversed(ctx.frames) if f.path == frame), None)
+        environment['comparison']['steps'].append(dict(step=step, result=kind, path=path))
     for name in names:
         part = dict(name=name, shown_by=shown_by, **more)
         if part not in found[kind]:     # the same test on another picture, such as the next monitor, keeps both
