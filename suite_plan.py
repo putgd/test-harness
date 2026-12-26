@@ -101,6 +101,12 @@ _never_passes = cache(suite.never_passes)
 def classify(recipe, desktop):
     name = recipe.name
     lane, _, action = name.partition('.')
+    if name in {'editor.tool_line', 'editor.mouse_pan'}:
+        return 'unported', 'Needs scoped held-key cleanup on container input.'
+    if 'chooser-failure' in recipe.needs:
+        return 'unported', 'The stand-in chooser currently refuses container sessions.'
+    if name == 'tray.shortcut_suffix' and desktop in {'nixos-hyprland-wayland', 'mint-cinnamon-x11'}:
+        return 'gated', 'This tray does not display the keyboard shortcut labels.'
     if name in {'outcomes.idle_memory', 'outcomes.copy_text', 'outcomes.survives_exit'}:
         return 'unported', 'The measured outcome does not prove the entire mapped action.'
     if recipe.destinations != ('local',):
