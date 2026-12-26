@@ -14,4 +14,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the desktop bundle, recipe inventory and map export
-        run: python3 -B -m unittest test_private_source test_bundle test_suite_plan test_map_export test_container_profiles
+        run: python3 -B -m unittest test_private_source test_bundle test_suite_plan test_map_export test_container_profiles test_package_lifecycle
