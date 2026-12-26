@@ -55,7 +55,7 @@ def desktops():
                 if p.name != 'control-names.json'}
     lab = json.loads(LAB.read_text())
     nightly = dict(lab['nightly'])
-    return {d['checks']: {'desktop': name, 'package': d['package'], 'nightly': nightly.get(name)}
+    return {d['checks']: {'desktop': name, 'package': d['package'], 'nightly': d.get('checksPackage') or nightly.get(name)}
             for name, d in lab['desktops'].items() if d.get('checks')}
 
 

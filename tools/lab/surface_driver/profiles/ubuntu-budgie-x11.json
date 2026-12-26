@@ -1,0 +1,56 @@
+{
+  "desktop": "ubuntu-budgie-x11",
+  "session": "x11",
+  "browser": {
+    "command": [
+      "firefox"
+    ]
+  },
+  "file_manager": {
+    "process": "nemo",
+    "command": [
+      "nemo"
+    ],
+    "quit": [
+      "nemo",
+      "--quit"
+    ],
+    "view_keys": [
+      "Ctrl+2"
+    ]
+  },
+  "focus": {
+    "backend": "ewmh",
+    "raise_before_input": false
+  },
+  "tray": {
+    "shortcut_channel": "x11"
+  },
+  "selectors": {
+    "bar_drag": true
+  },
+  "notifications": {
+    "accessible": {
+      "application": "budgie-daemon"
+    },
+    "actions_verified": false,
+    "reason": "Notification actions have not been verified on Ubuntu Budgie X11."
+  },
+  "evidence": {
+    "shell_processes": [
+      "budgie-panel",
+      "budgie-daemon",
+      "budgie-wm",
+      "budgie-desktop-view"
+    ]
+  },
+  "known_gaps": [
+    "Desktop-drawn surfaces require human review."
+  ],
+  "recording": {
+    "consent": {
+      "kind": "none",
+      "reason": "X11 capture reads the X server directly."
+    }
+  }
+}
