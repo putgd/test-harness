@@ -87,7 +87,7 @@ def image(server, link, name):
                 synthetic_image=True)
 
 
-def _exposed(ctx, pid, logical, pixels):
+def _exposed(ctx, pid, logical, pixels, picture):
     """Read the desktop without activating anything. Higher stack numbers are in front."""
     rows = ctx._layout()
     active = [w for w in rows if w.get('focus') is True]
@@ -103,19 +103,21 @@ def _exposed(ctx, pid, logical, pixels):
                'the private Firefox kiosk fills the captured display')
     # Layout coordinates can be logical (Wayland) or physical (X11). Compare
     # covers in the same space as the viewer, including non-focused popups.
-    dx, dy = 320 * width / logical[0], 160 * height / logical[1]
+    # HTML can put its heading anywhere. For a native PNG only its centred
+    # rectangle needs to be clear of e.g. a banner near the edge.
+    dx, dy = (320 * width / logical[0], 160 * height / logical[1]) if picture else (width / 2, height / 2)
     for other in rows:
         if other is viewer or other.get('minimized') is True:
             continue
         left, top, w, h = other['rect']
         if (left < width / 2 + dx and left + w > width / 2 - dx
                 and top < height / 2 + dy and top + h > height / 2 - dy):
-            require(type(other.get('stack')) is int, 'unknown stacking over the Firefox picture')
-            ctx.expect(other['stack'] < viewer['stack'], 'the Firefox picture is uncovered')
+            require(type(other.get('stack')) is int, 'unknown stacking over the Firefox content')
+            ctx.expect(other['stack'] < viewer['stack'], 'the Firefox content is uncovered')
     return viewer['id'], tuple(viewer['rect'])
 
 
-def picture_frame(ctx, pid, viewport):
+def browser_frame(ctx, pid, viewport, *, picture):
     """Keep and check one frame of the matched kiosk, bracketed by native observations."""
     from tools.lab import lab
     from .. import seen
@@ -124,18 +126,20 @@ def picture_frame(ctx, pid, viewport):
     require(type(pid) is int and pid > 1 and isinstance(viewport, list) and len(viewport) == 3
             and all(type(v) in (int, float) for v in viewport)
             and viewport[0] >= 640 and viewport[1] >= 320 and viewport[2] > 0,
-            'expected the private Firefox process and a measured PNG viewport')
+            'expected the private Firefox process and a measured viewport')
     width, height, scale = viewport
     logical = width, height
     pixels = round(width * scale), round(height * scale)
-    before = _exposed(ctx, pid, logical, pixels)
+    before = _exposed(ctx, pid, logical, pixels, picture)
     frame = ctx.frame('browser-content', window=None)
-    ctx.expect(_exposed(ctx, pid, logical, pixels) == before,
+    ctx.expect(_exposed(ctx, pid, logical, pixels, picture) == before,
                'the same Firefox window stayed in front across the capture')
-    ctx.note('The desktop showed the same focused private Firefox with the picture uncovered before and after capture.')
+    ctx.note('The desktop showed the same focused private Firefox with its content uncovered before and after capture.')
     Image, _, _ = image_modules()
     with Image.open(ctx.out / frame.path) as saved:
         ctx.expect(saved.size == pixels, 'the saved display matches the Firefox viewport')
+        if not picture:
+            return frame
         # Exclude the seams and edges where the display can interpolate colours.
         # Keep the old pixel minimum in each quadrant as well as the spatial match.
         shares = []

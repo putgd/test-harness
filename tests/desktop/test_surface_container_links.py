@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
-from tools.lab.map_suite import results
+from tools.lab.map_suite import proof, results
 from tools.lab.surface_driver import browser, run
 from tools.lab.surface_driver.api import Context, Frame, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.fixtures import checks_keyring, checks_links as checks
@@ -189,36 +189,42 @@ class Destination(unittest.TestCase):
             ctx.mcp.return_value['result']['opened'] = False
             self.assertRaisesRegex(RecipeFailed, 'MCP reports', links.history_open_link, ctx)
 
-    def test_observing_a_tiled_upload_cannot_make_it_fullscreen(self):
-        client = Mock()
-        client.call.return_value = ['tab']
-        client.script.return_value = {'matched': False, 'diagnostic': {'fullscreen': False}}
-        with patch.object(browser, '_only_beside', return_value=True):
-            result = browser._observe(client, checks.image(self.server, self.link, 'a.png'))
-        self.assertIn('pending', result)
-        self.assertEqual(client.call.call_args_list, [call('WebDriver:GetWindowHandles'),
-                                                      call('WebDriver:SwitchToWindow', {'handle': 'tab', 'focus': False})])
+    def test_a_tiled_kiosk_cannot_be_made_fullscreen_by_the_check(self):
+        for expected in (checks.image(self.server, self.link, 'a.png'), dict(url_digest=checks.digest('page'))):
+            client = Mock()
+            client.call.return_value = ['tab']
+            client.script.return_value = {'matched': False, 'diagnostic': {'fullscreen': False}}
+            with patch.object(browser, '_only_beside', return_value=True):
+                result = browser._observe(client, expected)
+            self.assertIn('pending', result)
+            self.assertEqual(client.call.call_args_list, [call('WebDriver:GetWindowHandles'),
+                                                          call('WebDriver:SwitchToWindow', {'handle': 'tab', 'focus': False})])
+        client.script.return_value = False
+        self.assertFalse(browser._blank(client, 0, restricted=True))
+        self.assertNotIn(call('WebDriver:FullscreenWindow'), client.call.call_args_list)
 
     @unittest.skipUnless(shutil.which('node'), 'Node is required for the offline image viewer contract')
-    def test_only_a_complete_centered_png_in_the_focused_kiosk_reports_its_viewport(self):
+    def test_viewport_requires_a_focused_kiosk_and_png_jobs_also_need_the_centred_picture(self):
         program = '''
 const location = {href: 'http://127.0.0.1/a.png'};
-const screen = {width:1280, height:720}, innerWidth=1280, innerHeight=720, devicePixelRatio=1;
+const screen = {width:1280, height:720}, innerHeight=720, devicePixelRatio=1;
 const getComputedStyle = () => ({visibility:'visible'});
-function read({left=320, status=200, complete=true, focus=true, naturalWidth=640, type='image/png'}) {
+function read({left=320, status=200, complete=true, focus=true, naturalWidth=640, type='image/png', html=false, innerWidth=1280}) {
   const performance = {getEntriesByType:()=>[{responseStatus:status}]};
   const img = {tagName:'IMG', src:location.href, complete, naturalWidth, naturalHeight:320,
     getBoundingClientRect: () => ({left, top:200, width:640, height:320})};
-  const document = {title:'a.png', hasFocus:()=>focus, visibilityState:'visible',
+  const document = {title:'a.png', hasFocus:()=>focus, visibilityState:'visible', body:{innerText:'page'},
     readyState:'complete', documentURI:location.href, contentType:type, images:[img], querySelectorAll:()=>[img]};
   const observe = function() {''' + browser._OBSERVE + '''};
-  return observe({name:'a.png', kind:'s3', preview:true, synthetic_image:true, url_digest:'required'}).viewport;
+  return observe(html ? {name:'page', kind:'local', url_digest:'required'} :
+    {name:'a.png', kind:'s3', preview:true, synthetic_image:true, url_digest:'required'}).viewport;
 }
 console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:false},
-  {naturalWidth:356}, {type:'text/html'}].map(read)));
+  {naturalWidth:356}, {type:'text/html'}, {html:true, type:'text/html'},
+  {html:true, focus:false}, {html:true, innerWidth:1300}].map(read)));
 '''
         result = subprocess.check_output(['node', '-e', program], text=True, timeout=10)
-        self.assertEqual(json.loads(result), [[1280, 720, 1]] + [None] * 6)
+        self.assertEqual(json.loads(result), [[1280, 720, 1]] + [None] * 6 + [[1280, 720, 1], None, None])
 
     def test_release_page_uses_the_running_build_and_refuses_a_wrong_address(self):
         version = '26.1225.11794-nightly'
@@ -239,7 +245,7 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
             firefox.assert_not_called()
             expect, _ = links._release_browser(self.ctx)
             destination = self.base + '/github.com/' + update_browser.notes(version)
-            firefox.assert_called_once_with(self.ctx, 'firefox', restrict_to=self.base, stand_in={source: destination})
+            firefox.assert_called_once_with(self.ctx, 'firefox', comes_forward=True, restrict_to=self.base, stand_in={source: destination})
             self.assertEqual(expect['url_digest'], checks.digest(destination))
             self.assertIn(version, expect['text'])
 
@@ -267,11 +273,134 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
             self.assertRaisesRegex(RecipeFailed, 'one new upload', links.notification_open, ctx)
             action.assert_not_called()
             row['operationId'] = 'new'
+            for receipt in (None, {}, 'invalid'):
+                with patch.dict(row, receipt=receipt), self.assertRaises(RecipeBlocked):
+                    links.notification_open(ctx)
+                action.assert_not_called()
             links.notification_open(ctx)
             firefox.assert_called_with(ctx, 'firefox', comes_forward=True, restrict_to=self.base)
             notice.assert_called_with(ctx, 'Upload complete', exclude={9}, timeout=30)
             action.assert_called_once_with(ctx, {'id': 10}, 'default')
             self.assertEqual(page.call_args.args[2]['url_digest'], checks.digest(self.link))
+
+    def test_red_turns_repair_from_fresh_focused_blanks(self):
+        # Number of deliberate misses and number of browser repairs. The
+        # clipboard has its own miss, and the private About trial has no repair.
+        for name, misses, repairs in [('links.history_open_link', 3, 3), ('links.history_link_field', 2, 1),
+                                      ('links.notification_open', 1, 1), ('links.shell_version_link', 1, 1),
+                                      (checks.ABOUT, 1, 0)]:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                self._red(name, misses, repairs, Path(folder) / 'run')
+
+    def _red(self, name, misses, repairs, out):
+        from tools.lab.surface_driver.recipes import outcomes, tray
+        out.mkdir()
+        ctx = Context()
+        ctx.recipe, = run.discover(name)
+        ctx.host, ctx.destination, ctx.profile = 'container', 'local', {}
+        ctx.environment = dict(desktop='kubuntu-kde-wayland')
+        ctx.red, ctx.broken, ctx.frames, ctx.out = True, False, [], out
+        ctx.break_here = lambda: run.DriverContext.break_here(ctx)
+        ctx.note, ctx.review = Mock(), Mock()
+        ctx.target, ctx._fixture_manager = self.ctx.target, self.ctx._fixture_manager
+        ctx._fixture_manager.scope.defer = Mock()
+        upload = Fixture(name='a.png', link=self.link, history_id='row')
+        self.server.update(url=self.base + '/', root='/private/state/feed-' + ctx._fixture_manager.scope.token[:8])
+        ctx.fixture = {'upload': upload, 'loopback-s3': self.server, 'image': NS(path='/private/synthetic.png'),
+                       'settings-update-feed': self.server}.__getitem__
+        build = dict(version='26.1225.11794-nightly', supported=True, dirty=False)
+        row = dict(name=upload.name, operationId='new', receipt={'directUrl': self.link})
+        answers = {'settings.get': self.current, 'upload.files': {'operationId': 'new'}, 'history.list': {'records': [row]},
+                   'update.status': dict(build=build), 'ui.snapshot': dict(build=build)}
+        ctx.call = lambda method, *args: answers[method]
+        ctx.notifications, ctx.geometry, ctx.accessible = lambda: [], lambda window: {'pid': 57}, lambda query: True
+        ctx.clipboard_text = lambda: ctx.clipboard
+        attempts, restored, observed = [], [], []
+
+        def wait(predicate, what, **kwargs):
+            value = predicate()
+            ctx.expect(value, 'timeout: ' + what)
+            return value
+
+        def frame(label, window=None):
+            kept = Frame(label, str(len(ctx.frames)) + '.png', window)
+            (out / kept.path).write_text(label)
+            ctx.frames.append(kept)
+            return kept
+
+        def behind(*args):
+            ctx.focused = False
+
+        def dispatch(*args):
+            ctx.focused = ctx.loaded = True
+            return {'ok': True, 'result': {'opened': True}}
+
+        def click(control, window):
+            if control not in ('applicationMenu', 'historyLink'):
+                dispatch()
+
+        def keys(*chords):
+            if 'Ctrl+C' in chords:
+                ctx.clipboard = self.link
+
+        def paste(ctx, behind):
+            self.assertTrue(behind)
+            ctx.focused = True
+            ctx.loaded = ctx.clipboard == self.link
+
+        def remote(ctx, action, values, **kwargs):
+            if action == 'prepare':
+                self.assertIs(values.get('comes_forward'), True)
+                self.assertTrue(values.get('restrict_to'))
+                attempts.append(ctx.broken)
+                ctx.focused, ctx.loaded = True, False
+                return dict(directory='/private/firefox-%d' % len(attempts), pid=42 + len(attempts))
+            if action == 'restore':
+                restored.append(values['directory'])
+                return {'restored': True}
+            if action == 'blank':
+                # Switching tabs cannot recover focus lost to History or Show Desktop.
+                client = Mock()
+                client.call.return_value = ['tab']
+                client.script.side_effect = lambda script: ctx.focused if 'document.hasFocus()' in script else True
+                ctx.loaded = False
+                return {'safe': browser._blank(client, 0, restricted=True)}
+            if action == 'observe':
+                observed.append(ctx.loaded and ctx.focused)
+                if not observed[-1]:
+                    return {'pending': 'blank'}
+                return dict(matched=True, title='page', url_host='127.0.0.1', viewport=[1280, 720, 1])
+            self.assertEqual(action, 'owner')
+            return {'original': True}
+
+        ctx.wait, ctx.frame, ctx.view, ctx.click, ctx.keys, ctx.mcp = wait, frame, behind, click, keys, dispatch
+        with patch.object(checks, 'prepare'), patch.object(browser, '_remote', side_effect=remote), \
+                patch.object(browser, '_left_behind'), \
+                patch.object(checks, 'browser_frame', side_effect=lambda *a, **kw: frame('browser-content')), \
+                patch.multiple(links.history, _click_history_node=Mock(), _wait_menu=Mock()), \
+                patch.object(links, 'write_clipboard', side_effect=lambda c, text: setattr(c, 'clipboard', text)), \
+                patch.object(links, '_paste', side_effect=paste), patch.object(links.in_turn, 'keep'), \
+                patch.object(update_browser, '_write_page'), patch.object(update_browser, '_uncovered', side_effect=behind), \
+                patch.object(outcomes, '_show_banners'), \
+                patch.multiple(tray, _earlier_banners_away=Mock(), _notice=Mock(), _action=dispatch), \
+                patch.object(about.settings, 'about_open'), self.assertRaises(RecipeFailed) as failed:
+            ctx.recipe.function(ctx)
+        self.assertNotIn(id(ctx), browser._ACTIVE)
+        self.assertEqual(attempts, [True, False] * repairs if repairs else [False])
+        self.assertEqual(restored, ['/private/firefox-%d' % (i + 1) for i in range(len(attempts))])
+        self.assertEqual(observed, [False, True] * repairs if repairs else [False])
+        if name == checks.ABOUT:
+            self.assertIn('the About button loads', str(failed.exception))
+        else:
+            self.assertTrue(failed.exception.every_break)
+            self.assertEqual(len(set(ctx.missed)), misses)
+            self.assertEqual(len([f for f in ctx.frames if f.label.startswith('missed-')]), misses)
+            recorded = proof.read(out)['missed']
+            self.assertEqual(len({part['shown_by'] for part in recorded}), misses)
+            self.assertEqual({part['name'] for part in recorded}, set(ctx.recipe.interactions + ctx.recipe.checks))
+            for part in recorded:
+                if 'file' in part:
+                    self.assertNotEqual((out / part['file']).read_text(), 'browser-content')
 
 
 class FirefoxPicture(unittest.TestCase):
@@ -293,7 +422,7 @@ class FirefoxPicture(unittest.TestCase):
         self.ctx.host = 'container'
         self.ctx.wait = lambda observe, what, timeout: observe()
         self.expected = dict(kind='s3', name='a.png', preview=True, url_digest=checks.digest('a'), synthetic_image=True)
-        active = dict(manager=NS(on_click=False), state=dict(pid=42), timeouts=browser._TIMEOUTS)
+        active = dict(manager=NS(on_click=False, restrict_to='http://127.0.0.1:34567'), state=dict(pid=42), timeouts=browser._TIMEOUTS)
         self.enterContext(patch.dict(browser._ACTIVE, {id(self.ctx): active}))
         self.remote = self.enterContext(patch.object(browser, '_remote', side_effect=self.answer))
         self.enterContext(patch.object(browser, '_failure_frame'))
@@ -303,8 +432,8 @@ class FirefoxPicture(unittest.TestCase):
         return Frame(label, 'kept.png', window)
 
     def answer(self, ctx, action, values, **kwargs):
-        return {'blank': dict(safe=True), 'observe': dict(matched=True, title='a.png', url_host='127.0.0.1',
-                                                         viewport=[1280, 720, 1])}[action]
+        return {'blank': dict(safe=True), 'owner': dict(original=True),
+                'observe': dict(matched=True, title='a.png', url_host='127.0.0.1', viewport=[1280, 720, 1])}[action]
 
     def show(self):
         return links._uploaded_page(self.ctx, lambda: None, self.expected)
@@ -315,7 +444,25 @@ class FirefoxPicture(unittest.TestCase):
         events.attach_mock(self.ctx.frame, 'save')
         self.assertEqual(self.show()['frames'][0]['path'], 'kept.png')
         self.assertEqual(events.mock_calls, [call.layout(), call.save('browser-content', window=None), call.layout()])
-        self.assertEqual([c.args[1] for c in self.remote.call_args_list], ['blank', 'observe'])
+        self.assertEqual([c.args[1] for c in self.remote.call_args_list], ['blank', 'observe', 'owner'])
+
+    def test_html_needs_the_same_focused_kiosk_and_an_uncovered_page_but_no_png_colours(self):
+        self.screen.paste((240, 240, 240), (0, 0, *self.screen.size))
+        expected = dict(kind='local', name='page', preview=False, url_digest=checks.digest('page'))
+        show = lambda: browser.open_and_verify(self.ctx, lambda: None, expected)
+        for change in (dict(focus=False), dict(owned=False), dict(pid=77), dict(minimized=True), dict(rect=[0, 0, 640, 360])):
+            with self.subTest(change=change), patch.dict(self.viewer, change), self.assertRaises(RecipeFailed):
+                show()
+        with patch.dict(self.history, stack=4, rect=[0, 0, 200, 60]), self.assertRaisesRegex(RecipeFailed, 'uncovered'):
+            show()
+        self.ctx.frame.assert_not_called()
+        self.ctx._layout.side_effect = [[self.viewer], [dict(self.viewer, id='other')]]
+        self.assertRaisesRegex(RecipeFailed, 'stayed in front', show)
+        self.ctx._layout.side_effect = None
+        self.assertEqual(show()['frames'][0]['path'], 'kept.png')
+        self.remote.side_effect = lambda c, action, *a, **kw: ({'original': False} if action == 'owner'
+                                                               else self.answer(c, action, *a, **kw))
+        self.assertRaisesRegex(RecipeFailed, 'survived capture', show)
 
     def test_desktop_focus_and_stacking_are_required_even_with_a_perfect_picture(self):
         for change in (dict(focus=False), dict(owned=False), dict(pid=77), dict(minimized=True), dict(rect=[0, 0, 640, 360])):
@@ -333,24 +480,32 @@ class FirefoxPicture(unittest.TestCase):
         self.show()
         self.remote.side_effect = [dict(safe=True), dict(matched=False)]
         self.assertRaisesRegex(RecipeFailed, 'URL, title and page content', self.show)
-        self.assertEqual([c.args[1] for c in self.remote.call_args_list], ['blank', 'observe'] * 2)
+        self.assertEqual([c.args[1] for c in self.remote.call_args_list], ['blank', 'observe', 'owner', 'blank', 'observe'])
         self.ctx.frame.assert_called_once_with('browser-content', window=None)
 
     def test_reused_firefox_pid_cannot_supply_a_match(self):
-        state = dict(directory=str(self.ctx.out), pid=42, pid_start='123', port=1234)
+        state = dict(directory=str(self.ctx.out), pid=42, pid_start='123', port=1234, restricted=True)
         (self.ctx.out / 'transaction.json').write_text(json.dumps(state))
         with patch.object(browser, '_Marionette'), patch.object(browser, '_foreign', return_value=[]), \
                 patch.object(browser, '_observe', return_value={'matched': True}), \
-                patch.object(browser, '_alive', return_value=False) as alive:
-            self.assertRaisesRegex(browser._TargetError, 'original private Firefox', browser._target, 'observe',
-                                   dict(state, expect=self.expected))
-            alive.assert_called_once_with((42, '123'))
+                patch.object(browser, '_alive') as alive:
+            for expected in (self.expected, dict(url_digest=checks.digest('page'))):
+                alive.side_effect = [True, False]
+                self.assertRaisesRegex(browser._TargetError, 'original private Firefox', browser._target, 'observe',
+                                       dict(state, expect=expected))
+                self.assertEqual(alive.call_args_list, [call((42, '123'))] * 2)
+                alive.reset_mock()
+            for action in ('blank', 'observe', 'owner'):
+                for change in (dict(pid=43), dict(pid_start='124'), dict(port=1235)):
+                    self.assertRaisesRegex(browser._TargetError, 'original private Firefox', browser._target, action,
+                                           dict(state, **change))
+            alive.assert_not_called()
 
     def test_scaled_viewport_and_an_unrelated_banner_outside_the_picture(self):
         self.screen = self.screen.resize((2560, 1440))
         self.history.update(stack=4, rect=[1100, 605, 180, 115])
-        checks.picture_frame(self.ctx, 42, [1280, 720, 2])
-        self.assertRaisesRegex(RecipeFailed, 'saved display', checks.picture_frame, self.ctx, 42, [1280, 720, 1])
+        checks.browser_frame(self.ctx, 42, [1280, 720, 2], picture=True)
+        self.assertRaisesRegex(RecipeFailed, 'saved display', checks.browser_frame, self.ctx, 42, [1280, 720, 1], picture=True)
 
     def test_window_change_or_new_cover_during_capture_fails(self):
         for later in ([dict(self.viewer, id='other')], [self.viewer, dict(self.history, stack=4)]):
@@ -374,6 +529,20 @@ class FirefoxPicture(unittest.TestCase):
 
 
 class RestrictedBrowser(unittest.TestCase):
+    def test_startup_pins_the_process_and_disables_simulated_focus(self):
+        from tests.desktop.test_surface_recipes_links import _real_setup
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(home)))
+        for item in _real_setup(home, [home / '.config', home / 'isolated/config'], [b'a', b'b']):
+            self.enterContext(item)
+        self.enterContext(patch.object(browser, '_terminate'))
+        state = browser._prepare({'restrict_to': about.ADDRESS})
+        directory = Path(state['directory'])
+        self.assertIn('user_pref("focusmanager.testmode", false);', (directory / 'user.js').read_text())
+        self.assertEqual(state['pid_start'], '7')
+        self.assertEqual(browser._target('owner', state), {'original': True})
+        self.assertTrue(browser._restore(state)['restored'])
+
     def test_profile_options_cannot_supply_a_different_handler_or_relay(self):
         ctx = NS(host='container', destination='local', review=Mock(), note=Mock(),
                  profile={'browser': dict(stand_in={'other': 'remote'}, command=['other'], on_click=True,
@@ -452,7 +621,7 @@ class AboutTrial(unittest.TestCase):
                 ctx.fixture.assert_not_called()
                 about.website_page(ctx)
                 prepare.assert_called_once_with(ctx, checks.ABOUT)
-                firefox.assert_called_once_with(ctx, 'firefox', restrict_to=about.ADDRESS)
+                firefox.assert_called_once_with(ctx, 'firefox', comes_forward=True, restrict_to=about.ADDRESS)
                 self.assertEqual(verify.call_args.args[2]['url_digest'], checks.digest('https://put.gd/'))
                 if red:
                     ctx.click.assert_not_called()

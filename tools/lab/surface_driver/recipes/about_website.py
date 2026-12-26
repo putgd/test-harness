@@ -75,7 +75,7 @@ def website_page(ctx):
     checks_links.prepare(ctx, checks_links.ABOUT)
     ctx.note('About page load only. Browser failure feedback and Copy link were not exercised.')
     settings.about_open(ctx)
-    with default_browser(ctx, 'firefox', restrict_to=ADDRESS):
+    with default_browser(ctx, 'firefox', comes_forward=True, restrict_to=ADDRESS):
         ctx._omit_website_click = False
         ctx.break_here()
         open_and_verify(ctx, lambda: None if ctx._omit_website_click else _click_website(ctx),

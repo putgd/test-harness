@@ -287,7 +287,8 @@ def open_and_verify(ctx, trigger, expect, what='default Firefox loaded the expec
     """
     if id(ctx) not in _ACTIVE:
         raise RuntimeError('open_and_verify requires default_browser')
-    if _ACTIVE[id(ctx)]['manager'].on_click:
+    manager = _ACTIVE[id(ctx)]['manager']
+    if manager.on_click:
         raise RuntimeError('open_and_verify cannot read the page of a Firefox with on_click')
     if (expect.get('kind') not in ('s3', 'proton', 'local') or
             not isinstance(expect.get('name'), str) or not expect['name'] or
@@ -300,6 +301,10 @@ def open_and_verify(ctx, trigger, expect, what='default Firefox loaded the expec
         ready = _remote(ctx, 'blank', state, timeout=timeouts['helper'])
         ctx.expect(ready.get('safe'), 'private blank Firefox kiosk owns the foreground before input')
         trigger()
+        if manager.restrict_to and not expect.get('url_digest'):
+            raise ValueError('Restricted Firefox needs the exact destination after dispatch')
+        if not manager.restrict_to and (expect.get('url_digest') or expect.get('synthetic_image')):
+            raise ValueError('Exact page checks need a restricted Firefox transaction')
         pending = []
         def observe():
             result = _remote(ctx, 'observe', {**state, 'expect': expect}, timeout=timeouts['helper'])
@@ -323,9 +328,12 @@ def open_and_verify(ctx, trigger, expect, what='default Firefox loaded the expec
         ctx.expect(result.get('matched'), 'real Firefox URL, title and page content match')
         receipt = {key: result[key] for key in ('url_host', 'title', 'matched')}
         ctx.note(json.dumps(receipt))
-        if expect.get('synthetic_image'):
-            from .fixtures.checks_links import picture_frame
-            frame = picture_frame(ctx, state['pid'], result.get('viewport'))
+        if manager.restrict_to:
+            from .fixtures.checks_links import browser_frame
+            frame = browser_frame(ctx, state['pid'], result.get('viewport'), picture=bool(expect.get('synthetic_image')))
+            # A compositor reports the PID, but cannot rule out reuse during capture.
+            owner = _remote(ctx, 'owner', state, timeout=timeouts['helper'])
+            ctx.expect(owner.get('original') is True, 'the original private Firefox survived capture')
         else:
             frame = ctx.frame('browser-content', window=None)
         frames.append(asdict(frame))
@@ -574,16 +582,17 @@ const matched = ['http:','https:'].includes(u.protocol) && hostOK && (named || (
   title.length>0 && document.visibilityState==='visible' && document.hasFocus() &&
   innerWidth>=screen.width && innerHeight>=screen.height &&
   document.readyState==='complete' && status<400 && !error &&
-  (!e.url_digest || (status===200 && document.documentURI===location.href)) &&
+  (!e.url_digest || (status===200 && document.documentURI===location.href &&
+    innerWidth===screen.width && innerHeight===screen.height)) &&
   (!e.synthetic_image || (document.contentType==='image/png' && document.images.length===1 &&
-    picture(document.images[0]) && innerWidth===screen.width && innerHeight===screen.height)) &&
+    picture(document.images[0]))) &&
   (!e.url_path || u.pathname===e.url_path && !u.search && !u.hash) &&
   content && (!e.preview || e.kind==='proton' || media || text.trim().length>0) &&
   (!e.text || text.includes(e.text));
 // Keep only a title we can prove contains no URL path, fragment, or arbitrary
 // page-supplied token: the filename, when it is present in the actual title.
 return {matched, url_host: matched ? u.hostname : '',
-  viewport: matched && e.synthetic_image ? [innerWidth, innerHeight, devicePixelRatio] : null,
+  viewport: matched && e.url_digest ? [innerWidth, innerHeight, devicePixelRatio] : null,
   title: matched ? (title.includes(e.name) ? e.name : '[page title verified; redacted]') : '',
   diagnostic: matched ? null : {named,media,hostOK,status,content,complete:document.readyState==='complete',
     focused:document.hasFocus(),fullscreen:innerWidth>=screen.width&&innerHeight>=screen.height,
@@ -1030,7 +1039,8 @@ def _prepare(options):
     state = {'directory': str(directory), 'desktops': [str(p) for p in desktops], 'created': created,
              'browser_created': browser_created,
              'backups': backups, 'pid': None, 'since': _uptime_ticks(), 'boot': _boot_id(), 'foreign': [],
-             'helper': [os.getpid(), _start_ticks(os.getpid())], 'timeouts': timeouts}
+             'helper': [os.getpid(), _start_ticks(os.getpid())], 'timeouts': timeouts,
+             'restricted': bool(options.get('restrict_to'))}
     try:
         # Recorded before anything else changes, so recovery can undo any step.
         _write_transaction(state)
@@ -1059,7 +1069,7 @@ def _prepare(options):
                             'browser.helperApps.neverAsk.saveToDisk': 'image/png,application/octet-stream,application/zip',
                             'browser.cache.disk.enable': False, 'browser.cache.memory.enable': False,
                             'network.http.use-cache': False})
-        if options.get('comes_forward'):
+        if options.get('comes_forward') or state['restricted']:
             # Under remote control Firefox only pretends to raise its windows (focusmanager.testmode is one of Marionette's own
             # settings), so a hidden one stayed hidden whatever was clicked, and its page still said that it had the focus
             # (Fedora and Kubuntu, 2026-12-23). A value in user.js goes before that setting.
@@ -1105,7 +1115,8 @@ def _prepare(options):
         env['MOZ_APP_REMOTINGNAME'] = token
         # The handler forwards to the running instance through profile-keyed
         # remoting. If that instance has gone, the handler starts one on the
-        # same profile and Marionette port, so observation still attaches.
+        # same profile and Marionette port. Restricted checks reject that
+        # replacement even though Marionette would still answer.
         argv = command + ['--profile', str(directory)] + ([] if options.get('on_click') else ['--kiosk'])
         if options.get('live_downloads'):
             argv += ['--remote-allow-system-access']  # Older release Firefox.
@@ -1153,7 +1164,8 @@ def _prepare(options):
                                        env=mime_env, capture_output=True, text=True, check=True, timeout=10)
                 if check.stdout.strip() != desktop.name:
                     raise _TargetError('Real or isolated MIME handler verification failed')
-        return {'directory': str(directory), 'port': state['port'], 'pid': state['pid'], **recovered}
+        return {'directory': str(directory), 'port': state['port'], 'pid': state['pid'],
+                'pid_start': state.get('pid_start'), **recovered}
     except BaseException:
         _restore(state)
         raise
@@ -1251,7 +1263,7 @@ def _restore(state, scan=True):
     return {'restored': True, 'foreign': len(foreign), **({'dropped': dropped} if dropped else {})}
 
 
-def _blank(client, timeout):
+def _blank(client, timeout, *, restricted=False):
     """Leave one tab, on about:blank, selected; True when that is proven."""
     handles = client.call('WebDriver:GetWindowHandles')
     if not handles:
@@ -1272,7 +1284,7 @@ def _blank(client, timeout):
             raise
         # A slow (software-rendered) load; the page itself is checked below.
     deadline = time.monotonic() + timeout
-    if not client.script("return innerWidth>=screen.width && innerHeight>=screen.height;"):
+    if not restricted and not client.script("return innerWidth>=screen.width && innerHeight>=screen.height;"):
         # Hyprland ends a kiosk's fullscreen when another window opens over it; ask Firefox for it back.
         try:
             client.call('WebDriver:FullscreenWindow')
@@ -1312,7 +1324,7 @@ def _observe(client, expect):
             if not (isinstance(result, dict) and result.get('matched')):
                 if isinstance(result, dict) and result.get('diagnostic'):
                     reason = 'Recipient readiness: '+json.dumps(result['diagnostic'], sort_keys=True)
-                    if not expect.get('synthetic_image') and _only_beside(result['diagnostic']):
+                    if not expect.get('url_digest') and _only_beside(result['diagnostic']):
                         # Hyprland ended the fullscreen for put.gd's window, and the page stands in a tile beside it. The next
                         # look needs it over the whole screen as everywhere else.
                         client.call('WebDriver:FullscreenWindow')
@@ -1540,6 +1552,14 @@ return nodes.length===1?nodes[0]:null;
         client.call('WebDriver:SwitchToWindow',{'handle':handle,'focus':True})
 
 
+def _original(transaction, values):
+    """A relaunch on the same profile and port cannot stand in for our kiosk."""
+    identity = transaction['pid'], transaction['pid_start']
+    if (identity != (values.get('pid'), values.get('pid_start')) or values.get('port') != transaction['port']
+            or not _alive(identity)):
+        raise _TargetError('The original private Firefox process is gone')
+
+
 def _target(action, values):
     if action in ('prepare', 'recover'):
         if action == 'prepare':
@@ -1549,6 +1569,15 @@ def _target(action, values):
         return _restore(values)
     stored = Path(values['directory']) / 'transaction.json'
     transaction = json.loads(stored.read_text())
+    restricted = transaction.get('restricted', False)
+    if not restricted and action == 'observe' and values['expect'].get('url_digest'):
+        raise _TargetError('Missing restricted Firefox transaction')
+    if restricted:
+        _original(transaction, values)
+        if action == 'owner':
+            return {'original': not _foreign(transaction)}
+        if action == 'observe' and not values['expect'].get('url_digest'):
+            raise _TargetError('Missing restricted Firefox destination')
     timeout = transaction.get('timeouts', _TIMEOUTS)['protocol']
     try:
         client = _Marionette(values['port'], timeout)
@@ -1558,7 +1587,9 @@ def _target(action, values):
         client, result = None, {'pending': str(error)}
     try:
         if action == 'blank':
-            safe = _blank(client, timeout)
+            safe = _blank(client, timeout, restricted=restricted)
+            if restricted:
+                _original(transaction, values)
             # Another Firefox's window may show a token-bearing URL.
             return {'blank': True, 'safe': safe and not _foreign(transaction)}
         if action == 'observe':
@@ -1572,9 +1603,8 @@ def _target(action, values):
                 transaction['foreign'] = [item for item in transaction.get('foreign', []) if item not in foreign] + foreign
                 _write_transaction(transaction)
                 return {'matched': False, 'foreign': len(foreign)}
-            if values['expect'].get('synthetic_image') and result.get('matched'):
-                if values.get('pid') != transaction['pid'] or not _alive((transaction['pid'], transaction['pid_start'])):
-                    raise _TargetError('The original private Firefox process is gone')
+            if restricted:
+                _original(transaction, values)
             return result  # falsy until ctx.wait's deadline
         if action == 'download-digest':
             directory = Path(transaction['directory'])/'downloads'
