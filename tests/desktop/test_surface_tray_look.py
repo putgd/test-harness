@@ -703,6 +703,61 @@ class ThePictureOfAWindow(unittest.TestCase):
                         tray._shows_window(ctx, window, 'window')
 
 
+class TheWindowShortcut(unittest.TestCase):
+    def capture(self, fault=None, *, desktop='ubuntu-gnome-x11', changed=None):
+        from tools.lab.surface_driver.api import Context
+        from tools.lab.surface_driver.profiles import load_profile
+
+        box = dict(x=20, y=10, width=200, height=140, pid=42, window_id='17')
+        screen = Image.new('RGB', (400, 300), 'magenta')
+        screen.paste('yellow', (50, 50, 180, 120))
+        after = screen.copy()
+        after.paste('navy', (160, 12, 280, 42))
+        saved = (after if fault == 'saved banner' else screen).crop((20, 10, 220, 150))
+        banner = []
+        ctx = Mock(profile=load_profile(desktop), expect=Context().expect, blocked=Context().blocked, _tray_other_colours=False)
+        ctx.geometry.side_effect = [box, dict(box, **(changed or {}))]
+        ctx.keys.side_effect = lambda chord: banner.append({'rect': [160, 12, 120, 30]})
+        ctx.accessible.side_effect = lambda query: banner
+        ctx.target.capture_image.side_effect = lambda head: after if banner or (fault == 'still covered' and ctx.keys.called) else screen
+
+        def command(name):
+            if name == 'resume':
+                self.assertFalse(banner)
+                screen.paste('green', (50, 50, 180, 120))
+        ctx.fixture.return_value.command.side_effect = command
+        if fault == 'stale':
+            ctx.break_here.side_effect = lambda: tray._undone(ctx)
+        bound = {'shortcuts': {'available': True, 'bindings': {'window': {'bound': True}}}}
+        settled = {'state': 'completed', 'items': [{'uploadStatus': 'local_only', 'local': {'status': 'saved', 'path': 'a.png'}}]}
+        with (patch.object(tray, '_local', return_value=contextlib.nullcontext()), patch.object(tray.time, 'sleep'),
+              patch.object(tray, '_bound', return_value=bound), patch.object(tray, '_recent', return_value=[]),
+              patch.object(tray, '_new_operation', return_value={'id': 'one'}), patch.object(tray, '_settled', return_value=settled),
+              patch.object(tray, '_press_x', side_effect=lambda *_: None if fault == 'stuck' else banner.clear()),
+              patch.object(tray.seen, 'picture', return_value=saved), patch.object(tray.in_turn, 'picture') as kept):
+            tray.shortcut_window(ctx)
+        ctx.keys.assert_called_once_with('Ctrl+Shift+2')
+        kept.assert_called_with(ctx, 'window-comparison', screen)
+
+    def test_the_banner_leaves_and_every_part_of_the_same_live_window_still_counts(self):
+        self.capture()
+        for fault in ('stale', 'still covered', 'saved banner'):
+            with self.subTest(fault=fault), self.assertRaisesRegex(RecipeFailed, 'shows the window'):
+                self.capture(fault)
+
+    def test_a_stuck_banner_or_a_different_window_blocks_the_comparison(self):
+        with self.assertRaisesRegex(RecipeBlocked, 'notification stays'):
+            self.capture('stuck')
+        for changed in ({'pid': 43}, {'window_id': '18'}, {'window_id': None}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(RecipeBlocked, 'window under the banner'):
+                self.capture(changed=changed)
+
+    def test_other_sessions_keep_their_existing_comparison(self):
+        for desktop in ('ubuntu-gnome-wayland', 'mint-cinnamon-x11'):
+            with self.subTest(desktop=desktop), self.assertRaisesRegex(RecipeFailed, 'shows the window'):
+                self.capture(desktop=desktop)
+
+
 class ABannerOverMuchWallpaper(unittest.TestCase):
     """NixOS, 2026-12-22: the lines of the wallpaper below the banner made the reader miss the whole banner."""
     def read(self, server='mako', name='tray.upload_complete', first=''):

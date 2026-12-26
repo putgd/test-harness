@@ -1238,12 +1238,14 @@ def _recent_state(ctx, identity):
     return ctx.call('operation.inspect', {'id': identity})['state']
 
 
-def _shows_window(ctx, saved, action, role='settings'):
+def _shows_window(ctx, saved, action, role='settings', *, shortcut_box=None):
     """The saved picture is what the screen shows: of a window, all of it; of a whole screen, that same window's part."""
     if action == 'window' and ctx.profile.get('notification_server') in ('mako', 'quickshell', 'budgie-daemon'):
         ctx._try_clear_screen()      # Here the window reaches put.gd's own banner, which lay over its corner (Budgie: #3417)
         time.sleep(1)
     box = ctx.geometry(role)
+    if shortcut_box is not None and any(not box.get(k) or box[k] != shortcut_box.get(k) for k in ('pid', 'window_id')):
+        ctx.blocked('the window under the banner is not the one that had the shortcut')
     rect = [box[k] for k in ('x', 'y', 'width', 'height')]
     if action == 'window' and ctx.profile.get('compositor', {}).get('kind') == 'kwin-script':
         # Plasma draws the title bar itself. It belongs to the window and to its picture, but not to what the program calls its window.
@@ -1251,6 +1253,8 @@ def _shows_window(ctx, saved, action, role='settings'):
     shown = seen.screen(ctx)
     if action == 'window':
         in_turn.picture(ctx, 'the-saved-picture', saved)
+        if shortcut_box is not None:
+            in_turn.picture(ctx, 'window-comparison', shown)
         right = abs(saved.width - rect[2]) <= 2 and abs(saved.height - rect[3]) <= 2
         ctx.expect(right, 'the picture has the window\'s size' + ('' if right else '; it is %d by %d, and the window %d by %d' % (*saved.size, *rect[2:])))
         # The two pixels of size are the window's edge, so the picture can begin as much earlier or later.
@@ -1894,8 +1898,14 @@ def _action_recipe(interaction, action, shortcut=False):
                 _frame(ctx, 'after')
                 paths = _saved_paths(ctx, settled)
                 ctx._tray = operation['id'], paths, False
+                shortcut_box = None
+                if shortcut and action == 'window' and ctx.profile.get('session') == 'x11' and _gnome_shell(ctx):
+                    # On GNOME X11 the save banner covers the frozen window's corner. Clear it before the
+                    # red run advances the pattern, so the disappearance alone cannot count as movement.
+                    no_banner(ctx)
+                    shortcut_box = box
                 ctx.break_here()
-                _shows_window(ctx, seen.picture(ctx, paths[0]), action, role)
+                _shows_window(ctx, seen.picture(ctx, paths[0]), action, role, shortcut_box=shortcut_box)
     action_recipe.__name__ = interaction.replace('.', '_').replace('-', '_')
     return action_recipe
 
