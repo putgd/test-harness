@@ -674,7 +674,7 @@ class TargetSafety(unittest.TestCase):
 
     def target(self, address='192.168.68.70', user='patrick', port=22):
         return SimpleNamespace(physical=SimpleNamespace(config={'host':address,'user':user,'ssh_port':port}),
-                               run=Path('/tmp/sd-guard'), require_lock=Mock())
+                               run=Path('/tmp/sd-guard'), require_lock=Mock(), _virtual_outputs=None)
 
     def test_every_host_placement_profile_and_lock_combination(self):
         # The declaration never exempts a builder, including boat/boat and boat/guest.
