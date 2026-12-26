@@ -117,12 +117,16 @@ class default_browser:
     (``restore_abandoned``).
     """
 
-    def __init__(self, ctx, browser='firefox', comes_forward=False, on_click=False):
+    def __init__(self, ctx, browser='firefox', comes_forward=False, on_click=False, stand_in=None):
         """COMES_FORWARD: the check hides Firefox, and what it opens must bring the window back (see _prepare's preferences).
-        ON_CLICK: it isn't started here. The first link starts it, in an ordinary window, and nothing reads its page."""
+        ON_CLICK: it isn't started here. The first link starts it, in an ordinary window, and nothing reads its page.
+        STAND_IN: {'https://site/': 'http://127.0.0.1:port/folder/'}, for links whose site put.gd itself fixes. This Firefox asks our
+        server for them, with the rest of the address as it was, and it finds no other computer at all."""
         if browser != 'firefox':
             raise ValueError('Only Firefox content verification is implemented')
-        self.ctx, self.comes_forward, self.on_click = ctx, comes_forward, on_click
+        if on_click and stand_in:
+            raise ValueError('a stand-in needs the Firefox that is started here')
+        self.ctx, self.comes_forward, self.on_click, self.stand_in = ctx, comes_forward, on_click, stand_in
 
     def __enter__(self):
         ctx = self.ctx
@@ -137,6 +141,8 @@ class default_browser:
             options['comes_forward'] = True
         if self.on_click:
             options['on_click'] = True
+        if self.stand_in:
+            options['stand_in'] = self.stand_in
         if (getattr(ctx, '_live_admitted', False) and ctx.placement == 'guest'
                 and ctx.destination == 'proton'):
             options['live_downloads'] = True
@@ -262,11 +268,12 @@ def private_window(ctx, window):
     return window.get('wm_class') == _name(state['directory']) or window.get('pid') is not None and window['pid'] == state.get('pid')
 
 
-def open_and_verify(ctx, trigger, expect):
+def open_and_verify(ctx, trigger, expect, what='default Firefox loaded the expected page content'):
     """Exercise an entry point and inspect the page in the real default browser.
 
     ``expect`` is {kind: s3|proton|local, name: filename, preview: bool}.
-    Optional ``url_host`` and ``text`` tighten local fixture checks. Receipts
+    Optional ``url_host``, ``url_path`` and ``text`` tighten local fixture checks. WHAT
+    says what is waited for, where a check opens several pages. Receipts
     retain only the hostname, a bounded title, booleans and full-desktop frames.
     A new blank tab before each trigger prevents a stale page proving a click.
     """
@@ -293,7 +300,7 @@ def open_and_verify(ctx, trigger, expect):
                 return None
             return result
         try:
-            result = ctx.wait(observe, 'default Firefox loaded the expected page content',
+            result = ctx.wait(observe, what,
                               timeout=max(timeouts['page'], 120) if expect['kind'] == 'proton' else timeouts['page'])
         except RecipeFailed as error:
             _left_behind(ctx, state)
@@ -546,6 +553,7 @@ const matched = ['http:','https:'].includes(u.protocol) && hostOK && (named || (
   title.length>0 && document.visibilityState==='visible' && document.hasFocus() &&
   innerWidth>=screen.width && innerHeight>=screen.height &&
   document.readyState==='complete' && status<400 && !error &&
+  (!e.url_path || u.pathname===e.url_path && !u.search && !u.hash) &&
   content && (!e.preview || e.kind==='proton' || media || text.trim().length>0) &&
   (!e.text || text.includes(e.text));
 // Keep only a title we can prove contains no URL path, fragment, or arbitrary
@@ -901,6 +909,21 @@ def _name(directory):
     return Path(directory).name.replace('-', '')
 
 
+def _stand_in(folder, sites):
+    """An add-on for the private Firefox alone: an address that begins with one of SITES goes to what stands for it there."""
+    folder.mkdir(mode=0o700)
+    (folder / 'manifest.json').write_text(json.dumps({
+        'manifest_version': 2, 'name': 'put.gd test pages', 'version': '1', 'background': {'scripts': ['pages.js']},
+        'permissions': ['webRequest', 'webRequestBlocking', *(site + '*' for site in sites)],
+        'browser_specific_settings': {'gecko': {'id': 'pages@surface.putgd'}}}))
+    (folder / 'pages.js').write_text('''const sites = %s;
+browser.webRequest.onBeforeRequest.addListener(({url}) => {
+  const site = Object.keys(sites).find(s => url.startsWith(s));
+  return site ? {redirectUrl: sites[site] + url.slice(site.length)} : {};
+}, {urls: Object.keys(sites).map(s => s + '*')}, ['blocking']);
+''' % json.dumps(sites))
+
+
 def _prepare(options):
     config, data, root, profiles = _locations(options)
     timeouts = _timeouts(options)
@@ -966,6 +989,10 @@ def _prepare(options):
             # settings), so a hidden one stayed hidden whatever was clicked, and its page still said that it had the focus
             # (Fedora and Kubuntu, 2026-12-23). A value in user.js goes before that setting.
             preferences['focusmanager.testmode'] = False
+        if options.get('stand_in'):
+            preferences['network.dns.forceResolve'] = '127.0.0.1'      # nothing goes out, also where the add-on missed an address
+            preferences['network.trr.mode'] = 5     # and no name is asked for over HTTPS
+            _stand_in(directory / 'stand-in', options['stand_in'])
         if options.get('live_downloads'):
             fs = subprocess.run(['stat', '-f', '-c', '%T', str(directory)], capture_output=True, text=True, check=True)
             if fs.stdout.strip() != 'tmpfs':
@@ -1029,7 +1056,11 @@ def _prepare(options):
             while True:
                 try:
                     client = _Marionette(state['port'], timeouts['protocol'])
-                    client.close()
+                    try:
+                        if options.get('stand_in'):
+                            client.call('Addon:Install', {'path': str(directory / 'stand-in'), 'temporary': True, 'allowPrivateBrowsing': True})
+                    finally:
+                        client.close()
                     break
                 except (OSError, RuntimeError):
                     if process.poll() is not None or time.monotonic() >= deadline:
