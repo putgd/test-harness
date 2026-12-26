@@ -415,6 +415,131 @@ class DropDownList(unittest.TestCase):
             self.assertEqual(ctx.profile, {'live_controls': {}})
 
 
+class BudgieReviewDestination(unittest.TestCase):
+    """The format and destination are both combo boxes in the refused clip's footer."""
+    box = dict(pid=17, window_id='42', name='Review recording — put.gd', x=50, y=50, width=1440, height=900)
+
+    def context(self, **changes):
+        from tools.lab.surface_driver import probe
+
+        parents = [dict(role='frame', name=self.box['name'], pid=17, rect=[50, 50, 1440, 900]),
+                   dict(role='filler', name='', pid=17, rect=[66, 906, 1408, 32])]
+
+        def node(role, name, rect, **fields):
+            return dict({'pid': 17, 'owned': True, 'window': self.box['name'], 'visible': True, 'showing': True,
+                         'enabled': True, 'role': role, 'name': name, 'rect': rect, 'coordinate_space': 'desktop',
+                         'objectName': '', 'accessibleId': '', 'ancestors': parents, 'popup': None}, **fields)
+
+        rows = [node('frame', self.box['name'], [50, 50, 1440, 900], ancestors=[]),
+                node('push button', 'Save a copy…', [967, 906, 137, 32]),
+                node('button', 'Upload', [1374, 906, 100, 32], enabled=False),
+                node('combo box', 'MP4 (H.264)', [841, 906, 118, 32]),
+                node('combo box', 'Images only · Shared link', [1112, 906, 250, 32])]
+        rows[-1].update(changes)
+
+        def wait(ready, words):
+            value = ready()
+            if not value:
+                raise RecipeFailed(words)
+            return value
+
+        def blocked(reason, issue=None):
+            raise RecipeBlocked(reason, issue)
+
+        ctx = Mock(profile={'desktop': 'ubuntu-budgie-x11', 'session': 'x11'}, wait=wait, blocked=blocked)
+        ctx.geometry.return_value = self.box
+        ctx.accessible.side_effect = lambda query: [r for r in rows if probe.matches(r, query)]
+        ctx.call.return_value = {'upload': dict(blocked=True, switcherShown=True, profileId='images-only', uploadEnabled=False)}
+        return ctx, rows
+
+    def refused(self, ctx):
+        with self.assertRaises(RecipeBlocked):
+            review._budgie_destination(ctx, 'clip')
+        ctx.click_at.assert_not_called()
+        ctx.click.assert_not_called()
+
+    def test_only_the_destination_is_pressed_in_either_tree_order(self):
+        for name in ('Images only · Shared link', 'Upload to'):
+            ctx, rows = self.context(name=name)
+            if name == 'Upload to':
+                rows.reverse()
+            review._budgie_destination(ctx, 'clip')
+            ctx.call.assert_called_once_with('recording.review', {'id': 'clip', 'action': 'inspect'})
+            ctx.focus.assert_called_once_with('review', raise_window=False)
+            ctx.click_at.assert_called_once_with(1237, 922, head=0)
+            self.assertIn("'combos': 2", ctx.note.call_args.args[0])
+
+    def test_format_alone_or_two_destinations_never_receive_input(self):
+        ctx, rows = self.context()
+        rows.pop()
+        self.refused(ctx)
+        ctx, rows = self.context()
+        rows.append(dict(rows[-1], name='Upload to'))
+        self.refused(ctx)
+        self.assertIn("'destinations': 2", ctx.note.call_args.args[0])
+
+    def test_only_an_owned_visible_enabled_combo_in_the_current_review_row(self):
+        for change in (dict(owned=False), dict(pid=18), dict(window='Settings'), dict(visible=False), dict(showing=False),
+                       dict(enabled=False), dict(role='list item'), dict(name='Images only backup · Shared link'),
+                       dict(objectName='format'), dict(accessibleId='Review.format'), dict(popup={'role': 'menu'}),
+                       dict(coordinate_space='window-relative'), dict(rect=None), dict(rect=[1112, 906, 0, 32]),
+                       dict(rect=[1112, 600, 250, 32]), dict(rect=[700, 906, 250, 32]), dict(rect=[1112, 906, 250, 50]),
+                       dict(ancestors=[{'role': 'panel', 'rect': [1113, 906, 250, 32]}])):
+            with self.subTest(change=change):
+                self.refused(self.context(**change)[0])
+
+    def test_one_matching_frame_and_one_unclipped_footer_are_required(self):
+        ctx, rows = self.context()
+        rows[0]['rect'][0] += 1
+        self.refused(ctx)
+        ctx, rows = self.context()
+        rows.append(rows[0])
+        self.refused(ctx)
+        for change in (dict(pid=18), dict(rect=None), dict(rect=[66, 906, 1408, 31])):
+            ctx, rows = self.context()
+            rows[-1]['ancestors'][-1].update(change)
+            self.refused(ctx)
+
+    def test_no_input_when_the_choice_moves_or_becomes_ambiguous_during_focus(self):
+        def replace(*args, **kwargs):
+            rows[-1] = dict(rows[-1], **change)
+
+        for change in (dict(rect=[1113, 906, 249, 32]), dict(a11y_path='/replacement'), dict(enabled=False)):
+            ctx, rows = self.context()
+            ctx.focus.side_effect = replace
+            self.refused(ctx)
+        ctx, rows = self.context()
+        ctx.focus.side_effect = lambda *a, **kw: rows.append(dict(rows[-1]))
+        self.refused(ctx)
+
+    def test_missing_or_ambiguous_anchors_replaced_window_and_changed_destination_block(self):
+        ctx, rows = self.context()
+        rows.pop(1)
+        self.refused(ctx)
+        ctx, rows = self.context()
+        rows.append(rows[2])
+        self.refused(ctx)
+        for change in (dict(pid=18), dict(window_id='43'), dict(x=51)):
+            ctx, _ = self.context()
+            ctx.geometry.side_effect = [self.box, dict(self.box, **change)]
+            self.refused(ctx)
+        ctx, _ = self.context()
+        ctx.call.return_value['upload']['profileId'] = 'another'
+        self.refused(ctx)
+
+    def test_no_guess_at_a_missing_owner_or_incomplete_walk(self):
+        for change in (dict(pid=None), dict(window_id=None), dict(name='Preview')):
+            ctx, _ = self.context()
+            ctx.geometry.return_value = dict(self.box, **change)
+            self.refused(ctx)
+            ctx.accessible.assert_not_called()
+        ctx, _ = self.context()
+        ctx.accessible.side_effect = api.DriverFailed('interrupted')
+        with self.assertRaises(api.DriverFailed):
+            review._budgie_destination(ctx, 'clip')
+        ctx.click_at.assert_not_called()
+
+
 class StepsOfOneFrame(unittest.TestCase):
     """put.gd's viewer shows the first frame at or after the playhead (#3502). Clips of 23 December 2026: some began 142 ms off
     their own clock, and some held the same picture in two frames in a row."""

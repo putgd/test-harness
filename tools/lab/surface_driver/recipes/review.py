@@ -1946,6 +1946,90 @@ def upload(ctx):
     _tell(ctx)
 
 
+def _budgie_destination(ctx, rid):
+    """Without Qt IDs, distinguish the refused destination from the format in Review's footer."""
+    from tools.lab.surface_driver.api import DriverFailed
+    from tools.lab.surface_driver.probe import WINDOW_ROLES
+    from tools.lab.surface_driver.recipes import history
+
+    box = ctx.geometry('review')
+    pid = box.get('pid')
+    if (ctx.profile.get('session') != 'x11' or type(pid) is not int or pid <= 0
+            or not box.get('window_id') or box.get('name') != 'Review recording — put.gd'):
+        ctx.blocked('The private Review window has no definite identity.', issue=820)
+    viewport = [box[k] for k in ('x', 'y', 'width', 'height')]
+    query = {'owned': True, 'pid': pid, 'window': box['name'], 'visible': True, 'showing': True}
+    observed = {}
+
+    def footer():
+        rows = ctx.accessible(query)
+        frames = [r for r in rows if r['role'] in ('window', 'frame') and r['name'] == box['name']]
+        buttons = [r for r in rows if r['role'] in ('button', 'push button')]
+        saves = [r for r in buttons if r['name'] == 'Save a copy…']
+        uploads = [r for r in buttons if r['name'] == 'Upload']
+        combos = [r for r in rows if r['role'] == 'combo box']
+        choices = [r for r in combos if r['name'] in ('Images only · Shared link', 'Upload to')]
+        named = any(r['objectName'] for r in rows)
+        observed.update(frames=len(frames), combos=len(combos), destinations=len(choices), saves=len(saves), uploads=len(uploads),
+                        named=named, candidates=[dict(name=r['name'], enabled=r['enabled'], rect=r['rect'],
+                                                      hasId=bool(r['objectName'] or r['accessibleId'])) for r in choices])
+        if len(frames) != 1 or frames[0]['rect'] != viewport:
+            return None
+        if len(choices) != 1 or len(saves) != 1 or len(uploads) != 1:
+            return None
+        save, choice, upload = saves[0], choices[0], uploads[0]
+        if named or choice['accessibleId'] or save['enabled'] is not True or choice['enabled'] is not True or upload['enabled'] is not False:
+            return None
+        if not save['ancestors'] == choice['ancestors'] == upload['ancestors']:
+            return None
+        parents = [a for a in choice['ancestors'] if a['role'] not in ('desktop frame', 'application')]
+        windows = [a for a in parents if a['role'] in WINDOW_ROLES]
+        if (len(windows) != 1 or windows[0]['role'] != frames[0]['role'] or windows[0]['name'] != box['name']
+                or windows[0]['rect'] != viewport or parents[-1] in windows or any(a['pid'] != pid for a in parents)):
+            return None
+        for row in (save, choice, upload):
+            if (row['popup'] or row['coordinate_space'] != 'desktop' or not row['rect']
+                    or min(row['rect'][2:]) < 2):
+                return None
+            x, y, w, h = row['rect']
+            for parent in parents:
+                if not parent['rect']:
+                    return None
+                px, py, pw, ph = parent['rect']
+                if not (px <= x and py <= y and x + w <= px + pw and y + h <= py + ph):
+                    return None
+        # Both footer layouts keep the choice between these buttons on the same line.
+        x, y, w, h = choice['rect']
+        left, right = save['rect'], upload['rect']
+        if (left[0] + left[2] <= x and x + w <= right[0]
+                and all(r[1] <= y + h / 2 < r[1] + r[3] for r in (left, right))):
+            return choice
+
+    def describe():
+        ctx.note(f"{box['name']} pid={pid} window={box['window_id']} viewport={viewport} role=combo box {observed}")
+
+    try:
+        choice = ctx.wait(footer, 'one destination combo between Save a copy and disabled Upload')
+    except DriverFailed:
+        raise
+    except RecipeFailed:
+        describe()
+        ctx.blocked('Review has no unique visible destination in its action row.', issue=820)
+    state = _state(ctx, rid)['upload']
+    if not (state['blocked'] and state['switcherShown'] and state['profileId'] == 'images-only' and not state['uploadEnabled']):
+        ctx.blocked('Review no longer shows the refused Images only destination.', issue=820)
+    ctx.focus('review', raise_window=False)
+    current = ctx.geometry('review')
+    identity = ('pid', 'window_id', 'name', 'x', 'y', 'width', 'height', 'head', 'screen_x', 'screen_y')
+    if any(current.get(k) != box.get(k) for k in identity):
+        ctx.blocked('Review changed before opening the destination list.', issue=820)
+    latest = footer()
+    describe()
+    if not latest or any(latest.get(k) != choice.get(k) for k in ('a11y_bus', 'a11y_path', 'name', 'rect')):
+        ctx.blocked('The Review destination changed before the click.', issue=820)
+    ctx.click_at(*history._node_point(ctx, box, latest), head=box.get('head', 0))
+
+
 @recipe('review.upload-instead', 'review.destination-switch', needs=('counter-desktop', 'loopback-s3'),
         timeout=EXPORT_BUDGET, red=_in_turn)
 def upload_instead(ctx):
@@ -1987,7 +2071,9 @@ def upload_instead(ctx):
     def choose():
         if _by_words(ctx, 'uploadDestinationChoice', '') == 'uploadDestinationChoice':
             ctx.click('uploadDestinationChoice', window='review')
-        else:       # Mint's Qt calls the list by what is chosen in it; it is the only one in this window
+        elif ctx.profile.get('desktop') == 'ubuntu-budgie-x11':
+            _budgie_destination(ctx, rid)
+        else:
             from tools.lab.surface_driver.recipes import history
             history._click_window_node(ctx, 'review', {'role': 'combo box'})
         pick_from_list(ctx, ctx.geometry('review')['pid'], service.profile['label'])
