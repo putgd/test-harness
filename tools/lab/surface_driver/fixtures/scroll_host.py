@@ -122,7 +122,12 @@ def copied_html(url):
 
 def serve_page(folder, spec):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    body = copied_html(spec["copy"]) if spec.get("copy") else page_html(spec)
+    if spec.get("chat"):
+        route = "/chat.html?ruler&n=240"
+        body = (folder / "chat.html").read_bytes()
+    else:
+        route = "/"
+        body = copied_html(spec["copy"]) if spec.get("copy") else page_html(spec)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -154,7 +159,7 @@ def serve_page(folder, spec):
                         time.sleep(.03)
                 except OSError:
                     return
-            elif self.path == "/":
+            elif self.path == route:
                 self.reply(body, "text/html")
             else:
                 self.send_error(404)
@@ -168,7 +173,7 @@ def serve_page(folder, spec):
     lock = threading.Lock()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
-    put(folder / "address.json", {"url": f"http://127.0.0.1:{server.server_port}/"})
+    put(folder / "address.json", {"url": f"http://127.0.0.1:{server.server_port}{route}"})
     server.serve_forever()
 
 
