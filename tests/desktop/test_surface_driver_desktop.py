@@ -4,16 +4,19 @@
 Fast host tests: no app, desktop, credentials, network or VM required.
 """
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
+from tools.lab import desktop_input
 from tools.lab.surface_driver import probe
+from tools.lab.surface_driver.target import Target
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.context import DriverContext, parse_notifications
 from tools.lab.surface_driver.profiles import load_profile, merge, own_desktop
@@ -364,9 +367,24 @@ class SettingsPointer(unittest.TestCase):
         self.ctx, directory = context('neon-unstable-kde-wayland')
         self.addCleanup(directory.cleanup)
         self.ctx.host = 'container'
+        self.ctx.environment['placement_details'] = {'input_backend': 'vnc'}
+        config = dict(name='container', transport='local', host='127.0.0.1', run=directory.name,
+                      profile={'name': self.ctx.desktop})
+        host = Path(directory.name) / 'host.json'
+        host.write_text(json.dumps(config))
+        self.target = self.ctx.target = Target(host_profile=host)
+        self.target._verify_endpoints = Mock()
+        self.target._rfb = Mock()
+        self.mouse = Mock()
+        for change in (patch('tools.lab.surface_driver.target.desktop_lock.in_container', return_value=True),
+                       patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/%d/bus' % os.getuid()),
+                       patch.dict(sys.modules, {'gi.repository': Mock(GLib=Mock(Error=RuntimeError))}),
+                       patch.object(desktop_input, 'Plasma', return_value=self.mouse)):
+            change.start()
+            self.addCleanup(change.stop)
         self.ctx.geometry = Mock(return_value=dict(pid=7, window_id=11))
         self.ctx._probe = self.probe
-        self.positions = iter([[348, 403]])
+        self.positions = iter([[960, 540], [348, 403], [348, 403]])
         self.rows = Mock(return_value=row('Advanced', 'list item', rect=(258, 386, 180, 34)))
         self.foreground = Mock(return_value={'ok': True})
         self.ctx._try_clear_screen = Mock(return_value=False)
@@ -385,11 +403,15 @@ class SettingsPointer(unittest.TestCase):
         return {'cursor': next(self.positions)}
 
     def buttons(self):
-        return [args[4] for kind, args in self.ctx.target.sent if kind == 'pointer' and len(args) > 4]
+        self.target._rfb.pointer_button.assert_not_called()
+        return [args[1] for args, _ in self.mouse.button.call_args_list]
 
     def test_late_motion_rechecks_the_row_and_clicks_once(self):
-        self.positions = iter([[960, 540], [348, 403]])
+        self.positions = iter([[960, 540], [349, 404], [349, 404], [348, 403], [348, 403]])
         self.ctx.click('settingsSection3', 'settings')
+        self.assertEqual(self.mouse.rel.call_args_list, [call(-612, -137), call(-1, -1)])
+        self.assertEqual(self.target._verify_endpoints.call_count, 4)
+        self.assertEqual(self.ctx.environment['placement_details']['input_backend'], 'kwin-eis-settings+vnc')
         self.assertEqual(self.rows.call_count, 2)
         self.assertEqual(self.foreground.call_count, 3)
         self.assertEqual(self.buttons(), [True, False])
@@ -401,21 +423,68 @@ class SettingsPointer(unittest.TestCase):
         self.ctx.host = 'container'
         self.ctx.profile = load_profile('kubuntu-kde-wayland')
         self.ctx.click('settingsSection3', 'settings')
-        self.assertEqual(self.buttons(), [True, False, True, False])
+        self.assertFalse(self.mouse.method_calls)
+        self.assertEqual([args[3] for args, _ in self.target._rfb.pointer_button.call_args_list],
+                         [True, False, None, True, False])
 
     def test_a_missing_or_misdirected_pointer_fails_before_press(self):
-        for positions in ([None], [[True, 403]], [[960, 540]] * 3):
+        for positions in ([None], [[True, 403]], [[960, 540], [float('nan'), 403]], [[960, 540]] * 6,
+                          [[960, 540], [348, 403], [960, 540]]):
             self.positions = iter(positions)
             with self.assertRaisesRegex(DriverFailed, 'pointer'):
                 self.ctx.click('settingsSection3', 'settings')
             self.assertEqual(self.buttons(), [])
+
+    def test_no_eis_session_or_refused_endpoint_never_falls_back_to_vnc(self):
+        with patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=''):
+            with self.assertRaisesRegex(RecipeBlocked, 'local neon'):
+                self.ctx.click('settingsSection3', 'settings')
+        self.assertFalse(self.mouse.method_calls)
+        self.positions = iter([[960, 540], [348, 403], [348, 403]])
+        self.target._verify_endpoints.side_effect = [None, RecipeBlocked('endpoint changed')]
+        with self.assertRaisesRegex(RecipeBlocked, 'endpoint changed'):
+            self.ctx.click('settingsSection3', 'settings')
+        self.assertEqual(self.buttons(), [])
+
+    def test_missing_eis_device_blocks_before_motion_or_press(self):
+        self.mouse.prepare_pointer.side_effect = desktop_input.NoInput('no mouse')
+        with self.assertRaisesRegex(RecipeBlocked, 'KWin input server unavailable'):
+            self.ctx.click('settingsSection3', 'settings')
+        self.mouse.rel.assert_not_called()
+        self.assertEqual(self.buttons(), [])
+
+    def test_a_failed_press_is_never_replayed_or_released_on_another_transport(self):
+        self.mouse.button.side_effect = desktop_input.NoInput('disconnect')
+        with self.assertRaisesRegex(RecipeBlocked, 'disconnect'):
+            self.ctx.click('settingsSection3', 'settings')
+        self.assertEqual(self.buttons(), [True])
+        self.assertFalse(self.target._kwin_buttons)
+
+    def test_failed_release_withholds_further_input(self):
+        self.mouse.button.side_effect = [None, desktop_input.NoInput('disconnect')]
+        with self.assertRaisesRegex(RecipeBlocked, 'release withheld'):
+            self.ctx.click('settingsSection3', 'settings')
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.ctx.click_at(348, 403)
+        self.assertFalse(self.target._kwin_buttons)
+        self.assertEqual(self.buttons(), [True, False])
+
+    def test_scroll_search_moves_and_checks_the_same_mouse_before_the_wheel(self):
+        self.ctx._current_window = 'settings'
+        self.ctx.scroll(348, 403, -3, search=True)
+        self.assertEqual(self.mouse.method_calls, [call.prepare_pointer(), call.rel(-612, -137), call.wheel(-3)])
+        self.assertEqual(self.buttons(), [])
+        self.positions = iter([[960, 540], [348, 403], [960, 540]])
+        with self.assertRaisesRegex(DriverFailed, 'pointer moved'):
+            self.ctx.scroll(348, 403, 3, search=True)
+        self.mouse.wheel.assert_called_once_with(-3)
 
     def test_hover_may_move_or_cover_the_control(self):
         self.rows.side_effect = [self.rows.return_value, row(rect=(258, 424, 180, 34))]
         with self.assertRaisesRegex(DriverFailed, 'moved'):
             self.ctx.click('settingsSection3', 'settings')
         self.rows.side_effect = None
-        self.positions = iter([[348, 403]])
+        self.positions = iter([[960, 540], [348, 403], [348, 403]])
         self.foreground.side_effect = [{'ok': True}, {'ok': False}]
         with self.assertRaisesRegex(DriverFailed, 'obscured'):
             self.ctx.click('settingsSection3', 'settings')

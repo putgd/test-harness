@@ -2,6 +2,7 @@
 import contextlib
 import dataclasses
 import json
+import math
 from pathlib import Path
 import re
 import shlex
@@ -758,23 +759,40 @@ class DriverContext(Context):
                     raise
             time.sleep(1)
 
+    def _kwin_pointer(self, window):
+        return self.host == 'container' and self.profile.get('windows', {}).get(window, {}).get('verify_pointer')
+
+    def _cursor(self):
+        cursor = self._probe('compositor_windows', {'compositor': self.profile['compositor']}).get('cursor')
+        if not isinstance(cursor, list) or len(cursor) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in cursor):
+            raise DriverFailed('the compositor did not report the pointer position')
+        return cursor
+
     def _verify_pointer(self, x, y, head):
-        """A hit test at the intended point says nothing about where VNC actually moved the pointer."""
+        """Move through KWin's relative mouse. A hit test at the intended point alone cannot prove arrival."""
+        w, h = self._dimensions(head)
+        if head or not 0 <= x < w or not 0 <= y < h:
+            raise RecipeBlocked('KWin pointer requires a point inside the single container head')
         expected = self._global_point(x, y, head)
         for _ in range(3):
-            self.hover(x, y, head)
+            self._guard(point=expected)
+            cursor = self._cursor()
+            self.target.kwin_move(*(round(a - b) for a, b in zip(expected, cursor)))
+            self.environment.setdefault('placement_details', {})['input_backend'] = 'kwin-eis-settings+vnc'
             time.sleep(.05)
-            cursor = self._probe('compositor_windows', {'compositor': self.profile['compositor']}).get('cursor')
-            self.note('VNC target %s, compositor pointer %s' % (expected, cursor))
-            if not isinstance(cursor, list) or len(cursor) != 2 or any(type(v) not in (int, float) for v in cursor):
-                raise DriverFailed('the compositor did not report the pointer position')
+            cursor = self._cursor()
+            self.note('KWin EIS target %s, compositor pointer %s' % (expected, cursor))
             if all(abs(a - b) < 1 for a, b in zip(cursor, expected)):
                 return
-        raise DriverFailed('the VNC pointer did not reach the control')
+        raise DriverFailed('the KWin pointer did not reach the control')
+
+    def _still_at(self, x, y, head):
+        if any(abs(a - b) >= 1 for a, b in zip(self._cursor(), self._global_point(x, y, head))):
+            raise DriverFailed('the KWin pointer moved before input')
 
     def click(self, control, window, button='left', offset=None):
         owner, geometry, point, (px, py, head), popup = self._place_of(control, window, offset)
-        verify = self.host == 'container' and self.profile.get('windows', {}).get(window, {}).get('verify_pointer')
+        verify = self._kwin_pointer(window)
         if verify:
             original = geometry.get('pid'), geometry.get('window_id')
             if None in original:
@@ -787,7 +805,12 @@ class DriverContext(Context):
         self._popup = popup
         try:
             self._guard(window=owner, point=point, geometry=geometry, popup=self._popup)
-            self._pointer_click(px,py,button,head, guarded=True, positioned=verify)
+            if verify:
+                self._still_at(px, py, head)
+                with self.target.kwin_buttons():
+                    self._pointer_click(px, py, button, head, guarded=True, positioned=True)
+            else:
+                self._pointer_click(px, py, button, head, guarded=True)
         finally:
             self._popup = None
 
@@ -1089,6 +1112,11 @@ class DriverContext(Context):
         if self.target.physical:
             if head:
                 raise RecipeBlocked('physical VNC scroll supports only the configured head')
+            if self._kwin_pointer(self._current_window):
+                self._verify_pointer(x, y, head)
+                self._guard(point=self._global_point(x, y, head))
+                self._still_at(x, y, head)
+                return self.target.kwin_wheel(clicks)
             self.target.scroll_vnc(x,y,clicks)
         else:
             self.target.pointer(x,y,w,h,head=head)

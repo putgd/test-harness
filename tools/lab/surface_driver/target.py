@@ -335,6 +335,8 @@ def desktop_transport(function):
 
 class Target:
     _in_gesture = False
+    _kwin_buttons = False
+    _kwin_mouse = None
 
     def __init__(self, *, run=None, host_profile=None, session_root=None, bin_dir=None, app_executable="putgd", placement=None):
         self.physical = PhysicalHost(json.loads(Path(host_profile).read_text())) if host_profile else None
@@ -750,6 +752,52 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         process.stdout.close()
         self._probe_process = None
 
+    def _kwin_input(self, action, *args):
+        """One EIS connection for the recipe process. Never fall back to another transport after an input."""
+        from tools.lab.desktop_input import NoInput, Plasma
+        config = self.physical.config if self.physical else {}
+        if not (desktop_lock.in_container() and getattr(self, '_verify_endpoints', None)
+                and self.placement == 'native' and config.get('name') == 'container'
+                and config.get('transport') == 'local' and config.get('host') in ('127.0.0.1', '::1')
+                and self.info.get('profile') == 'neon-unstable-kde-wayland' and not (self.run / 'qmp.sock').exists()
+                and os.environ.get('DBUS_SESSION_BUS_ADDRESS') == 'unix:path=/run/user/%d/bus' % os.getuid()):
+            raise RecipeBlocked('KWin input requires the local neon unstable container session')
+        if self._kwin_mouse is None:
+            if action != 'rel':
+                raise RecipeBlocked('KWin pointer was not positioned')
+            try:
+                from gi.repository import GLib
+            except ImportError as error:
+                raise RecipeBlocked('KWin input requires PyGObject') from error
+            try:
+                mouse = Plasma()
+                mouse.prepare_pointer()
+                self._kwin_mouse = mouse
+            except (GLib.Error, NoInput, AttributeError) as error:
+                raise RecipeBlocked('KWin input server unavailable: ' + type(error).__name__) from error
+        try:
+            self.io_timeout(10)  # refuse a release whose endpoint check spent its whole budget
+            getattr(self._kwin_mouse, action)(*args)
+        except NoInput as error:
+            raise RecipeBlocked(str(error)) from error
+
+    @desktop_transport
+    def kwin_move(self, dx, dy):
+        self._kwin_input('rel', dx, dy)
+
+    @desktop_transport
+    def kwin_wheel(self, clicks):
+        self._kwin_input('wheel', clicks)
+
+    @contextmanager
+    def kwin_buttons(self):
+        """Use the positioned mouse for both halves of this gesture, including an interrupted hold."""
+        self._kwin_buttons = True
+        try:
+            yield
+        finally:
+            self._kwin_buttons = False
+
     def release_pointer(self, x, y, width, height, button='left', head=0):
         try:
             with self._release_budget():
@@ -773,6 +821,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
     @desktop_transport
     def _release_pointer(self, x, y, width, height, button='left', head=0):
         """Release at the current guest position, without another absolute move."""
+        if self._kwin_buttons:
+            return self._kwin_input('button', button, False)
         if self.physical and not (self.run / 'qmp.sock').exists():
             # RFB requires coordinates in every pointer packet. Reuse the last
             # dispatched position, never the unvisited drag endpoint.
@@ -810,6 +860,10 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
 
     @desktop_transport
     def pointer(self, x, y, width, height, down=None, button='left', head=0):
+        if self._kwin_buttons:
+            if down is not True or head or button not in ('left', 'middle', 'right'):
+                raise RecipeBlocked('unsupported KWin button press')
+            return self._kwin_input('button', button, True)
         if self.physical and not (self.run / 'qmp.sock').exists():
             self.vnc().pointer_button(x,y,button,down)
         elif self.info.get("heads"):

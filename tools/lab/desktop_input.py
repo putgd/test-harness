@@ -116,6 +116,7 @@ class Gnome(_Devices):
 class Plasma(_Devices):
     """KWin's input server, through libei."""
     disconnected = False
+    _wait_for_device = True
     DISCONNECT, SEAT_ADDED, DEVICE_REMOVED, DEVICE_PAUSED, DEVICE_RESUMED = 2, 3, 6, 7, 8
     POINTER, KEYBOARD, SCROLL, BUTTON = 1, 4, 16, 32
     P, I, U, B, D = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_bool, ctypes.c_double
@@ -158,9 +159,15 @@ class Plasma(_Devices):
             for device in self.ready.values():
                 if self.ei['device_has_capability'](device, capability):
                     return device
-            if time.monotonic() > end:
+            if not self._wait_for_device or time.monotonic() > end:
                 raise NoInput('KWin gave no device for capability %d' % capability)
             select.select([self.ei['get_fd'](self.context)], [], [], .1)
+
+    def prepare_pointer(self):
+        """Wait for the mouse before the last hit test. A guarded press or release must never wait for a replacement."""
+        self._device(self.POINTER)
+        self._device(self.BUTTON)
+        self._wait_for_device = False
 
     def _heard(self, event):
         kind = self.ei['event_get_type'](event)

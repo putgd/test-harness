@@ -87,6 +87,18 @@ class Hand(unittest.TestCase):
                      'dispatch': mock.Mock(), 'event_unref': mock.Mock()}
         return plasma
 
+    def test_a_prepared_mouse_does_not_wait_for_a_button_device_after_it_disappears(self):
+        plasma = self.held_mouse()
+        plasma.ready = {10: 10}
+        plasma.ei.update(get_event=lambda context: None, device_has_capability=mock.Mock(return_value=True))
+        plasma.prepare_pointer()
+        self.assertEqual(plasma.ei['device_has_capability'].call_args_list, [
+            mock.call(10, plasma.POINTER), mock.call(10, plasma.BUTTON)])
+        plasma.ready.clear()
+        with mock.patch.object(desktop_input.select, 'select') as wait, self.assertRaises(desktop_input.NoInput):
+            plasma.button('left', False)
+        wait.assert_not_called()
+
     def test_disconnect_during_cleanup_needs_no_more_releases(self):
         plasma = self.held_mouse()
         plasma.close()
