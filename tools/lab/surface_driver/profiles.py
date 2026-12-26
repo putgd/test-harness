@@ -35,6 +35,8 @@ def _x11_selectors(directory, desktop):
     path = directory / (desktop.removesuffix('-x11') + '-wayland.d') / 'settings.json'
     if path.exists():
         selectors['live_controls'] = json.loads(path.read_text()).get('live_controls', {})
+    # Keep the exact main window expression from this desktop.
+    selectors.get('window_titles', {}).pop('settings', None)
     return selectors
 
 
@@ -51,7 +53,7 @@ def load_profile(desktop, directory=None):
             base.pop(key, None)
         value = merge(base, value)
     if desktop in ('kubuntu-kde-x11', 'ubuntu-gnome-x11'):
-        value = merge(_x11_selectors(directory, desktop), value)
+        value = merge(value, _x11_selectors(directory, desktop))
     fragments = {path.name: path for path in (directory / (desktop + '.d')).glob('*.json')}
     if desktop in OWN_WINDOWS_AS:
         for name in OWN_WINDOWS:

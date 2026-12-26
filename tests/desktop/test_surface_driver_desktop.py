@@ -120,6 +120,10 @@ class X11AppSelectors(unittest.TestCase):
                 with patch.object(probe, 'accessible', return_value=[item, item]):
                     with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
                         probe.control_geometry(query)
+                title = ctx._window_query('diagnostics')['title']
+                self.assertRegex('Create diagnostics package — put.gd', title)
+                self.assertNotRegex('Diagnostics', title)
+                self.assertEqual(ctx._window_query('about')['title'], '^About put.gd$')
                 self.assertRegex('Reset limits to defaults — put.gd', ctx._window_query('settingsConfirm')['title'])
                 self.assertEqual(ctx.profile['live_controls']['resetAdvancedDefaults'],
                                  dict(name='Reset resource and history limits…', role='push button'))
