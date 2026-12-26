@@ -200,6 +200,141 @@ class MapExportTests(unittest.TestCase):
                         export([other, folder], self.output)
                     self.assertFalse(self.output.exists())
 
+    def assert_inventory_refused(self, sibling, run):
+        with self.assertRaises(automated.ResultError) as caught:
+            export([sibling, run], self.output)
+        self.assertEqual(str(caught.exception), 'private inventory cannot enter public evidence')
+        self.assertFalse(self.output.exists())
+
+    def test_inventory_marker_aborts_even_for_a_skipped_attempt_or_blocker(self):
+        sibling = self.run_folder('clean', desktop='debian-kde-wayland')
+        for location in ('plan', 'planned-recipe', 'summary', 'row', 'red-row', 'break', 'run-result',
+                         'result', 'terminal', 'receipt', 'environment', 'interaction', 'coverage',
+                         'no-terminal', 'coverage-entry', 'miss-receipt'):
+            for pin in (None, 'd' * 64):
+                with self.subTest(location=location, null=pin is None):
+                    run = self.run_folder(f'marked-{location}-{pin is None}', result='couldnt-run', exit_code=2)
+                    out = run / 'recipes/review.trim'
+                    plan = json.loads((run / 'run.json').read_bytes())
+                    plan['recipes'] = [dict(name='review.trim')]
+                    summary = json.loads((run / 'results.json').read_bytes())
+                    row, = summary['results']
+                    miss = dict(row, red=True)
+                    if location in ('red-row', 'break', 'miss-receipt'):
+                        summary['results'].append(dict(row, red=True, breaks=[miss]))
+                    if location == 'miss-receipt':
+                        miss['evidence'] = 'review.trim-red'
+                        out = out.rename(run / 'recipes' / miss['evidence'])
+                    terminal = json.loads((out / 'terminal.json').read_bytes())
+                    receipt = json.loads((out / 'receipt.json').read_bytes())
+                    coverage = json.loads((out / 'coverage.json').read_bytes())
+                    run_result, result = {}, {}
+                    targets = {
+                        'plan': plan, 'planned-recipe': plan['recipes'][0], 'summary': summary, 'row': row,
+                        'red-row': summary['results'][-1], 'break': miss, 'run-result': run_result,
+                        'result': result, 'terminal': terminal, 'receipt': receipt,
+                        'environment': receipt['environment'], 'interaction': receipt['interactions'][0],
+                        'coverage': coverage, 'no-terminal': receipt['environment'],
+                        'coverage-entry': coverage['entries'][0], 'miss-receipt': receipt,
+                    }
+                    targets[location]['inventorySha256'] = pin
+                    (run / 'run.json').write_text(json.dumps(plan))
+                    (run / 'results.json').write_text(json.dumps(summary))
+                    if run_result:
+                        (run / 'result.json').write_text(json.dumps(run_result))
+                    if result:
+                        (out / 'result.json').write_text(json.dumps(result))
+                    (out / 'receipt.json').write_text(json.dumps(receipt))
+                    (out / 'coverage.json').write_text(json.dumps(coverage))
+                    if location == 'no-terminal':
+                        (out / 'terminal.json').unlink()
+                    else:
+                        terminal['files'] = {name: collect.digest(out / name) for name in terminal['files']}
+                        (out / 'terminal.json').write_text(json.dumps(terminal))
+                    self.assert_inventory_refused(sibling, run)
+
+    def test_unindexed_evidence_and_coverage_are_checked(self):
+        sibling = self.run_folder('clean')
+        for name in ('coverage.json', 'recipes/review.trim-coverage.json',
+                     'recipes/review.trim.abcdef/terminal.json', 'recipes/forgotten/receipt.json',
+                     'review.trim-red/result.json'):
+            with self.subTest(name=name):
+                run = self.run_folder('unindexed-' + name.replace('/', '-'))
+                path = run / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(dict(entries=[dict(inventorySha256=None)])))
+                self.assert_inventory_refused(sibling, run)
+
+    def test_skipped_runs_check_driver_metadata_even_without_a_summary_row(self):
+        sibling = self.run_folder('clean')
+        for case in ('trial', 'plan-only', 'red', 'red-incomplete', 'break-incomplete'):
+            with self.subTest(case=case):
+                run = self.run_folder(case)
+                red = case.startswith('red')
+                trial = case in ('trial', 'plan-only')
+                recipe = 'appimage_update.whole' if trial else 'review.trim'
+                evidence = recipe + ('-red' if red else '')
+                plan = json.loads((run / 'run.json').read_bytes())
+                plan.update(red=red, recipes=[dict(name=recipe)])
+                if case == 'break-incomplete':
+                    plan['break'] = recipe
+                (run / 'run.json').write_text(json.dumps(plan))
+                summary = run / 'results.json'
+                row, = json.loads(summary.read_bytes())['results']
+                row.update(recipe=recipe, evidence=evidence, red=red)
+                if case.endswith('-incomplete'):
+                    summary.unlink()
+                else:
+                    summary.write_text(json.dumps(dict(results=[] if case == 'plan-only' else [row])))
+                out = (run / 'recipes/review.trim').rename(run / 'recipes' / evidence)
+                receipt = json.loads((out / 'receipt.json').read_bytes())
+                receipt['environment']['red_run'] = red
+                for entry in receipt['interactions']:
+                    entry['recipe'] = recipe
+                (out / 'receipt.json').write_text(json.dumps(receipt))
+                (out / 'coverage.json').write_text(json.dumps(dict(schemaVersion=2, entries=receipt['interactions'])))
+                collect.mark_terminal(out, 0)
+                with patch.object(self, 'output', run.parent / ('clean-' + case) / 'records'):
+                    self.assertEqual(self.record([sibling, run]), self.record([sibling]))
+                receipt['environment']['inventorySha256'] = 'd' * 64
+                (out / 'receipt.json').write_text(json.dumps(receipt))
+                collect.mark_terminal(out, 0)
+                self.assert_inventory_refused(sibling, run)
+
+    def test_skipped_plan_refuses_linked_evidence_and_non_boolean_red(self):
+        sibling = self.run_folder('clean')
+        for case in ('recipes', 'recipes/unlisted', 'bad-red'):
+            with self.subTest(case=case):
+                run = self.base / case.replace('/', '-')
+                run.mkdir()
+                (run / 'run.json').write_text(json.dumps(dict(red='false' if case == 'bad-red' else True)))
+                if case != 'bad-red':
+                    (run / case).parent.mkdir(exist_ok=True)
+                    (run / case).symlink_to(sibling / 'recipes')
+                with self.assertRaises(automated.ResultError):
+                    export([sibling, run], self.output)
+                self.assertFalse(self.output.exists())
+
+    def test_matching_private_proof_cannot_export_with_a_public_sibling(self):
+        sibling = self.run_folder('clean', desktop='debian-kde-wayland')
+        for outcome, status in (('passed', 0), ('failed', 1), ('couldnt-run', 2)):
+            with self.subTest(outcome=outcome):
+                run = self.run_folder(outcome, result=outcome, exit_code=status)
+                out = run / 'recipes/review.trim'
+                path = out / 'receipt.json'
+                receipt = json.loads(path.read_bytes())
+                receipt['environment']['inventorySha256'] = 'd' * 64
+                path.write_text(json.dumps(receipt))
+                collect.mark_terminal(out, status)
+                self.assertEqual(collect.require_terminal(out)['inventorySha256'], 'd' * 64)
+                self.assert_inventory_refused(sibling, run)
+
+    def test_clean_sibling_still_exports_with_an_unfinished_blocker(self):
+        sibling = self.run_folder('clean', desktop='debian-kde-wayland')
+        run = self.run_folder('unfinished', result='couldnt-run', exit_code=2)
+        (run / 'recipes/review.trim/terminal.json').unlink()
+        self.assertEqual(self.record([sibling, run]), self.record([sibling]))
+
     def test_signed_trials_never_supply_checks_failures_or_blockers(self):
         for name in ('appimage_update.zsync', 'appimage_update.whole'):
             for outcome in ('passed', 'failed', 'couldnt-run', 'plan-only', 'red', 'breaks'):
