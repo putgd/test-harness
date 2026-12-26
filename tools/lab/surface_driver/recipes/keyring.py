@@ -621,29 +621,57 @@ def _starts_without(ctx):
     ctx.keyring.patch({'preferences': {'unlockCredentialsAtStartup': False}})
 
 
+def _pin_prompt(ctx, ring, box, words):
+    if not _asks_password(words) or ring.label.lower() not in ' '.join(words.lower().split()):
+        ctx.blocked('the prompt does not identify this synthetic collection')
+    ring.prompt = ring.prompter(), box
+
+
+def _same_prompt(ctx, ring, box, *, focused=False):
+    owner = ring.prompter()
+    checks_keyring.require(ring.locked() and ring.prompt == (owner, box) and _field(ctx) == box,
+                           'the test password prompt changed')
+    rows = ctx.accessible({'role': 'password text', 'visible': True, 'showing': True})
+    checks_keyring.require(len(rows) == 1 and rows[0].get('pid') == owner[1],
+                           'the native prompter must own the password field')
+    has_focus = rows[0].get('states', {}).get('focused') is True
+    checks_keyring.require(not focused or has_focus, 'the native password field lost focus')
+    return has_focus
+
+
+def _dismiss_synthetic(ctx, ring):
+    """Escape only our own question, before its pending read can stall deletion."""
+    box = _field(ctx)
+    if box:
+        if ring.prompt is None:
+            # Interrupted before identifying the dialog. Never read a partially typed field.
+            checks_keyring.require(not getattr(ctx, '_frames_withheld', None), 'unidentified private prompt')
+            _pin_prompt(ctx, ring, box, _screen(ctx)[1])
+        if not _same_prompt(ctx, ring, box):
+            _into_the_field(ctx, box)
+        _same_prompt(ctx, ring, box, focused=True)
+        ctx.target.key(['esc'])
+        ctx.wait(lambda: not _field(ctx), 'the synthetic password field closed', timeout=8)
+    if ring.prompt is not None or getattr(ctx, '_frames_withheld', None):
+        checks_keyring.require(_no_question(ctx, 10) and not _field(ctx), 'the temporary keyring prompt stayed open')
+        ctx._frames_withheld = None
+
+
 def _answer_synthetic(ctx, ring, box):
     """Never reuse the guest login. Only the fresh collection gets this throwaway value."""
-    owner = ring.prompter()
-    def same_prompt(focused=False):
-        checks_keyring.require(ring.locked() and ring.prompter() == owner and _field(ctx) == box,
-                               'the test password prompt changed')
-        rows = ctx.accessible({'role': 'password text', 'visible': True, 'showing': True})
-        checks_keyring.require(len(rows) == 1 and rows[0].get('pid') == owner[1]
-                               and (not focused or rows[0].get('states', {}).get('focused') is True),
-                               'the native prompter must own the password field')
-    same_prompt()
+    _same_prompt(ctx, ring, box)
     _into_the_field(ctx, box)
     part = lambda: ctx.target.capture_image(0).convert('RGB').crop(box)
     empty = part()
     value = ring.password.decode('ascii')
     ctx._frames_withheld = 'entering a temporary collection password'
-    same_prompt(focused=True)
+    _same_prompt(ctx, ring, box, focused=True)
     ctx.target.key([value[0]])
     ctx.wait(lambda: _dot(empty, part()), 'the first character reached the password field', timeout=5)
     for letter in value[1:]:
-        same_prompt(focused=True)
+        _same_prompt(ctx, ring, box, focused=True)
         ctx.target.key([letter])
-    same_prompt(focused=True)
+    _same_prompt(ctx, ring, box, focused=True)
     ctx.target.key(['ret'])
 
 
@@ -664,8 +692,8 @@ def _pod_question(ctx, ring, started, verify):
         ctx.blocked('need a legible desktop and a still locked synthetic collection')
     if bool(field) != _asks_password(words):
         ctx.blocked('the visible prompt and the native password field disagree')
-    if field and ring.label.lower() not in ' '.join(words.lower().split()):
-        ctx.blocked('the prompt does not identify this synthetic collection')
+    if field:
+        _pin_prompt(ctx, ring, field, words)
     if field and getattr(ctx, 'red', False):
         ctx.blocked('disabling startup unlock did not suppress the prompt')
     if field and (absent is None or absent < 2):
@@ -678,6 +706,7 @@ def _pod_question(ctx, ring, started, verify):
 
 
 def _pod_startup(ctx):
+    import os
     from pathlib import Path
     import secrets
     from ..fixtures import shell_checks
@@ -693,7 +722,8 @@ def _pod_startup(ctx):
         scope.defer('the synthetic shortener', lambda: ring.remove(scope))
         key = Path(scope.root) / 'key'
         with key.open('xb') as file:
-            file.write(secrets.token_hex(24).encode() + b'\\n')
+            os.fchmod(file.fileno(), 0o600)
+            file.write(secrets.token_hex(24).encode() + b'\n')
         scope.patch({'shorteners': [{'id': shorteners.SHORT, 'label': 'Local test', 'service': 'shlink',
                                      'baseUrl': 'http://127.0.0.1:9'}],
                      'preferences': {'unlockCredentialsAtStartup': True}})
@@ -701,7 +731,7 @@ def _pod_startup(ctx):
         key.unlink()
         ring.after_store()
         state = lambda: ctx.call('ui.snapshot')['shortenerStatus'].get(shorteners.SHORT)
-        ctx.expect(state() == 'available', 'the resident can read its synthetic key before locking')
+        ctx.expect(state() == 'untested', 'the resident can read its synthetic key before locking')
         ctx.break_here()
         doc = ctx.call('settings.get')['document']
         checks_keyring.require(not doc['profiles'] and len(doc['shorteners']) == 1
@@ -715,17 +745,20 @@ def _pod_startup(ctx):
             ctx.blocked('need a readable screen without a prompt before restart')
         previous = shell_checks.installed(scope)
         launch = []
+        scope.defer('the synthetic keyring prompt', lambda: _dismiss_synthetic(ctx, ring), priority=1)
         ctx._fixture_manager.scope.restart({}, before=lambda: launch.append(time.monotonic()))
         def verify():
             checks_keyring.require(shell_checks.installed(scope) != previous and state() == 'locked',
                                    'expected the new resident with the synthetic key still locked')
         field = _pod_question(ctx, ring, launch[0], verify)
         _answer_synthetic(ctx, ring, field)
-        ctx.wait(lambda: state() == 'available' and not ring.locked(), 'the same saved key is available', timeout=15)
+        ctx.wait(lambda: state() == 'untested' and not ring.locked(), 'the same saved key is available', timeout=15)
+        ctx.wait(lambda: not _field(ctx), 'the synthetic password field closed', timeout=8)
         after = _no_question(ctx, 10)
         if not after or _field(ctx):
             ctx.blocked('the temporary keyring prompt stayed open')
         ctx._frames_withheld = None
+        ring.prompt = None
         monitors._save(ctx, 'after', after[0])
 
 

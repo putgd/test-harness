@@ -19,12 +19,14 @@ class StartupRing(TemporaryKeyring):
         super().__init__(scope)
         self.label = 'Copper Meadow ' + ''.join(secrets.choice('23456789') for _ in range(5))
         self.item = None
+        self.prompt = None
 
     def owned(self):
         require(self.path.startswith(ROOT + '/collection/') and self.path not in (LOGIN, SESSION)
                 and self.get(self.path, 'Label') == self.label, 'the temporary collection changed')
         items = self.get(self.path, 'Items')
-        require(not items or (self.item and items == [self.item]), 'unexpected item in the temporary collection')
+        require(items == [] or (self.item and items == [self.item]), 'unexpected item in the temporary collection')
+        return items
 
     def after_store(self):
         items = self.get(self.path, 'Items')
@@ -53,14 +55,23 @@ class StartupRing(TemporaryKeyring):
         name = self.bus_query('GetNameOwner', 'org.gnome.keyring.SystemPrompter')
         pid = self.bus_query('GetConnectionUnixProcessID', name)
         proc = Path('/proc') / str(pid)
-        require(proc.stat().st_uid == os.getuid() and (proc / 'exe').readlink() in
-                (Path('/usr/bin/gnome-shell'), Path('/usr/libexec/gcr-prompter'))
-                and all((proc / 'ns' / n).samefile(Path('/proc/self/ns') / n) for n in ('pid', 'mnt', 'user', 'net')),
-                'not the GNOME prompter in this pod')
+        try:
+            require(proc.stat().st_uid == os.getuid() and (proc / 'exe').readlink() in
+                    (Path('/usr/bin/gnome-shell'), Path('/usr/libexec/gcr-prompter'))
+                    and all((proc / 'ns' / n).samefile(Path('/proc/self/ns') / n) for n in ('pid', 'mnt', 'user', 'net')),
+                    'not the GNOME prompter in this pod')
+        except OSError:
+            raise RecipeBlocked('cannot verify the GNOME prompter in this pod') from None
         return name, pid
 
     def remove(self, scope):
         self.unlock()
         scope.patch({'preferences': {'unlockCredentialsAtStartup': False}, 'shorteners': []})
+        # The resident queues deletion behind the startup read. Keep the exact
+        # item for restore() if the job fails or outlives this wait.
+        def deleted():
+            require(self.get(self.path, 'Locked') is False, 'the temporary collection locked during deletion')
+            return self.owned() == []
+        scope.ctx.wait(deleted, 'the synthetic shortener key was removed', timeout=15)
+        require(self.owned() == [], 'the synthetic key returned during cleanup')
         self.item = None
-        self.owned()

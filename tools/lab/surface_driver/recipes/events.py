@@ -997,6 +997,7 @@ def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
             in_turn.found(ctx, putgd_wants=tint['color'], the_icon_on_the_panel=colour(icon), the_panel=colour(panel),
                           contrast='%.1f to 1' % _contrast(icon, panel))
             return (tint['panel'] != before['panel'] and tint['color'] != before['color']
+                    and (not menu or (_luminance(panel) > .5) == (target == spec['light']))
                     and near(icon, wanted(tint)) and not near(icon, wanted(before)))
         ctx.wait(other, 'the tray icon has the colour for the new panel', timeout=15)
     try:
@@ -1010,8 +1011,16 @@ def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
                 ctx.expect(light != old_light and light == (target == spec['light']), shows)
             def undo():
                 restore()
-                ctx.wait(lambda: _result(ctx, 'ui.snapshot')['diagnostics']['trayTint'] == before, 'original tint returned')
-            in_turn.look(ctx, undo, check_menu, change, shows=shows)
+                def original_drawn():
+                    if _result(ctx, 'ui.snapshot')['diagnostics']['trayTint'] != before:
+                        return False
+                    icon, panel = look()
+                    return (_luminance(panel) > .5) == old_light and near(icon, wanted(before))
+                ctx.wait(original_drawn, 'the original panel and tray icon are visible again', timeout=20)
+            def repair():
+                change()
+                recoloured()
+            in_turn.look(ctx, undo, check_menu, repair, shows=shows)
         ctx.frame('after')
     except Exception:
         _failure_frame(ctx)

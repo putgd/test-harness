@@ -4769,11 +4769,11 @@ def _locked_hotkey(ctx, seat=None):
         window = part()
 
         def lock():
-            if seat:
-                seat.lock(qcodes(chord))
-            else:
-                ctx.target.key(qcodes(chord))
             try:
+                if seat:
+                    seat.lock(qcodes(chord))
+                else:
+                    ctx.target.key(qcodes(chord))
                 ctx.wait(is_locked, 'the screen locked', timeout=8)
             except DriverFailed:
                 raise
@@ -4790,8 +4790,8 @@ def _locked_hotkey(ctx, seat=None):
 
         def unlock():
             if seat:
-                seat.unlock()
-                ctx.wait(lambda: seen.alike(window, part()) > .9, 'the original Settings window is visible again')
+                if seat.unlock():
+                    ctx.wait(lambda: seen.alike(window, part()) > .9, 'the original Settings window is visible again')
             elif is_locked():
                 monitors._unlock(ctx)
                 time.sleep(2)
@@ -4842,7 +4842,8 @@ def _locked_hotkey(ctx, seat=None):
                 data = outcomes._payload(ctx, item['local']['path'], 'png', item['artifact']['sha256'])
                 capture = image_modules()[0].open(io.BytesIO(data)).convert('RGB')
                 ctx.expect(seen.alike(window, capture.crop(place)) > .9, 'the saved picture contains the unlocked window')
-        with monitors._put_back(ctx, 'lock screen', unlock):
+        # Seat registers its own recovery before the session scope closes its connection.
+        with nullcontext() if seat else monitors._put_back(ctx, 'lock screen', unlock):
             lock()
             # Red: the screen isn't locked any more; then, the key is pressed before it is unlocked.
             in_turn.look(ctx, unlock, nothing, lock, shows='the hotkey takes no picture while the screen is locked')

@@ -38,6 +38,7 @@ class Seat:
         from gi.repository import Gio, GLib
         self.ctx = scope.ctx
         self.ours = False
+        self.unlock_sent = False
         self._job()
         shell_checks.local_bus(SOCKET, 0)
         flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
@@ -49,18 +50,26 @@ class Seat:
         self.owner = self._owner()
         pid = self._call(DBUS, '/org/freedesktop/DBus', DBUS, 'GetConnectionUnixProcessID', '(s)', self.owner)[0]
         proc = Path('/proc') / str(pid)
-        require(pid > 1 and proc.stat().st_uid == 0 and (proc / 'comm').read_text().strip() == 'systemd-logind',
-                REASON)
+        try:
+            require(pid > 1 and proc.stat().st_uid == 0 and (proc / 'comm').read_text().strip() == 'systemd-logind',
+                    REASON)
+        except OSError:
+            raise RecipeBlocked(REASON) from None
         self.path, self.leader = self._display()
         require(not self.locked(), 'the disposable desktop must start unlocked')
+        # This scope has its own cleanup deadline and still owns the open bus.
+        scope.defer('checks pod seat unlock', self.unlock, priority=-1)
 
     def _job(self):
         ctx = self.ctx
-        require(ctx.recipe.name == shell_checks.LOCK and ctx.desktop == shell_checks.GNOME
-                and Path('/proc/self/cgroup').read_text().strip().endswith('/system.slice/lab-test.service')
-                and not shell_checks._private(ctx), REASON)
-        _private_bus(Path('/proc/self/mountinfo').read_text().splitlines())
-        require(SOCKET.resolve() == SOCKET and SOCKET.is_socket() and SOCKET.stat().st_uid == 0, REASON)
+        try:
+            require(ctx.recipe.name == shell_checks.LOCK and ctx.desktop == shell_checks.GNOME
+                    and Path('/proc/self/cgroup').read_text().strip().endswith('/system.slice/lab-test.service')
+                    and not shell_checks._private(ctx), REASON)
+            _private_bus(Path('/proc/self/mountinfo').read_text().splitlines())
+            require(SOCKET.resolve() == SOCKET and SOCKET.is_socket() and SOCKET.stat().st_uid == 0, REASON)
+        except OSError:
+            raise RecipeBlocked(REASON) from None
 
     def _call(self, dest, path, interface, method, signature=None, *values):
         from gi.repository import Gio, GLib
@@ -98,12 +107,20 @@ class Seat:
     def lock(self, keys):
         require(not self.ours and not self.locked(), REASON)
         self.ctx.target.key(keys)
-        self.ctx.wait(self.locked, 'the pod reports its own seat locked', timeout=8)
-        self.ours = True
+        def confirmed():
+            self.ours = self.locked()
+            return self.ours
+        self.ctx.wait(confirmed, 'the pod reports its own seat locked', timeout=8)
 
     def unlock(self):
-        if self.ours:
+        if not self.ours:
+            return False
+        # A deadline may interrupt the wait after logind accepted Unlock.
+        # Recovery must verify that transition without sending a second Unlock.
+        if not self.unlock_sent:
             require(self.locked(), 'the disposable screen did not stay locked')
             self._call(self.owner, self.path, LOGIN + '.Session', 'Unlock')
-            self.ctx.wait(lambda: not self.locked(), 'the test seat returned without a login', timeout=8)
-            self.ours = False
+            self.unlock_sent = True
+        self.ctx.wait(lambda: not self.locked(), 'the test seat returned without a login', timeout=8)
+        self.ours = self.unlock_sent = False
+        return True

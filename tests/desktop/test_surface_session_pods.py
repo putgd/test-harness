@@ -13,11 +13,11 @@ from PIL import Image
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 import suite_plan
 from tools.lab.surface_driver import run
-from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
-from tools.lab.surface_driver.fixtures import checks_layout as layout, checks_lock as lock, shell_checks as shell
-from tools.lab.surface_driver.fixtures.checks_keyring import LOGIN, ROOT, SESSION
+from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed, Stopped
+from tools.lab.surface_driver.fixtures import checks_layout as layout, checks_lock as lock, checks_prompt, shell_checks as shell
+from tools.lab.surface_driver.fixtures.checks_keyring import COLLECTION, LOGIN, ROOT, SERVICE, SESSION
 from tools.lab.surface_driver.fixtures.checks_prompt import StartupRing
-from tools.lab.surface_driver.recipes import events, in_turn, keyring, tray
+from tools.lab.surface_driver.recipes import events, in_turn, keyring, shorteners, tray
 
 
 def expect(ok, words):
@@ -117,6 +117,7 @@ class ScreenLock(unittest.TestCase):
 
     def test_no_unlock_of_inherited_or_changed_session(self):
         seat = lock.Seat.__new__(lock.Seat)
+        seat.unlock_sent = False
         seat.ours, seat.owner, seat.path = False, ':1.2', '/seat'
         seat.leader = 123
         seat._job, seat._owner, seat._display, seat._call = Mock(), Mock(return_value=':1.2'), Mock(return_value=('/seat', 456)), Mock()
@@ -129,6 +130,7 @@ class ScreenLock(unittest.TestCase):
 
     def test_only_unlock_after_our_verified_transition(self):
         seat = lock.Seat.__new__(lock.Seat)
+        seat.unlock_sent = False
         seat.ours, seat.owner, seat.path = False, ':1.2', '/seat'
         seat.ctx = NS(wait=lambda fn, *a, **kw: self.assertTrue(fn()), target=Mock())
         seat.locked = Mock(side_effect=[True, False, True, True, False])
@@ -136,12 +138,101 @@ class ScreenLock(unittest.TestCase):
         self.assertRaises(RecipeBlocked, seat.lock, ['meta_l', 'l'])
         seat.ctx.target.key.assert_not_called()
         seat.lock(['meta_l', 'l'])
-        seat.unlock()
-        seat.unlock()
+        self.assertIs(seat.unlock(), True)
+        self.assertIs(seat.unlock(), False)
         seat._call.assert_called_once_with(':1.2', '/seat', lock.LOGIN + '.Session', 'Unlock')
+
+    def test_cleanup_confirms_an_interrupted_unlock_without_repeating_it(self):
+        seat = lock.Seat.__new__(lock.Seat)
+        seat.ours, seat.unlock_sent, seat.owner, seat.path = True, False, ':1.2', '/seat'
+        seat.locked = Mock(side_effect=[True, False])
+        seat._call = Mock()
+        seat.ctx = NS(wait=Mock(side_effect=Stopped('deadline')))
+        self.assertRaises(Stopped, seat.unlock)
+        seat.ctx.wait = lambda fn, *a, **kw: self.assertTrue(fn())
+        seat.unlock()
+        self.assertFalse(seat.ours)
+        seat._call.assert_called_once_with(':1.2', '/seat', lock.LOGIN + '.Session', 'Unlock')
+
+    def test_deadline_after_observed_lock_recovers_before_bus_close(self):
+        order = []
+        ctx = NS(target=Mock(root='/private'), _deadline=0)
+        scope = shell.Scope(ctx)
+        bus = NS(close_sync=lambda arg: order.append('closed'))
+        gio = NS(DBusConnectionFlags=NS(AUTHENTICATION_CLIENT=1, MESSAGE_BUS_CONNECTION=2),
+                 DBusConnection=NS(new_for_address_sync=Mock(return_value=bus)))
+        def wait(predicate, *args, **kwargs):
+            self.assertTrue(predicate())
+            if ctx._deadline == 0:
+                raise Stopped('deadline')
+        ctx.wait = wait
+        repository = NS(Gio=gio, GLib=NS())
+        with patch.dict('sys.modules', {'gi': NS(repository=repository), 'gi.repository': repository}), \
+                patch.object(shell, 'local_bus'), patch.object(Path, 'stat', return_value=NS(st_uid=0)), \
+                patch.object(Path, 'read_text', return_value='systemd-logind'), \
+                patch.multiple(lock.Seat, _job=Mock(), _owner=Mock(return_value=':1.2'), _call=Mock(return_value=(123,)),
+                               _display=Mock(return_value=('/seat', 145)),
+                               locked=Mock(side_effect=[False, False, True, True, False])):
+            seat = lock.Seat(scope)
+            seat._call = lambda owner, path, interface, method: order.append(method)
+            self.assertRaises(Stopped, seat.lock, ['meta_l', 'l'])
+            self.assertEqual(scope.close(), [])
+        self.assertEqual(order, ['Unlock', 'closed'])
+        self.assertFalse(seat.ours)
 
 
 class Prompt(unittest.TestCase):
+    def saved(self):
+        ring = StartupRing.__new__(StartupRing)
+        ring.label, ring.path = 'Garden', ROOT + '/collection/testing'
+        ring.item = ring.path + '/8'
+        data = {(ROOT, 'Collections'): [LOGIN, ring.path], (ring.path, 'Items'): [ring.item],
+                (ring.path, 'Label'): ring.label, (ring.path, 'Locked'): False}
+        ring.get = lambda path, name: data.get((path, name), [])
+        ring.default = Mock(return_value=ring.path)
+        return ring, data
+
+    def test_deletion_waits_for_exact_item(self):
+        ring, data = self.saved()
+        scope = Mock()
+        def delayed(deleted, *args, **kwargs):
+            scope.patch.assert_called_once_with({'preferences': {'unlockCredentialsAtStartup': False}, 'shorteners': []})
+            self.assertFalse(deleted())
+            self.assertEqual(ring.item, ring.path + '/8')
+            data[ring.path, 'Items'] = []
+            self.assertTrue(deleted())
+        scope.ctx.wait.side_effect = delayed
+        ring.remove(scope)
+        scope.ctx.wait.assert_called_once()
+        self.assertIsNone(ring.item)
+
+    def test_delete_timeout_restores_alias_and_deletes_only_the_owned_collection(self):
+        ring, data = self.saved()
+        def ask(path, interface, method, *args):
+            if method == 'SetAlias':
+                ring.default.return_value = LOGIN
+            if method == 'Delete':
+                data[ROOT, 'Collections'] = [LOGIN]
+                return ('/',)
+        ring.ask = Mock(side_effect=ask)
+        scope = shell.Scope(NS(target=NS(root='/private'), _deadline=0, wait=Mock(side_effect=RecipeFailed('timeout'))))
+        scope.patch = Mock()
+        scope.defer('restore', ring.restore, priority=-1)
+        scope.defer('remove', lambda: ring.remove(scope))
+        self.assertEqual(scope.close(), ['remove: RecipeFailed'])
+        self.assertEqual([call.args for call in ring.ask.call_args_list],
+                         [(ROOT, SERVICE, 'SetAlias', '(so)', 'default', LOGIN), (ring.path, COLLECTION, 'Delete')])
+
+    def test_foreign_item_during_deletion_is_never_removed(self):
+        ring, data = self.saved()
+        scope = Mock()
+        scope.patch.side_effect = lambda patch: data.update({(ring.path, 'Items'): [ring.path + '/9']})
+        scope.ctx.wait.side_effect = lambda predicate, *a, **kw: predicate()
+        ring.ask = Mock()
+        self.assertRaises(RecipeBlocked, ring.remove, scope)
+        self.assertRaises(RecipeBlocked, ring.restore)
+        ring.ask.assert_not_called()
+
     def test_only_new_item_in_our_own_collection(self):
         ring = StartupRing.__new__(StartupRing)
         ring.label, ring.path, ring.item = 'Garden', ROOT + '/collection/testing', None
@@ -161,7 +252,7 @@ class Prompt(unittest.TestCase):
     def question(self, delay, words, verify=lambda: None):
         now = [0.]
         ctx = NS(blocked=blocked, expect=expect, note=Mock())
-        ring = NS(label='Garden', locked=lambda: True)
+        ring = NS(label='Garden', locked=lambda: True, prompter=lambda: (':1.2', 123))
         with patch.object(keyring, 'time', NS(monotonic=lambda: now[0], sleep=lambda t: now.__setitem__(0, now[0]+t))), \
                 patch.object(keyring, '_field', side_effect=lambda ctx: (1, 2, 3, 4) if now[0] >= delay else None), \
                 patch.object(keyring, '_screen', return_value=(None, words)), \
@@ -178,21 +269,147 @@ class Prompt(unittest.TestCase):
         self.assertRaises(RecipeFailed, self.question, 20, 'Clock')
         self.assertRaises(RecipeFailed, self.question, 8, words)
 
+    def startup(self, *, interrupt=False, red=False):
+        events = []
+        screen = NS(now=0., started=False, answered=False, dismissed=False)
+        def field(ctx):
+            if screen.started and screen.now >= 3 and not (screen.answered or screen.dismissed):
+                return (1, 2, 3, 4)
+        def call(method):
+            if method == 'settings.get':
+                return {'document': dict(profiles=[], shorteners=[{'id': shorteners.SHORT}],
+                                         preferences=dict(unlockCredentialsAtStartup=not red))}
+            self.assertEqual(method, 'ui.snapshot')
+            state = 'locked' if screen.started and not screen.answered else 'untested'
+            events.append(state)
+            return {'shortenerStatus': {shorteners.SHORT: state}}
+        def restart(env, before):
+            before()
+            screen.started = True
+        def setup(ctx, method, option, path):
+            self.assertEqual((method, option), ('setup.storeShortenerKey', '--key-file'))
+            self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
+            self.assertTrue(Path(path).read_bytes().endswith(b'\n'))
+        def answer(ctx, ring, box):
+            ctx._frames_withheld = 'typing'
+            if interrupt:
+                raise Stopped('deadline')
+            screen.answered = True
+        def key(keys):
+            self.assertEqual(keys, ['esc'])
+            self.assertTrue(red or ctx._frames_withheld)
+            screen.dismissed = True
+            events.append('escape')
+        def save(ctx, label, image):
+            self.assertFalse(ctx._frames_withheld)
+            events.append(label)
+        ctx = NS(target=NS(root='/private', key=key), _deadline=0, red=red, _frames_withheld=None,
+                 call=call, blocked=blocked, expect=expect, wait=lambda fn, why, **kw: expect(fn(), why),
+                 accessible=lambda query: [dict(pid=123, states=dict(focused=True))],
+                 note=Mock(), clear_screen=Mock(), break_here=Mock(), _fixture_manager=NS(scope=NS(restart=restart)))
+        scope = shell.Scope(ctx)
+        scope.patch, scope.json = Mock(), Mock(return_value=True)
+        ring = Mock(label='Garden', prompt=None, locked=lambda: not screen.answered, prompter=lambda: (':1.2', 123))
+        ring.remove.side_effect = lambda scope: events.append('remove')
+        clock = NS(monotonic=lambda: screen.now, sleep=lambda t: setattr(screen, 'now', screen.now + t))
+        words = lambda ctx: (None, 'Enter password to unlock the Garden keyring' if field(ctx) else 'Clock')
+        with tempfile.TemporaryDirectory() as root, patch.object(shell, 'session', return_value=nullcontext(scope)), \
+                patch.object(shell, 'installed', side_effect=['first', 'second']), \
+                patch.object(checks_prompt, 'StartupRing', return_value=ring), patch.object(shorteners, '_setup', setup), \
+                patch.multiple(keyring, time=clock, _screen=words, _field=field, _answer_synthetic=answer,
+                               _no_question=lambda ctx, seconds: None if field(ctx) else ['clear']), \
+                patch.multiple(keyring.monitors, _proves=Mock(return_value=nullcontext()), _save=save):
+            scope.root = root
+            if interrupt:
+                self.assertRaises(Stopped, keyring._pod_startup, ctx)
+            elif red:
+                self.assertRaisesRegex(RecipeBlocked, 'did not suppress', keyring._pod_startup, ctx)
+            else:
+                keyring._pod_startup(ctx)
+            self.assertEqual(scope.close(), [])
+        self.assertIsNone(ctx._frames_withheld)
+        return events
+
+    def test_startup_reads_the_untested_key_after_unlock(self):
+        self.assertEqual(self.startup(), ['untested', 'locked', 'question', 'untested', 'after', 'remove'])
+
+    def test_interrupted_entry_and_unexpected_red_prompt_close_before_removal(self):
+        self.assertEqual(self.startup(interrupt=True), ['untested', 'locked', 'question', 'escape', 'remove'])
+        self.assertEqual(self.startup(red=True), ['untested', 'locked', 'escape', 'remove'])
+
+    def test_prompt_still_visible_keeps_frames_private(self):
+        box = (1, 2, 3, 4)
+        ring = NS(prompt=((':1.2', 123), box))
+        ctx = NS(_frames_withheld='typing')
+        with patch.object(keyring, '_field', return_value=None), patch.object(keyring, '_no_question', return_value=None):
+            self.assertRaises(RecipeBlocked, keyring._dismiss_synthetic, ctx, ring)
+        self.assertTrue(ctx._frames_withheld)
+
     def test_foreign_field_never_gets_input(self):
-        ring = NS(locked=lambda: True, prompter=lambda: (':1.2', 123))
+        ring = NS(locked=lambda: True, prompter=lambda: (':1.2', 123), prompt=((':1.2', 123), (1, 2, 3, 4)))
         ctx = NS(target=Mock(), accessible=lambda query: [{'pid': 999}])
         with patch.object(keyring, '_field', return_value=(1, 2, 3, 4)):
             self.assertRaises(RecipeBlocked, keyring._answer_synthetic, ctx, ring, (1, 2, 3, 4))
         ctx.target.key.assert_not_called()
 
     def test_changed_prompter_never_gets_input(self):
-        ring = NS(locked=lambda: True, prompter=Mock(side_effect=[':1.2', ':1.3']))
-        ctx = NS(target=Mock())
+        ring = NS(locked=lambda: True, prompter=lambda: (':1.3', 123), prompt=((':1.2', 123), (1, 2, 3, 4)))
+        ctx = NS(target=Mock(), _frames_withheld='typing')
         self.assertRaises(RecipeBlocked, keyring._answer_synthetic, ctx, ring, (1, 2, 3, 4))
+        with patch.object(keyring, '_field', return_value=(1, 2, 3, 4)):
+            self.assertRaises(RecipeBlocked, keyring._dismiss_synthetic, ctx, ring)
+        self.assertTrue(ctx._frames_withheld)
         ctx.target.key.assert_not_called()
 
 
 class Mint(unittest.TestCase):
+    def test_red_menu_waits_for_tint_panel_and_icon_in_both_directions(self):
+        light, dark = 'Mint-Y', 'Mint-Y-Dark'
+        white, black = (255, 255, 255), (0, 0, 0)
+        desktop = NS(theme=dark, tick=3)
+        menus = []
+        def command(script, **kwargs):
+            if script.startswith('set '):
+                desktop.theme, desktop.tick = script.split()[1], 0
+            return dict(returncode=0, stdout=desktop.theme)
+        def drawn():
+            # Each row is the resident tint, panel and icon (True for the light theme).
+            if desktop.theme == dark:
+                return [(True, False, False), (False, True, False), (False, False, True),
+                        (False, False, False)][desktop.tick]
+            return [(False, False, False), (False, True, False), (True, True, False), (True, True, True)][desktop.tick]
+        def snapshot(*args):
+            tint = dict(source='cinnamon-theme', panel='light' if drawn()[0] else 'dark',
+                        color='#000000' if drawn()[0] else '#ffffff')
+            return {'diagnostics': {'trayTint': tint}}
+        def pixels(ctx, box):
+            _, panel, icon = drawn()
+            return NS(panel=white if panel else black, solid=True, main_colour=lambda: black if icon else white)
+        def wait(predicate, words, **kw):
+            for _ in range(5):
+                if result := predicate():
+                    return result
+                desktop.tick = min(3, desktop.tick + 1)
+            raise RecipeFailed(words)
+        def menu(ctx, label):
+            self.assertEqual(drawn(), (desktop.theme == light,) * 3)
+            menus.append(label)
+            return drawn()[1]
+        def miss(ctx, seen, shows, *args):
+            ctx.broken = True
+            self.assertRaisesRegex(RecipeFailed, shows, seen)
+            ctx.broken = False
+        recipe = object()
+        ctx = NS(red=True, broken=False, recipe=recipe, turns_of=recipe, call=snapshot, shell=command,
+                 note=Mock(), clear_screen=Mock(), frame=Mock(), expect=expect, wait=wait, blocked=blocked,
+                 _fixture_manager=NS(scope=Mock()))
+        spec = dict(light=light, dark=dark, prove_light=True, sessionDconf='.config/dconf')
+        with patch.multiple(tray, _published_glyphs=Mock(return_value=[[]]), _on_bar=Mock(return_value=[()]), _look=pixels), \
+                patch.multiple(in_turn, _no=miss, found=Mock()), patch.object(events, '_menu_light', menu):
+            events._panel_theme_event(ctx, spec, ['get'], ['set'], menu=True)
+        self.assertEqual(menus, ['original-menu', 'unchanged-menu', 'changed-menu'])
+        self.assertEqual(desktop.theme, dark)
+
     def test_wrong_and_stale_local_result(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'result'
