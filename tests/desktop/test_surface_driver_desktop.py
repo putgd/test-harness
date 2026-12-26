@@ -422,13 +422,13 @@ class DimmedPanel(unittest.TestCase):
                 self.assertEqual(probe.kwin_pick((900,1050))['window']['wm_class'],on_top,over)
 
 
-class SettingsPointer(unittest.TestCase):
+class _KWinPointer(unittest.TestCase):
     def setUp(self):
         self.ctx, directory = context('neon-unstable-kde-wayland')
         self.addCleanup(directory.cleanup)
         self.ctx.host = 'container'
         self.ctx.environment['placement_details'] = {'input_backend': 'vnc'}
-        config = dict(name='container', transport='local', host='127.0.0.1', run=directory.name,
+        config = dict(name='container', transport='local', host='127.0.0.1', run=directory.name, vnc_port=5900,
                       profile={'name': self.ctx.desktop})
         host = Path(directory.name) / 'host.json'
         host.write_text(json.dumps(config))
@@ -466,6 +466,8 @@ class SettingsPointer(unittest.TestCase):
         self.target._rfb.pointer_button.assert_not_called()
         return [args[1] for args, _ in self.mouse.button.call_args_list]
 
+
+class SettingsPointer(_KWinPointer):
     def test_late_motion_rechecks_the_row_and_clicks_once(self):
         self.positions = iter([[960, 540], [349, 404], [349, 404], [348, 403], [348, 403]])
         self.ctx.click('settingsSection3', 'settings')
@@ -569,6 +571,245 @@ class SettingsPointer(unittest.TestCase):
         with patch.object(settings, 'persisted'), patch.object(ctx, 'wait', lambda check, what: DriverContext.wait(ctx, check, what, timeout=0)):
             with self.assertRaisesRegex(RecipeFailed, 'timeout: Settings section Advanced'):
                 settings.opened(ctx, 3)
+        self.assertEqual(self.buttons(), [True, False])
+
+
+class EditorPointer(_KWinPointer):
+    def stroke(self, samples=(), *, arrival=(400, 300), recipe='editor.tool_pen'):
+        self.ctx.recipe = Mock()
+        self.ctx.recipe.name = recipe
+        self.ctx._current_window = 'editor'
+        self.ctx._input_head = 0
+        self.ctx.geometry.return_value.update(x=100, y=100, width=900, height=600)
+        self.rows.return_value = self.canvas
+        self.positions = iter([[792, 289], list(arrival), list(arrival), *samples])
+        self.ctx.drag((400, 300), (420, 300), through=((410, 310),), steps=1)
+
+    def test_pen_press_corner_and_release_use_the_same_verified_device(self):
+        self.stroke([[400, 300], [410, 310], [410, 310], [420, 300]])
+        self.assertEqual(self.mouse.rel.call_args_list, [call(-392, 11), call(10, 10), call(10, -10)])
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.target._kwin_buttons)
+
+    def test_stalled_pen_motion_releases_in_place_without_a_second_attempt(self):
+        with self.assertRaisesRegex(RecipeBlocked, 'pointer'):
+            self.stroke([[400, 300], [400, 300]])
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.ctx._press_open)
+        self.assertFalse(self.target._kwin_buttons)
+
+    def test_stroke_uses_the_logical_canvas_on_a_scaled_offset_screen(self):
+        self.ctx.profile['screens'] = [dict(x=300, y=50, width=640, height=400, scale=2)]
+        self.canvas['rect'] = [499, 199, 12, 7]  # Exactly one logical pixel around all three points.
+        self.stroke([[500, 200], [505, 205], [505, 205], [510, 200]], arrival=(500, 200))
+        self.assertEqual(self.foreground.call_args_list, [call((500, 200))] * 2 + [call((505, 205)), call((510, 200))])
+        self.assertEqual(self.mouse.rel.call_args_list, [call(-292, -89), call(5, 5), call(5, -5)])
+        self.assertEqual(self.ctx.geometry.call_args_list, [call('editor')] * 2)
+        self.assertEqual(self.rows.call_count, 2)
+        self.assertEqual(self.buttons(), [True, False])
+
+    def test_stroke_needs_a_logical_pixel_of_clearance_at_start_corner_and_end(self):
+        self.ctx.profile['screens'] = [dict(x=300, y=50, width=900, height=600, scale=1.5)]
+        # The first box fits only the raw pixels. The others leave 2/3 px at the start,
+        # 1/3 px at the corner or no clearance at the end.
+        for rect in ([390, 290, 40, 30], [566, 240, 30, 30], [560, 240, 30, 17], [560, 240, 20, 30]):
+            self.canvas['rect'] = rect
+            with self.subTest(rect=rect), self.assertRaisesRegex(RecipeBlocked, 'outside'):
+                self.stroke()
+        self.mouse.rel.assert_not_called()
+        self.assertEqual(self.buttons(), [])
+
+    def test_stroke_requires_a_verified_editor_and_live_canvas_before_motion(self):
+        editor = self.ctx.geometry.return_value
+        for pid, wid in ((None, 11), (True, 11), (0, 11), (-1, 11), ('7', 11), (7.0, 11), (7, None)):
+            editor.update(pid=pid, window_id=wid)
+            with self.subTest(pid=pid, wid=wid), self.assertRaisesRegex(RecipeBlocked, 'identify'):
+                self.stroke()
+        self.rows.assert_not_called()
+        editor.update(pid=7, window_id=11)
+        for change in (dict(pid=7.0), dict(owned=False), dict(window_id=None), dict(a11y_path=''),
+                       dict(a11y_bus=None), dict(rect=None), dict(coordinate_space='window-relative')):
+            self.rows.side_effect = [dict(self.canvas, **change)]
+            with self.subTest(change=change), self.assertRaisesRegex(RecipeBlocked, 'identify'):
+                self.stroke()
+        self.mouse.rel.assert_not_called()
+        self.assertEqual(self.buttons(), [])
+
+    def test_stroke_rechecks_the_exact_canvas_after_hover_before_press(self):
+        for change in (dict(pid=8), dict(window_id=12), dict(owned=False), dict(popup={'pid': 7}),
+                       dict(coordinate_space='window-relative'), dict(name='Pen'), dict(role='label'), dict(a11y_path='/other'),
+                       dict(a11y_bus=':1.8'), dict(rect=[201, 200, 500, 300]), dict(rect=[200, 200, 499, 300])):
+            self.rows.side_effect = [self.canvas, dict(self.canvas, **change)]
+            with self.subTest(change=change), self.assertRaises(RecipeBlocked):
+                self.stroke()
+        self.assertEqual(self.buttons(), [])
+
+    def test_stroke_refuses_a_replacement_editor_with_the_same_canvas(self):
+        self.ctx.geometry.side_effect = [self.ctx.geometry.return_value, dict(pid=7, window_id=12)]
+        self.rows.side_effect = [self.canvas, dict(self.canvas, window_id=12)]
+        with self.assertRaisesRegex(RecipeBlocked, 'canvas changed'):
+            self.stroke()
+        self.assertEqual(self.buttons(), [])
+
+    def test_stroke_requires_foreground_and_focus_after_hover_before_press(self):
+        self.foreground.side_effect = [{'ok': True}, {'ok': False, 'unverified': True}]
+        with self.assertRaisesRegex(RecipeBlocked, 'verified on screen'):
+            self.stroke()
+        self.foreground.side_effect = None
+        self.windows.side_effect = [[self.active], [self.active], [dict(self.active, id=12)]]
+        with self.assertRaisesRegex(RecipeBlocked, 'active editor'):
+            self.stroke()
+        self.assertEqual(self.buttons(), [])
+
+    def test_other_drags_keep_their_original_transport(self):
+        for host, desktop, recipe in (('container', 'neon-unstable-kde-wayland', 'editor.tool_line'),
+                                      ('boat', 'neon-unstable-kde-wayland', 'editor.tool_pen'),
+                                      ('container', 'neon-kde-wayland', 'editor.tool_pen')):
+            with self.subTest(host=host, desktop=desktop, recipe=recipe):
+                self.ctx.host, self.ctx.desktop, self.ctx.profile = host, desktop, load_profile(desktop)
+                pointer = self.target._rfb.pointer_button
+                pointer.reset_mock()
+                self.stroke(recipe=recipe)
+                hover = [None] if host == 'container' else []
+                self.assertEqual([args[3] for args, _ in pointer.call_args_list], hover + [True, None, None, False])
+        self.assertFalse(self.mouse.method_calls)
+        self.rows.assert_not_called()
+
+    def test_neon_pen_stroke_requires_native_placement(self):
+        self.ctx.placement = 'boat'
+        with self.assertRaisesRegex(RecipeBlocked, 'single-head Neon editor stroke'):
+            self.stroke()
+        self.assertFalse(self.mouse.method_calls)
+        self.assertEqual(self.buttons(), [])
+
+    def test_failed_stroke_press_is_never_retried_or_released(self):
+        self.mouse.button.side_effect = desktop_input.NoInput('disconnect')
+        with self.assertRaisesRegex(RecipeBlocked, 'disconnect'):
+            self.stroke()
+        self.assertEqual(self.buttons(), [True])
+        self.assertFalse(self.ctx._press_open)
+        self.assertFalse(self.target._kwin_buttons)
+
+    def test_failed_stroke_release_withholds_further_input(self):
+        self.mouse.button.side_effect = [None, desktop_input.NoInput('disconnect')]
+        with self.assertRaisesRegex(RecipeBlocked, 'release withheld'):
+            self.stroke([[400, 300], [410, 310], [410, 310], [420, 300]])
+        self.assertTrue(self.ctx._input_poisoned)
+        self.assertFalse(self.target._kwin_buttons)
+        with self.assertRaisesRegex(RecipeBlocked, 'withheld'):
+            self.stroke()
+        self.assertEqual(self.mouse.rel.call_count, 3)
+        self.assertEqual(self.buttons(), [True, False])
+
+    def setUp(self):
+        super().setUp()
+        self.ctx.placement = 'native'
+        self.canvas = dict(row('Image being edited', 'panel', rect=(200, 200, 500, 300), window='Edit image'),
+                           owned=True, window_id=11, coordinate_space='desktop', a11y_bus=':1.7', a11y_path='/canvas')
+        self.pen = dict(row('Pen', 'check box', rect=(774, 271, 36, 36), window='Edit image'),
+                        owned=True, window_id=11, coordinate_space='desktop', a11y_bus=':1.7', a11y_path='/button')
+        self.rows.return_value = self.pen
+        self.active = dict(pid=7, id=11, focus=True)
+        self.windows = Mock(return_value=[self.active])
+        self.positions = iter([[960, 540], [792, 289], [792, 289]])
+
+    def probe(self, name, query):
+        if name == 'control':
+            self.assertEqual(query['pid'], 7)
+            self.assertRegex('Edit image', query['title'])
+            if self.ctx.recipe and self.ctx.recipe.name == 'editor.tool_pen':
+                self.assertEqual((query['selector'], query['candidates']), ('text:Image being edited', []))
+            return self.rows()
+        result = super().probe(name, query)
+        if name == 'compositor_windows':
+            result['windows'] = self.windows()
+        return result
+
+    def test_pen_uses_logical_coordinates_and_one_guarded_eis_click(self):
+        self.ctx.profile['screens'] = [dict(x=200, y=99, width=1000, height=600, scale=1.5)]
+        self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.mouse.method_calls, [call.prepare_pointer(), call.rel(-168, -251),
+                                                   call.button('left', True), call.button('left', False)])
+        self.assertEqual(self.foreground.call_args_list, [call((792, 289))] * 2)
+        self.assertEqual(self.rows.call_count, 2)
+        self.assertEqual(self.windows.call_count, 3)
+        self.assertEqual(self.target._verify_endpoints.call_count, 3)
+        self.assertEqual(self.ctx.environment['placement_details']['input_backend'], 'kwin-eis-editor+vnc')
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.target._kwin_buttons)
+
+    def test_missing_frozen_or_drifting_cursor_blocks_without_a_vnc_retry(self):
+        for samples in ([None], [[960, 540]] * 6, [[960, 540], [792, 289], [792, 290]]):
+            self.positions = iter(samples)
+            with self.subTest(samples=samples), self.assertRaisesRegex(RecipeBlocked, 'pointer'):
+                self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_replacement_or_movement_after_hover_blocks_the_press(self):
+        for change in (dict(pid=8), dict(window_id=12), dict(owned=False), dict(popup={'pid': 7}),
+                       dict(name='Redact'), dict(role='label'), dict(a11y_path='/other'), dict(a11y_bus=':1.8'),
+                       dict(rect=[775, 271, 36, 36]), dict(rect=[775, 272, 34, 34])):
+            self.rows.side_effect = [self.pen, dict(self.pen, **change)]
+            self.positions = iter([[960, 540], [792, 289]])
+            with self.subTest(change=change), self.assertRaises(RecipeBlocked):
+                self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_a_new_editor_with_an_identical_button_gets_no_press(self):
+        self.ctx.geometry.side_effect = [self.ctx.geometry.return_value, dict(pid=7, window_id=12)]
+        self.rows.side_effect = [self.pen, dict(self.pen, window_id=12)]
+        with self.assertRaisesRegex(RecipeBlocked, 'moved'):
+            self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_focus_or_foreground_lost_after_hover_withholds_the_press(self):
+        self.windows.side_effect = [[self.active], [self.active], [dict(self.active, id=12)]]
+        with self.assertRaisesRegex(RecipeBlocked, 'active editor'):
+            self.ctx.click('text:Pen', 'editor')
+        self.windows.side_effect = None
+        self.positions = iter([[960, 540], [792, 289]])
+        self.foreground.side_effect = [{'ok': True}, {'ok': False, 'unverified': True}]
+        with self.assertRaisesRegex(RecipeBlocked, 'verified on screen'):
+            self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [])
+
+    def test_unverified_session_or_missing_eis_blocks_without_fallback(self):
+        with patch.object(self.target, '_plasma_vnc', return_value=False), self.assertRaisesRegex(RecipeBlocked, 'session'):
+            self.ctx.click('text:Pen', 'editor')
+        self.mouse.prepare_pointer.side_effect = desktop_input.NoInput('no device')
+        with self.assertRaisesRegex(RecipeBlocked, 'unavailable'):
+            self.ctx.click('text:Pen', 'editor')
+        self.mouse.rel.assert_not_called()
+        self.assertEqual(self.buttons(), [])
+
+    def test_interrupted_hold_releases_once_on_the_same_mouse(self):
+        with patch('tools.lab.surface_driver.context.time.sleep', side_effect=[None, RecipeFailed('hold interrupted')]):
+            with self.assertRaisesRegex(RecipeFailed, 'hold interrupted'):
+                self.ctx.click('text:Pen', 'editor')
+        self.assertEqual(self.buttons(), [True, False])
+        self.assertFalse(self.target._kwin_buttons)
+        self.assertFalse(self.ctx._press_open)
+
+    def test_only_the_named_button_on_the_local_unstable_desktop_changes(self):
+        self.positions = iter([])
+        self.ctx.click('text:Rectangle', 'editor')
+        self.ctx.scroll(792, 289, 1)
+        self.ctx.host = 'boat'
+        self.ctx.click('text:Pen', 'editor')
+        self.ctx.host = 'container'
+        self.ctx.profile = load_profile('neon-kde-wayland')
+        self.ctx.click('text:Pen', 'editor')
+        self.assertFalse(self.mouse.method_calls)
+        self.assertEqual([args[3] for args, _ in self.target._rfb.pointer_button.call_args_list],
+                         [None, True, False, True, False, True, False, None, True, False])
+
+    def test_arrival_without_selection_still_fails_the_recipe(self):
+        from tools.lab.surface_driver.recipes import editor
+        self.ctx.call = Mock(return_value={'view': {'tool': 'redact'}})
+        self.ctx.wait = lambda check, what, timeout: DriverContext.wait(self.ctx, check, what, timeout=0)
+        with self.assertRaisesRegex(RecipeFailed, 'timeout: pen tool selected by real input'):
+            editor._tool(self.ctx, 'edit', 'pen')
+        self.assertEqual(self.ctx.call.call_args_list, [call('editor.inspect', {'id': 'edit'})] * 2)
         self.assertEqual(self.buttons(), [True, False])
 
 

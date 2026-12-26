@@ -774,51 +774,87 @@ class DriverContext(Context):
     def _kwin_pointer(self, window):
         return self.host == 'container' and self.profile.get('windows', {}).get(window, {}).get('verify_pointer')
 
-    def _cursor(self):
-        cursor = self._probe('compositor_windows', {'compositor': self.profile['compositor']}).get('cursor')
+    def _cursor(self, editor=None):
+        snapshot = self._probe('compositor_windows', {'compositor': self.profile['compositor']})
+        if editor is not None:
+            focused = [(w.get('pid'), w.get('id')) for w in snapshot.get('windows') or [] if w.get('focus') is True]
+            if focused != [(editor['pid'], editor['window_id'])]:
+                raise RecipeBlocked('KWin cannot confirm the active editor')
+        cursor = snapshot.get('cursor')
         if not isinstance(cursor, list) or len(cursor) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in cursor):
-            raise DriverFailed('the compositor did not report the pointer position')
+            raise (RecipeBlocked if editor else DriverFailed)('the compositor did not report the pointer position')
         return cursor
 
-    def _verify_pointer(self, x, y, head):
+    def _verify_pointer(self, x, y, head, editor=None):
         """Move through KWin's relative mouse. A hit test at the intended point alone cannot prove arrival."""
         w, h = self._dimensions(head)
         if head or not 0 <= x < w or not 0 <= y < h:
             raise RecipeBlocked('KWin pointer requires a point inside the single container head')
         expected = self._global_point(x, y, head)
         for _ in range(3):
-            self._guard(point=expected)
-            cursor = self._cursor()
+            self._guard(point=expected, geometry=editor, looks_only=editor is not None)
+            cursor = self._cursor(editor)
             self.target.kwin_move(*(round(a - b) for a, b in zip(expected, cursor)))
-            self.environment.setdefault('placement_details', {})['input_backend'] = 'kwin-eis-settings+vnc'
+            backend = 'kwin-eis-editor+vnc' if editor else 'kwin-eis-settings+vnc'
+            self.environment.setdefault('placement_details', {})['input_backend'] = backend
             time.sleep(.05)
-            cursor = self._cursor()
+            cursor = self._cursor(editor)
             self.note('KWin EIS target %s, compositor pointer %s' % (expected, cursor))
             if all(abs(a - b) < 1 for a, b in zip(cursor, expected)):
                 return
-        raise DriverFailed('the KWin pointer did not reach the control')
+        raise (RecipeBlocked if editor else DriverFailed)('the KWin pointer did not reach the control')
 
-    def _still_at(self, x, y, head):
-        if any(abs(a - b) >= 1 for a, b in zip(self._cursor(), self._global_point(x, y, head))):
-            raise DriverFailed('the KWin pointer moved before input')
+    def _still_at(self, x, y, head, editor=None):
+        if any(abs(a - b) >= 1 for a, b in zip(self._cursor(editor), self._global_point(x, y, head))):
+            raise (RecipeBlocked if editor else DriverFailed)('the KWin pointer moved before input')
+
+    def _click_identity(self, control, geometry, row, where, editor_button):
+        """For editor buttons also pin the live AT-SPI object, even if a replacement has the same centre."""
+        pid, wid = geometry.get('pid'), geometry.get('window_id')
+        if not editor_button:
+            if pid is None or wid is None:
+                raise DriverFailed('cannot identify the window before moving the pointer')
+            return pid, wid
+        from .probe import CLASS_ROLES, normalize_role
+        if (type(pid) is not int or pid <= 0 or not wid or row.get('pid') != pid or row.get('window_id') != wid
+                or row.get('owned') is not True or row.get('popup') or row.get('coordinate_space') != 'desktop'
+                or not row.get('a11y_bus') or not row.get('a11y_path') or row.get('name') != control.removeprefix('text:')
+                or normalize_role(row.get('role') or '') not in CLASS_ROLES['QToolButton']):
+            raise RecipeBlocked('cannot identify the owned editor button')
+        # The whole tolerance around the rounded framebuffer point must still land inside the button.
+        x, y = self._global_point(*where)
+        left, top, width, height = row['rect']
+        if not (left + 1 <= x <= left + width - 1 and top + 1 <= y <= top + height - 1):
+            raise RecipeBlocked('the KWin pointer target is outside the editor button')
+        return pid, wid, row['a11y_bus'], row['a11y_path'], row['role'], tuple(row['rect'])
 
     def click(self, control, window, button='left', offset=None):
-        owner, geometry, point, (px, py, head), popup = self._place_of(control, window, offset)
-        verify = self._kwin_pointer(window)
+        buttons = self.profile.get('windows', {}).get('editor', {}).get('verify_buttons', ())
+        editor_button = (window == 'editor' and control in buttons and self.host == 'container'
+                         and self.placement == 'native' and self.destination == 'local'
+                         and button == 'left' and offset is None and self._click_count == 1)
+        if editor_button and (not self.target.physical or not self.target._plasma_vnc()
+                              or len(self.profile.get('screens', [])) > 1):
+            raise RecipeBlocked('cannot verify the local Plasma editor input session')
+        owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=editor_button)
+        px, py, head = where
+        verify = editor_button or self._kwin_pointer(window)
         if verify:
-            original = geometry.get('pid'), geometry.get('window_id')
-            if None in original:
-                raise DriverFailed('cannot identify the window before moving the pointer')
-            self._verify_pointer(px, py, head)
+            original = self._click_identity(control, geometry, row, where, editor_button)
+            self._verify_pointer(px, py, head, geometry if editor_button else None)
             # Resolve the live control again after the hover. Never retry the press.
-            owner, geometry, point, where, popup = self._place_of(control, window, offset)
-            if where != (px, py, head) or original != (geometry.get('pid'), geometry.get('window_id')):
-                raise DriverFailed('the control moved before the click')
-        self._popup = popup
+            owner, geometry, point, where, row = self._place_of(control, window, offset, stationary=editor_button)
+            current = self._click_identity(control, geometry, row, where, editor_button)
+            if where != (px, py, head) or original != current:
+                raise (RecipeBlocked if editor_button else DriverFailed)('the control moved before the click')
+        self._popup = row.get('popup')
         try:
-            self._guard(window=owner, point=point, geometry=geometry, popup=self._popup)
+            if editor_button:
+                self._guard(window=owner, point=self._global_point(*where), geometry=geometry, looks_only=True)
+            else:
+                self._guard(window=owner, point=point, geometry=geometry, popup=self._popup)
             if verify:
-                self._still_at(px, py, head)
+                self._still_at(px, py, head, geometry if editor_button else None)
                 with self.target.kwin_buttons():
                     self._pointer_click(px, py, button, head, guarded=True, positioned=True)
             else:
@@ -826,8 +862,8 @@ class DriverContext(Context):
         finally:
             self._popup = None
 
-    def _place_of(self, control, window, offset=None):
-        """(window that has it, its geometry, the point in it, the same as pixels (x, y, head), popup) of a control that is on the screen."""
+    def _place_of(self, control, window, offset=None, *, stationary=False):
+        """Owner, geometry, logical point, framebuffer (x, y, head) and live AT-SPI row."""
         # Resolve semantics from every state, then resolve geometry from the
         # current tree. Dynamic menus need no catalog dump or stale rectangle.
         candidates = self.catalog.candidates(control, window, self._captures.get(window))
@@ -836,7 +872,7 @@ class DriverContext(Context):
         self._current_window = owner
         if not self.profile.get('at_spi', {}).get('available'):
             raise RecipeBlocked('live AT-SPI control geometry: '+self.profile.get('at_spi',{}).get('reason','unavailable'))
-        find = self._scrolled_control if self.profile.get('scroll_into_view') else self._live_control
+        find = self._scrolled_control if not stationary and self.profile.get('scroll_into_view') else self._live_control
         row = self._soon(find, control, window, geometry, candidates)
         x,y,w,h = row['rect']
         if offset is None:
@@ -851,7 +887,7 @@ class DriverContext(Context):
         mapped = self._map_geometry(dict(geometry, x=point[0], y=point[1]))
         scale = mapped.get('scale', 1)
         px,py = (round((point[i]-mapped.get(('screen_x','screen_y')[i],0))*scale) for i in (0,1))
-        return owner, geometry, point, (px, py, mapped['head']), row.get('popup')
+        return owner, geometry, point, (px, py, mapped['head']), row
 
     def place_of(self, control, window):
         """The middle of a control as pixels (x, y, head), for a click that comes later: click_drawn() makes sure that it is still drawn there."""
@@ -971,6 +1007,14 @@ class DriverContext(Context):
         w,h = self._dimensions(head)
         if any(not 0 <= x < w or not 0 <= y < h for x,y in (start,*through,end)):
             raise RecipeBlocked('drag point outside selected head')
+        if (getattr(self, 'host', None) == 'container' and self.desktop == 'neon-unstable-kde-wayland'
+                and getattr(getattr(self, 'recipe', None), 'name', None) == 'editor.tool_pen'):
+            if (self._current_window != 'editor' or self.placement != 'native' or self.destination != 'local'
+                    or head or button != 'left' or require_resize or cancel or leaves or held
+                    or not self.target.physical or not self.target._plasma_vnc()
+                    or len(self.profile.get('screens', [])) > 1):
+                raise RecipeBlocked('expected a local single-head Neon editor stroke')
+            return self._kwin_stroke(start, end, through, steps, w, h)
         resize_before = resize_target = None
         if require_resize:
             if self.profile.get('compositor',{}).get('kind') != 'gnome-lab-witness':
@@ -997,6 +1041,62 @@ class DriverContext(Context):
             finally:
                 if self._press_open or not self.target.physical:
                     self._release_pointer(last[0],w,h,button,head)
+
+    def _stroke_canvas(self, points):
+        """Resolve the live canvas against this editor, retaining its AT-SPI identity across hover."""
+        editor = self.geometry('editor')
+        pid, wid = editor.get('pid'), editor.get('window_id')
+        if type(pid) is not int or pid <= 0 or not wid:
+            raise RecipeBlocked('cannot identify the editor for the stroke')
+        row = self._live_control('text:Image being edited', 'editor', editor, [])
+        popup = row.get('popup', True)  # The probe reports None for an ordinary child.
+        rect = row.get('rect')
+        if (type(row.get('pid')) is not int or row['pid'] != pid or row.get('window_id') != wid
+                or row.get('owned') is not True or (popup is not None and popup is not False)
+                or row.get('coordinate_space') != 'desktop' or row.get('name') != 'Image being edited'
+                or not row.get('a11y_bus') or not row.get('a11y_path')
+                or not isinstance(rect, (list, tuple)) or len(rect) != 4
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in rect)):
+            raise RecipeBlocked('cannot identify the owned editor canvas')
+        # The pointer tolerance is one logical pixel. Keep it inside the canvas along every segment.
+        left, top, width, height = rect
+        for px, py in points:
+            x, y = self._global_point(px, py, 0)
+            if not (left + 1 <= x <= left + width - 1 and top + 1 <= y <= top + height - 1):
+                raise RecipeBlocked('stroke outside the owned editor canvas')
+        return editor, (pid, wid, row['a11y_bus'], row['a11y_path'], row.get('role'), tuple(rect))
+
+    def _kwin_stroke(self, start, end, through, steps, width, height):
+        # A VNC move can leave the cursor on the toolbar. Keep the same EIS
+        # device from verified arrival through button-up, even on interruption.
+        points = (start, *through, end)
+        editor, original = self._stroke_canvas(points)
+        self._verify_pointer(*start, 0, editor)
+        editor, current = self._stroke_canvas(points)
+        if current != original:
+            raise RecipeBlocked('editor canvas changed before the stroke')
+        self._guard(point=self._global_point(*start, 0), geometry=editor, looks_only=True)
+        self._still_at(*start, 0, editor)
+        with self.target.kwin_buttons(), armed(self.review):
+            try:
+                self._press(*start, width, height, 'left', 0)
+                self._kwin_stroke_motion(editor, points, steps)
+            finally:
+                if self._press_open:
+                    # EIS releases in place, without a motion packet.
+                    self._release_pointer(start, width, height, 'left', 0)
+
+    def _kwin_stroke_motion(self, editor, points, steps):
+        # Keep loop back-edges outside the frame responsible for release.
+        for start, end in zip(points, points[1:]):
+            for step in range(1, steps + 1):
+                point = tuple(round(a + (b-a)*step/steps) for a,b in zip(start, end))
+                expected = self._global_point(*point, 0)
+                self._guard(point=expected, geometry=editor, holding=True, looks_only=True)
+                cursor = self._cursor(editor)
+                self.target.kwin_move(*(round(a-b) for a,b in zip(expected, cursor)))
+                time.sleep(.025)
+                self._still_at(*point, 0, editor)
 
     def _cancel_drag(self,point,w,h,head,how):
         """While the button is still down: the key HOW, or the right button."""
