@@ -151,12 +151,13 @@ class _Display(desktop_input.X11):
         require(len(chain) >= 2 and int(chain[-1]) == self.root, 'the editor has no verified X frame')
         self.focus, self.frame = int(wid), int(chain[-2])
 
-    def check(self, point=None, key=None, button=None):
+    def check(self, point=None, key=None, button=None, *, require_focus=True):
         x, d = self.x11, self.display
         keys, focus = (c.c_ubyte * 32)(), c.c_ulong()
         root, child, mask = c.c_ulong(), c.c_ulong(), c.c_uint()
         px, py, wx, wy = (c.c_int() for _ in range(4))
-        require(x.XQueryKeymap(d, keys) and x.XGetInputFocus(d, c.byref(focus), c.byref(c.c_int()))
+        require(x.XQueryKeymap(d, keys)
+                and (not require_focus or x.XGetInputFocus(d, c.byref(focus), c.byref(c.c_int())))
                 and x.XQueryPointer(d, c.c_ulong(self.root), c.byref(root), c.byref(child),
                                     c.byref(px), c.byref(py), c.byref(wx), c.byref(wy), c.byref(mask)),
                 'the X server did not report input state')
@@ -166,7 +167,8 @@ class _Display(desktop_input.X11):
             wanted |= 1 << (7 + button)
         require(root.value == self.root and int.from_bytes(bytes(keys), 'little') == expected and mask.value == wanted,
                 'unexpected key, modifier or pointer button state')
-        require(self.focus is None or focus.value == self.focus, 'the editor lost X keyboard focus')
+        if require_focus:
+            require(self.focus is None or focus.value == self.focus, 'the editor lost X keyboard focus')
         require(point is None or ((px.value, py.value) == point and child.value == self.frame),
                 'the pointer did not reach the editor frame')
 
@@ -280,6 +282,9 @@ def _release(ctx, device, pending):
             if not isinstance(failure, Exception):
                 raise failure
             raise RecipeBlocked('an editor input release could not be dispatched') from failure
+    # The editor may have closed. Verify the server is neutral even then.
+    device.check(require_focus=False)
+    ctx.note('XTEST editor buttons, keys and modifiers released')
 
 
 def _perform(ctx, device, key, path, modified=True):
@@ -288,10 +293,19 @@ def _perform(ctx, device, key, path, modified=True):
         ctx._input_poisoned = True
         try:
             observation = _stroke(device, pending, key, path, modified)
-        finally:
+        except BaseException as primary:
+            try:
+                _release(ctx, device, pending)
+            except Exception as cleanup:
+                ctx._input_poisoned = True
+                message = f'XTEST editor input cleanup failed after interrupted gesture ({type(cleanup).__name__})'
+                try:
+                    ctx.note(message)
+                except Exception:
+                    primary.add_note(message)
+            raise
+        else:
             _release(ctx, device, pending)
-            device.check()
-            ctx.note('XTEST editor buttons, keys and modifiers released')
         device.check(path[-1])
         if observation:
             ctx.note(observation)

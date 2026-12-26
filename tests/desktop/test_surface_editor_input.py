@@ -136,12 +136,12 @@ class Admission(unittest.TestCase):
 
 
 class XState(unittest.TestCase):
-    def test_exact_key_bitmap_modifier_button_focus_and_pointer(self):
+    def setUp(self):
         # Supply replies to the actual reader without constructing a display.
-        device = object.__new__(held._Display)
+        self.device = device = object.__new__(held._Display)
         device.root, device.frame, device.focus = 1, 10, 20
         device.display, device.codes = None, {'Ctrl': 37, 'Space': 65}
-        reply = dict(keys=1 << 37, mask=4 | 256, focus=20, frame=10, point=DRAG[0])
+        self.reply = reply = dict(keys=1 << 37, mask=4 | 256, focus=20, frame=10, point=DRAG[0], root=1)
 
         def keys(_, data):
             data[:] = reply['keys'].to_bytes(32, 'little')
@@ -152,12 +152,15 @@ class XState(unittest.TestCase):
             return 1
 
         def pointer(_, window, root, child, x, y, wx, wy, mask):
-            root._obj.value, child._obj.value = window.value, reply['frame']
+            root._obj.value, child._obj.value = reply['root'], reply['frame']
             x._obj.value, y._obj.value = reply['point']
             mask._obj.value = reply['mask']
             return 1
 
         device.x11 = NS(XQueryKeymap=keys, XGetInputFocus=focus, XQueryPointer=pointer)
+
+    def test_exact_key_bitmap_modifier_button_focus_and_pointer(self):
+        device, reply = self.device, self.reply
         device.check(DRAG[0], 'Ctrl', 1)
         for field, value in (('keys', 0), ('keys', (1 << 37) | (1 << 65)), ('mask', 256), ('mask', 4),
                              ('focus', 21), ('frame', 11), ('point', DRAG[-1])):
@@ -168,6 +171,46 @@ class XState(unittest.TestCase):
         self.assertRaises(RecipeBlocked, device.check)
         reply.update(keys=0)
         device.check()
+
+    def test_focus_loss_with_button_held_still_confirms_neutral_release(self):
+        device, reply = self.device, self.reply
+        ctx = NS(review=Mock(), note=Mock(), _input_poisoned=False)
+
+        def send(code, down):
+            if code == 'Ctrl':
+                reply.update(keys=(1 << 37) if down else 0, mask=4 if down else 0)
+            else:
+                reply.update(mask=260 if down else 4, focus=21, frame=11)
+
+        device.send = Mock(side_effect=send)
+        device.flush = Mock()
+        device.move = Mock()
+        with self.assertRaisesRegex(RecipeBlocked, 'lost X keyboard focus'):
+            held._perform(ctx, device, 'Ctrl', DRAG)
+        self.assertEqual(device.send.call_args_list, [
+            call('Ctrl', True), call(1, True), call(1, False), call('Ctrl', False)])
+        device.move.assert_not_called()
+        device.flush.assert_called_once()
+        ctx.note.assert_called_once_with('XTEST editor buttons, keys and modifiers released')
+        self.assertTrue(ctx._input_poisoned)
+        self.assertRaisesRegex(RecipeBlocked, 'lost X keyboard focus', device.check)
+
+    def test_cleanup_requires_neutral_server_and_success_still_requires_editor(self):
+        device, reply = self.device, self.reply
+        reply.update(keys=0, mask=0)
+        for field, value in (('keys', 1 << 65), ('mask', 4), ('mask', 256), ('root', 2),
+                             ('focus', 21), ('frame', 11), ('point', DRAG[-1])):
+            with self.subTest(field=field), patch.dict(reply, {field: value}), \
+                    patch.object(held, '_stroke', return_value=None):
+                ctx = NS(review=Mock(), note=Mock(), _input_poisoned=False)
+                device.flush = Mock()
+                with self.assertRaises(RecipeBlocked):
+                    held._perform(ctx, device, 'Ctrl', (DRAG[0],))
+                self.assertTrue(ctx._input_poisoned)
+                if field in ('focus', 'frame', 'point'):
+                    ctx.note.assert_called_once_with('XTEST editor buttons, keys and modifiers released')
+                else:
+                    ctx.note.assert_not_called()
 
 
 class Gestures(unittest.TestCase):
@@ -272,7 +315,10 @@ class Gestures(unittest.TestCase):
                 with self.subTest(key=key, stage=stage):
                     device = Mock()
                     if stage == 'focus':
-                        device.check.side_effect = lambda point=None, key=None, down=None: held.require(not down, 'focus lost')
+                        def check(*args, require_focus=True):
+                            if require_focus and call(button, True) in device.send.call_args_list:
+                                raise RecipeBlocked('focus lost')
+                        device.check.side_effect = check
                         error = RecipeBlocked
                     else:
                         device.send.side_effect = lambda code, down: self.interrupt(code, down, key if stage == 'key' else button)
@@ -287,6 +333,50 @@ class Gestures(unittest.TestCase):
     def interrupt(code, down, which):
         if code == which and down:
             raise KeyboardInterrupt
+
+    def test_cleanup_failure_preserves_the_interruption_and_records_failure(self):
+        for kind in (Stopped, KeyboardInterrupt):
+            for stage in ('send', 'flush', 'check'):
+                with self.subTest(kind=kind, stage=stage):
+                    ctx = NS(review=Mock(), note=Mock(), _input_poisoned=False)
+                    device = Mock()
+                    primary = kind('interrupted during motion')
+                    device.move.side_effect = primary
+                    failure = RecipeBlocked('cleanup refused')
+                    if stage == 'send':
+                        device.send.side_effect = [None, None, failure, failure, None]
+                    elif stage == 'flush':
+                        device.flush.side_effect = failure
+                    else:
+                        def check(*args, require_focus=True):
+                            if not require_focus:
+                                raise failure
+                        device.check.side_effect = check
+                    with self.assertRaises(kind) as caught:
+                        held._perform(ctx, device, 'Ctrl', DRAG)
+                    self.assertIs(caught.exception, primary)
+                    self.assertTrue(ctx._input_poisoned)
+                    self.assertEqual(device.send.call_args_list, [call('Ctrl', True), call(1, True)] +
+                                     [call(1, False)] * (2 if stage == 'send' else 1) + [call('Ctrl', False)])
+                    device.flush.assert_called_once()
+                    ctx.note.assert_called_once()
+                    self.assertIn('cleanup failed', ctx.note.call_args.args[0])
+
+    def test_failed_cleanup_reporting_cannot_mask_deadline_or_reenable_input(self):
+        primary = Stopped('deadline')
+        self.device.move.side_effect = primary
+
+        def flush():
+            self.ctx._input_poisoned = False
+            raise RecipeBlocked('flush failed')
+
+        self.device.flush.side_effect = flush
+        self.ctx.note.side_effect = OSError('note unavailable')
+        with self.assertRaises(Stopped) as caught:
+            held._perform(self.ctx, self.device, 'Ctrl', DRAG)
+        self.assertIs(caught.exception, primary)
+        self.assertTrue(self.ctx._input_poisoned)
+        self.assertIn('cleanup failed', primary.__notes__[0])
 
     def test_failed_button_release_does_not_skip_key_release(self):
         def send(code, down):
@@ -312,7 +402,7 @@ class Gestures(unittest.TestCase):
         self.assertEqual(self.device.method_calls, [call.send(1, False), call.send('Space', False), call.flush()])
 
     def test_unconfirmed_neutral_state_blocks_further_input(self):
-        def check(point=None, key=None, button=None):
+        def check(point=None, key=None, button=None, *, require_focus=True):
             if point and key is None:
                 raise RecipeBlocked('stuck key')
         self.device.check.side_effect = check
