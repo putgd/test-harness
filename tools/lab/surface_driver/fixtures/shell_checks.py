@@ -10,7 +10,7 @@ import stat
 import time
 
 from ..api import RecipeBlocked, RecipeFailed
-from ..critical import critical, entry
+from ..critical import armed, critical, entry
 from .base import Scope
 from .checks_keyring import BUS, HOME, checks_job, require
 from .resident import identity
@@ -167,6 +167,26 @@ def _resume(ctx, fd, proc, start):
         _wait_state(proc, start, False)
 
 
+def _verify_resident(scope, peer, proc, start):
+    ctx = scope.ctx
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(ctx.target.run / 'package.json', flags), 'rb') as receipt:
+            info = os.fstat(receipt.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size <= 1024 * 1024,
+                    'expected an owned installation receipt')
+            expected = json.loads(receipt.read(1024 * 1024 + 1))['installedBinarySha256']['/usr/bin/putgd']
+            require(re.fullmatch('[a-f0-9]{64}', expected), 'invalid installed binary digest')
+        with (proc / 'exe').open('rb') as program:
+            digest = hashlib.file_digest(program, 'sha256').hexdigest()
+        runtime = b'XDG_RUNTIME_DIR=' + os.fsencode(ctx.target.root + '/runtime')
+        require(proc.stat().st_uid == os.getuid() and digest == expected and identity(scope) == peer
+                and runtime in (proc / 'environ').read_bytes().split(b'\0')
+                and _state(proc, start) in ('R', 'S', 'D', 'I'), 'expected the running private resident of this build')
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        raise RecipeBlocked('cannot verify the installed private resident') from None
+
+
 @contextmanager
 def paused(scope):
     """Pin the private socket peer across both signals, even when input or the deadline fails."""
@@ -176,21 +196,19 @@ def paused(scope):
     require(pid > 1 and hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'),
             'the private resident needs pidfd support')
     proc = Path('/proc') / str(pid)
-    fd = os.pidfd_open(pid)
     try:
-        expected = json.loads((ctx.target.run / 'package.json').read_text())['installedBinarySha256']['/usr/bin/putgd']
-        with (proc / 'exe').open('rb') as program:
-            digest = hashlib.file_digest(program, 'sha256').hexdigest()
-        runtime = b'XDG_RUNTIME_DIR=' + os.fsencode(ctx.target.root + '/runtime')
-        require(proc.stat().st_uid == os.getuid() and digest == expected and identity(scope) == peer
-                and runtime in (proc / 'environ').read_bytes().split(b'\0')
-                and _state(proc, start) in ('R', 'S', 'D', 'I'), 'expected the running private resident of this build')
-        try:
-            signal.pidfd_send_signal(fd, signal.SIGSTOP)
-            _wait_state(proc, start, True)
-            yield
-        finally:
-            _resume(ctx, fd, proc, start)
+        fd = os.pidfd_open(pid)
+    except OSError:
+        raise RecipeBlocked('cannot pin the private resident') from None
+    try:
+        _verify_resident(scope, peer, proc, start)
+        with armed(ctx.review, label='resume the private resident'):
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                _wait_state(proc, start, True)
+                yield
+            finally:
+                _resume(ctx, fd, proc, start)
         ctx.expect(identity(scope) == peer, 'the same private resident resumed')
     finally:
         os.close(fd)

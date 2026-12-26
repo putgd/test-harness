@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,7 @@ from tools.lab.surface_driver import run
 from tools.lab.surface_driver.api import REGISTRY, RecipeBlocked, RecipeFailed, Stopped
 from tools.lab.surface_driver.fixtures import shell_checks as checks
 from tools.lab.surface_driver.fixtures.base import Fixture, Scope
+from tools.lab.surface_driver.redact import Redactor
 from tools.lab.surface_driver.recipes import destinations, history, in_turn, shell_window
 
 
@@ -267,12 +269,38 @@ class Restore(unittest.TestCase):
             self.assertEqual(send.call_args_list, [call(101, signal.SIGSTOP), call(101, signal.SIGCONT)])
             self.assertEqual(wait.call_args_list, [call(proc, '5', True), call(proc, '5', False)])
             close.assert_called_with(101)
+            # The recipe deadline is installed after the runner's outer guard.
+            def deadline(*args):
+                raise Stopped('deadline')
+
+            @checks.entry
+            def interrupt_at_resume(*args):
+                signal.getsignal(signal.SIGALRM)(signal.SIGALRM, sys._getframe())
+                resume(*args)
+
+            resume = checks._resume
+            send.reset_mock()
+            previous = signal.signal(signal.SIGALRM, deadline)
+            try:
+                with patch.object(checks, '_resume', interrupt_at_resume), self.assertRaises(Stopped), checks.paused(self.scope):
+                    pass
+            finally:
+                signal.signal(signal.SIGALRM, previous)
+            self.assertEqual(send.call_args_list, [call(101, signal.SIGSTOP), call(101, signal.SIGCONT)])
+            send.reset_mock()
+            receipt = self.home / 'package.json'
+            receipt.rename(self.home / 'original')
+            receipt.symlink_to(self.home / 'original')
+            with self.assertRaises(RecipeBlocked), checks.paused(self.scope):
+                self.fail('untrusted receipt')
+            send.assert_not_called()
 
 
 class NoticeProof(unittest.TestCase):
     def exercise(self, *, omit=None, started=False, guest=False):
         words = [shell_window.SAVING, shell_window.TOO_LONG, shell_window.UNSAVED]
         current, copies, cleanup = [], [], []
+        redactor = Redactor()
         scope = SimpleNamespace(token='012345' + '6789ab', defer=lambda label, undo: cleanup.append(undo))
 
         def expect(ok, what):
@@ -283,13 +311,14 @@ class NoticeProof(unittest.TestCase):
             self.assertEqual(kept, in_turn.SCREEN)
             self.assertFalse(current)
             do()
+            self.assertEqual(redactor.text(shows), shows)
             observe()
             copies.extend(current)
 
         ctx = SimpleNamespace(profile={'windows': {}, 'session': 'x11', 'guest': guest}, note=Mock(), view=Mock(), focus=Mock(),
                               host='boat' if guest else 'container', placement='boat' if guest else 'native', destination='local',
                               target=SimpleNamespace(physical=not guest), shell=Mock(return_value={'returncode': 0}),
-                              keys=Mock(), use_catalog=Mock(), type_text=Mock(), expect=expect,
+                              keys=Mock(), use_catalog=Mock(), type_text=lambda text: redactor.remember(text, opaque=True), expect=expect,
                               accessible=lambda query: current and current[0] != omit and query['name'] == current[0] + '*',
                               wait=lambda predicate, what, **kw: expect(predicate(), what),
                               click=Mock(side_effect=lambda *a, **kw: current.clear()),
@@ -323,6 +352,8 @@ class NoticeProof(unittest.TestCase):
             ctx.shell.assert_not_called()
         ctx.keys.assert_called_once_with('Alt+F4')
         self.assertIn('untested', ctx.note.call_args.args[0])
+        note = ctx.note.call_args.args[0]
+        self.assertEqual(redactor.text(note), note)
 
     def test_guest_signals_stay_on_the_target_and_resume_after_failure(self):
         self.exercise(guest=True)

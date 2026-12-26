@@ -575,7 +575,7 @@ def in_app_notices(ctx):
                 field_click(ctx, 'credentialAccessKey')
             else:
                 destinations._click(ctx, 'credentialAccessKey')
-            ctx.type_text('unfinished' if container else 'lab' + scope.token[:10])
+            ctx.type_text('lab' + scope.token[:10])
             history._click_history_node(ctx, {'name': 'Capture region'})
         # The list of signed passes takes no text with put.gd's own word for a login.
         unsaved = 'the window says to save or clear the unfinished login in Destinations before a capture'
