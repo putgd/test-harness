@@ -15,7 +15,7 @@ sys.path.insert(0,str(ROOT))
 from tools.lab.surface_driver import probe
 from tools.lab.surface_driver.api import RecipeBlocked
 from tools.lab.surface_driver.context import DriverContext, parse_notifications
-from tools.lab.surface_driver.profiles import load_profile
+from tools.lab.surface_driver.profiles import load_profile, merge, own_desktop
 
 
 class FakeTarget:
@@ -594,6 +594,27 @@ FRAMES={'windows':[{'id':11,'title':'Edit image — put.gd','pid':50,'wm_class':
 
 
 class WaylandCoordinates(unittest.TestCase):
+    def test_neon_container_places_the_editor_with_kwin_and_requires_focus(self):
+        desktop = 'neon-kde-wayland'
+        profile = merge(load_profile(desktop), own_desktop(desktop, 'appimage'))
+        self.assertEqual(profile['compositor']['kind'], 'kwin-script')
+        self.assertEqual(profile['focus']['backend'], 'compositor-witness')
+        self.assertFalse(profile['focus']['raise_before_input'])
+        editor = dict(FRAMES['windows'][0], content=[228, 100, 892, 623])
+        self.assertRegex(editor['title'], profile['window_titles']['editor'])
+        with patch.object(probe, 'kwin_windows', return_value={'windows': [editor]}):
+            where = probe.WaylandPlacement(profile['compositor']).toplevel(
+                editor['pid'], editor['title'], [0, 0, 892, 623])
+            self.assertEqual((where['dx'], where['dy'], where['window_id']), (228, 100, editor['id']))
+            query = dict(compositor=profile['compositor'], geometry=dict(where, pid=editor['pid']))
+            self.assertTrue(probe.witness_foreground(query)['ok'])
+            editor['focus'] = False
+            self.assertFalse(probe.witness_foreground(query)['ok'])
+
+    def test_neon_witness_is_scoped_to_the_container(self):
+        self.assertNotIn('compositor', load_profile('neon-kde-wayland'))
+        self.assertNotIn('compositor', own_desktop('kubuntu-kde-x11', 'appimage'))
+
     def test_witness_foreground_names_the_panel_or_other_window(self):
         target={'window_id':11,'pid':50}
         with patch.dict('os.environ',{'XDG_SESSION_TYPE':'wayland'}):
