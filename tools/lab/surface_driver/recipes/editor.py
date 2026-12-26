@@ -2197,7 +2197,7 @@ def preparation_failure(ctx):
             def told():
                 with _claim(ctx, 'editor.preparation-failed', 'a banner says that the edited picture is too large, and the edit stays open', 'too-large'):
                     refused('too-large')
-            submit = lambda: ctx.click('editorUpload', window='editor')
+            submit = lambda: _keep_in_archive(ctx)
             _each(ctx, submit, told)
 
             def closed():
