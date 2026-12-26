@@ -284,7 +284,7 @@ def _words(ctx, label, value):
 
 
 _SAYS = {'editorSharingMode': ('Shared link',), 'selectAffectedText': ('Select affected text',), 'dismissEditorSavedCopy': ('Dismiss save feedback',),
-         'editorPreparationReason': ('Save failed',), 'chooseAnotherLocation': ('Choose another location*',), 'editorCancel': ('Discard*', 'Cancel')}
+         'editorPreparationReason': ('Upload failed', 'Save failed'), 'chooseAnotherLocation': ('Choose another location*',), 'editorCancel': ('Discard*', 'Cancel')}
 
 
 def _on_screen(ctx, name, says=None):
@@ -293,6 +293,10 @@ def _on_screen(ctx, name, says=None):
     if any(n.get('objectName') for n in shown):
         return next((n for n in shown if n.get('objectName') == name), None)
     return next((n for n in shown for words in (says or _SAYS[name]) if fnmatch.fnmatchcase(n.get('name') or '', words)), None)
+
+
+def _local_preparation_banner(ctx):
+    return _on_screen(ctx, 'editorPreparationReason', ('Save failed',))
 
 
 def _colour_on_screen(ctx, op, rect, colour, what):
@@ -2180,7 +2184,7 @@ def preparation_failure(ctx):
     try:
         with _session(ctx, path=path) as op:
             shape = _draw(ctx, op)
-            banner = lambda: _on_screen(ctx, 'editorPreparationReason')
+            banner = lambda: _local_preparation_banner(ctx)
             def refused(label):
                 try:
                     ctx.wait(banner, 'the banner is in the editor', timeout=15)

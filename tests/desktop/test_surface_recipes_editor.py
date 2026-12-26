@@ -337,9 +337,9 @@ class MintEditorControls(unittest.TestCase):
         ctx = Context()
         rows = [dict(name='Upload failed'), dict(name='Save a copy failed')]
         ctx.accessible = lambda query: rows
-        self.assertIsNone(editor._on_screen(ctx, 'editorPreparationReason'))
+        self.assertIsNone(editor._local_preparation_banner(ctx))
         rows.append(dict(name='Save failed'))
-        self.assertIs(editor._on_screen(ctx, 'editorPreparationReason'), rows[-1])
+        self.assertIs(editor._local_preparation_banner(ctx), rows[-1])
 
     def test_only_the_local_archive_button_can_finish_the_local_edit(self):
         ctx = Context()
