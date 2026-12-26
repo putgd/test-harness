@@ -157,6 +157,7 @@ class ScreenLock(unittest.TestCase):
                      Active=True, Remote=False, LockedHint=False)
         self.assertIs(lock._seat(sessions, path, props, 'c1'), False)
         identity = 'cannot verify the display session identity'
+        self.assertRefused(identity, lock._seat, [('', *sessions[0][1:])], path, props | dict(Id=''), '')
         for wrong, reason in (
                 (dict(Id='c2'), identity), (dict(Name='other'), identity),
                 (dict(User=(1234, '/other')), identity),
@@ -284,7 +285,7 @@ class ScreenLock(unittest.TestCase):
                 patch.object(shell, 'local_bus'), patch.object(Path, 'stat', return_value=NS(st_uid=0)), \
                 patch.object(Path, 'read_text', return_value='systemd-logind'), \
                 patch.multiple(lock.Seat, _job=Mock(), _owner=Mock(return_value=':1.2'), _call=Mock(return_value=(123,)),
-                               _display=Mock(return_value=('/seat', 145)),
+                               _display=Mock(return_value=('/seat', 145, 'c1')),
                                locked=Mock(side_effect=[False, False, True, True, False])):
             seat = lock.Seat(scope)
             seat._call = lambda owner, path, interface, method: order.append(method)
