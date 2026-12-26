@@ -33,6 +33,39 @@ LOCAL_LANES = set("""
     outcomes recording review scroll selector_owner selectors settings settings_pages
     shell_menus text tray
 """.split())
+# Mixed lanes need an exact ID and the declared fixtures we reviewed. An
+# empty tuple can still use the driver's private app profile at run time.
+# diagnostics-upload routes synthetic files to the per-run loopback S3 server.
+LOCAL_RECIPES = {
+    'history_links.forget_key': (),
+    'hyprland.record_region': ('every-monitor',),
+    'hyprland.record_window': ('every-monitor',),
+    'menu_shortcut.closes_tray_menu': (),
+    'scroll_inside.no_room': ('scroll',),
+    'settings_effects.archive_root': ('diagnostics-upload',),
+    'settings_effects.capture_after_upload': ('diagnostics-upload',),
+    'settings_effects.capture_keep_copies': ('diagnostics-upload',),
+    'settings_effects.capture_link_format': ('diagnostics-upload',),
+    'settings_effects.capture_region_mode': (),
+    'settings_effects.category_folders': ('diagnostics-upload',),
+    'settings_effects.notifications': ('diagnostics-upload',),
+    'settings_effects.package_close': ('diagnostics-upload',),
+    'settings_effects.package_contents': ('diagnostics-upload',),
+    'settings_effects.package_create': ('diagnostics-upload',),
+    'settings_effects.package_upload': ('diagnostics-upload',),
+    'settings_effects.recent_limit': ('diagnostics-upload',),
+    'settings_effects.shortcut_backspace': (),
+    'settings_effects.shortcut_clear': (),
+    'settings_effects.shortcut_escape': (),
+    'settings_effects.shortcut_recording': (),
+    'settings_folders.config_file': (),
+    'settings_folders.saved_package': (),
+    'tray_rows.capture_delay': (),
+    'tray_rows.capture_monitor': (),
+    'tray_rows.edit_sources': (),
+    'tray_rows.recording_status': (),
+    'tray_rows.repeat_region': (),
+}
 GATED = {
     'about_website', 'links', 'settings_updates', 'update_buttons',
     'scroll.real_pages', 'scroll.browsers', 'outcomes.link_browser',
@@ -45,6 +78,8 @@ UNSAFE = {
     'scroll.memory', 'text.redact_runaway', 'text.failures', 'text.nothing_on_disk',
     'editor.held_modifiers', 'editor.ctrl_cursor', 'text.redact_own', 'albums.check_settings',
     'outcomes.file_manager_upload',
+    'settings_effects.shortcut_chord', 'settings_effects.launch_at_login',
+    'settings_effects.package_names', 'settings_effects.package_save',
 }
 
 
@@ -99,8 +134,16 @@ def classify(recipe, desktop):
     if not re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', name) or tokens & {
             'dev', 'red', 'adversarial', 'fuzz', 'external', 'live', 'unbounded'}:
         return 'unsafe', 'Only exact ordinary driver names and local fixtures are eligible.'
-    if lane not in LOCAL_LANES and name != 'settings_folders.config_file':
-        return 'unported', 'This lane has no reviewed local container policy.'
+    if lane == 'shell_window':
+        return 'unported', 'Requires a guest. Container desktops use native placement.'
+    if lane not in LOCAL_LANES:
+        if name not in LOCAL_RECIPES:
+            return 'unported', 'This recipe has no reviewed local container policy.'
+        if recipe.needs != LOCAL_RECIPES[name]:
+            return 'unported', 'The declared fixtures have changed since review.'
+        # every-monitor reads the existing output via hyprctl. It needs no second screen.
+        if lane == 'hyprland' and '-hyprland-' not in desktop:
+            return 'gated', 'Requires the Hyprland monitor and window lists.'
     # The lab starts the driver with --parked, so filter before handing it the IDs.
     if reason := suite.parked(name, desktop, 'container'):
         return 'gated', reason

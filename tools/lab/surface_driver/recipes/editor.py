@@ -1167,12 +1167,16 @@ def edit_text_key(ctx):
 @recipe('editor.undo', needs=IMAGE, red=_redone)
 def undo(ctx):
     with _session(ctx) as op:
+        def undone():
+            state = _inspect(ctx, op)
+            return not state['shapes'] and state['canRedo']
+
         for way in ('text:Undo (Ctrl+Z)', 'Ctrl+Z'):
             _view(ctx, op, action='place')
             ctx.expect(len(_inspect(ctx, op)['shapes']) == 1, 'there is a mark to undo')
             ctx.click(way, window='editor') if way.startswith('text:') else ctx.keys(way)
-            state = _inspect(ctx, op)
-            ctx.expect(not state['shapes'] and state['canRedo'], 'Undo takes the mark away')
+            # The editor can answer inspect before the desktop delivers the input.
+            ctx.wait(undone, 'Undo takes the mark away', timeout=3)
         _frame(ctx, 'after')
         _marks_in_picture(ctx, op, 'the picture after Undo')
 

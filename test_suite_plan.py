@@ -70,11 +70,83 @@ class SuitePlanTests(unittest.TestCase):
         mixed = replace(ordinary, destinations=('local', 's3'))
         self.assertEqual('gated', planner.classify(mixed, MINT)[0])
 
+    def test_reviewed_recipes_in_mixed_lanes(self):
+        expected = {
+            'history_links': {'forget_key'},
+            'menu_shortcut': {'closes_tray_menu'},
+            'scroll_inside': {'no_room'},
+            'settings_effects': {
+                'archive_root', 'capture_after_upload', 'capture_keep_copies', 'capture_link_format',
+                'capture_region_mode', 'category_folders', 'notifications', 'package_close',
+                'package_contents', 'package_create', 'package_upload', 'recent_limit',
+                'shortcut_backspace', 'shortcut_clear', 'shortcut_escape', 'shortcut_recording',
+            },
+            'settings_folders': {'config_file', 'saved_package'},
+            'shell_window': set(),
+            'tray_rows': {'capture_delay', 'capture_monitor', 'edit_sources', 'recording_status', 'repeat_region'},
+        }
+        for lane, actions in expected.items():
+            self.assertEqual({lane + '.' + action for action in actions},
+                             {name for name in self.local if name.startswith(lane + '.')}, lane)
+        for name in ('settings_effects.shortcut_chord', 'settings_effects.launch_at_login',
+                     'settings_effects.package_names', 'settings_effects.package_save',
+                     'recording_sound.microphone', 'recording_sound.cancel_export',
+                     'recording_long.whole_monitor', 'tray_rows.tooltip', 'tray_rows.attention'):
+            self.assertEqual('unsafe', self.recipes[name]['category'], name)
+        for name in ('settings_effects.update_toggle', 'tray_rows.update_row'):
+            self.assertEqual('gated', self.recipes[name]['category'], name)
+        actions = {row['id'] for row in self.report['interactions'] if row['category'] == 'local'}
+        self.assertLessEqual({'capture.archive-root', 'diagnostics.upload', 'diagnostics.show-in-folder',
+                              'tray.menu-capture-delay', 'shortcut.closes-tray-menu', 'scrollbar.inside'}, actions)
+
+    def test_tray_actions_do_not_admit_the_two_screen_check(self):
+        menus = self.recipes['monitors.menus']
+        self.assertEqual('physical', menus['category'])
+        self.assertIn('two.menus', menus['checks'])
+        for name in ('tray_rows.capture_monitor', 'tray_rows.capture_delay', 'tray_rows.repeat_region'):
+            row = self.recipes[name]
+            self.assertTrue(set(row['interactions']).intersection(menus['interactions']))
+            self.assertNotIn('two.menus', row['checks'])
+
+    def test_container_driver_selects_only_the_requested_recipes(self):
+        for desktop, package in ((MINT, 'deb'), ('omarchy-hyprland-wayland', 'appimage')):
+            reviewed = set(planner._pool(desktop)).intersection(planner.LOCAL_RECIPES)
+            with patch.object(planner.suite.desktop_lock, 'in_container', return_value=True):
+                chosen = planner.suite.choose(','.join(sorted(reviewed)), desktop, package=package)
+            self.assertCountEqual([r.name for r in chosen], reviewed)
+
+    def test_exact_ids_still_require_reviewed_fixtures_and_driver_eligibility(self):
+        recipe, = run.discover('settings_effects.package_upload')
+        self.assertEqual(('diagnostics-upload',), recipe.needs)
+        for need in ('new-fixture', 'open-wallet', 'external-write', 'live-upload', 'two-monitors'):
+            changed = replace(recipe, needs=recipe.needs + (need,))
+            self.assertNotEqual('local', planner.classify(changed, MINT)[0], need)
+        for changed in (replace(recipe, needs=()), replace(recipe, destinations=('local', 's3')),
+                        replace(recipe, timeout=planner.MAX_SECONDS + 1)):
+            self.assertNotEqual('local', planner.classify(changed, MINT)[0])
+        with patch.object(type(recipe), 'name', 'settings_effects.new_check'):
+            self.assertEqual('unported', planner.classify(recipe, MINT)[0])
+        with patch.object(planner.suite, 'parked', return_value='under repair') as parked:
+            self.assertEqual(('gated', 'under repair'), planner.classify(recipe, MINT))
+            parked.assert_called_once_with(recipe.name, MINT, 'container')
+        with patch.object(recipe.function, 'made_for', lambda *_: False, create=True):
+            self.assertEqual('gated', planner.classify(recipe, MINT)[0])
+
     def test_profiles_and_filters(self):
         self.assertIn('scroll.esc', self.local)
         for name in ('scroll.esc', 'selectors.bar_drag', 'selectors.selector_is_a_layer'):
             self.assertNotEqual('local', planner._classified(WAYLAND)[name][0])
         for desktop in planner.desktops():
+            pool = set(planner._pool(desktop))
+            self.assertLessEqual(len(pool), planner.LIMITS['nightly'] * 14, desktop)
+            recordings = {'hyprland.record_region', 'hyprland.record_window'}
+            self.assertEqual({name for name in pool if name.startswith('hyprland.')},
+                             recordings if '-hyprland-' in desktop else set(), desktop)
+            self.assertEqual('physical', planner._classified(desktop)['hyprland.rotated_monitor'][0])
+            self.assertTrue(pool.isdisjoint({'monitors.menus', 'settings_effects.unlock_at_startup',
+                                             'history_links.unlock_for_a_link', 'shell_window.drop_image'}))
+            for name in pool:
+                self.assertFalse(planner.suite.parked(name, desktop, 'container'), (desktop, name))
             batch = planner.plan(desktop, 'PR', 'build')
             self.assertTrue(batch, desktop)
             self.assertFalse(any(planner.suite.parked(name, desktop, 'container') for name in batch))
