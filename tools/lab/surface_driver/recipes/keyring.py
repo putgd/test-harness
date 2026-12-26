@@ -5,9 +5,11 @@ so nobody is signed in and nothing leaves the guest.
 """
 from __future__ import annotations
 
+from functools import partial
 import json
 import re
 import time
+from types import SimpleNamespace
 import uuid
 
 from tools.lab.surface_driver import seen
@@ -346,22 +348,92 @@ def tells_locked(text):
     return bool(words & {'keyring', 'keychain', 'wallet'}) and 'locked' in words and bool(words & {'unlock', 'unlocked', 'unlocking'})
 
 
+def _words(ctx, image):
+    """The words on a picture of the whole screen, read as monitors.Menu reads them. That can take a minute in a slow guest."""
+    from PIL import ImageChops, ImageFilter
+    page = image.convert('L')
+    page = ImageChops.difference(page, page.filter(ImageFilter.MedianFilter(21))).point(lambda v: max(0, 255 - 2 * v))
+    patient = SimpleNamespace(shell=partial(ctx.shell, timeout=120), blocked=ctx.blocked)
+    return ' '.join(line['text'] for line in tray._ocr(patient, page, 11, 24))
+
+
 def _screen(ctx):
-    """Monitor 1 and the words on it."""
-    shown = monitors.Menu(ctx, layout=11)
-    shown.before, shown.cursor = None, True
-    image, lines = shown._lines()
-    return image, ' '.join(line['text'] for line in lines)
+    """Monitor 1, once nothing moves there, and the words on it."""
+    def settled():
+        one = ctx.target.capture_image(0)
+        time.sleep(.3)
+        two = ctx.target.capture_image(0)
+        return two if monitors._still(one, two, None, True) else None
+    image = ctx.wait(settled, 'the screen stands still', timeout=8)
+    return image, _words(ctx, image)
+
+
+def _legible(words):
+    """Every desktop shows a clock, so a reading without any word or number read nothing, and says nothing about what is there."""
+    return bool(re.search(r'[^\W_]{2}', words))
+
+
+def _changed(one, two):
+    """How many pixels of two pictures of the screen clearly differ, in whichever colour differs most: a dark notice on dark blue does too."""
+    from PIL import ImageChops
+    if one.size != two.size:
+        return one.width * one.height
+    red, green, blue = ImageChops.difference(one.convert('RGB'), two.convert('RGB')).split()
+    return sum(ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()[13:])
+
+
+def _same(one, two):
+    """The pictures show the same, but for a cursor or a digit of the clock. In doubt they don't, and then one more is read."""
+    return _changed(one, two) < 200
+
+
+def _watched(ctx, seconds):
+    """[(when, picture)] of what the screen showed one after the other during these SECONDS, the newest first. No picture is from later."""
+    began, pictures = time.monotonic(), []
+    while True:
+        image = ctx.target.capture_image(0)
+        at = time.monotonic() - began
+        if at > seconds:
+            break
+        if pictures and _same(pictures[-1][1], image):
+            pictures.pop()
+        pictures.append((at, image))
+        time.sleep(min(1, max(.05, seconds - at)))
+    if not pictures:
+        ctx.blocked('the screen gave no picture in time')
+    return pictures[::-1]
+
+
+def _shows(ctx, right, what, seconds, shown, passing=False):
+    """The words on the screen are RIGHT when these SECONDS are over. PASSING: or at some time in them, for a notice that goes by itself;
+    then the two pictures that differ most from the last one are read too. SHOWN gets the picture that counts and its words.
+
+    The pictures are taken first and read afterwards, because to read one takes longer than the whole wait: 30 seconds in a Fedora 44 guest,
+    where the only picture was a moment older than the window that it had to show (2026-12-24)."""
+    newest, *earlier = _watched(ctx, seconds)
+    earlier.sort(key=lambda row: _changed(newest[1], row[1]), reverse=True)
+    read = []
+    for at, image in [newest, *(earlier[:2] if passing else [])]:
+        words = _words(ctx, image)
+        read.append((at, image, words))
+        if _legible(words) and right(words):
+            break
+    else:
+        at, image, words = read[0]
+    shown[:] = image, words
+    ctx.note('%d pictures read; the one that counts is from %.0f seconds after the start of the wait' % (len(read), at))
+    found = _legible(words) and right(words)
+    if not found and not all(_legible(words) for _, _, words in read):
+        ctx.blocked('nothing could be read on a picture of the screen')
+    ctx.expect(found, what)
 
 
 def _notice(ctx, there):
-    """Wait until put.gd's notice about a failed upload is on the screen, or is not: the screen and its words."""
-    seen = []
-    def look():
-        seen[:] = _screen(ctx)
-        return ('upload failed' in seen[1].lower()) == there
-    ctx.wait(look, "put.gd's notice about the failed upload is on the screen" if there else 'no earlier notice is on the screen', timeout=15, interval=1)
-    return seen
+    """put.gd's notice about a failed upload is on the screen, or is not: the screen and its words."""
+    shown = []
+    _shows(ctx, lambda words: ('upload failed' in words.lower()) == there,
+           "put.gd's notice about the failed upload is on the screen" if there else 'no earlier notice is on the screen', 15, shown, passing=there)
+    return shown
 
 
 def _upload(ctx):
@@ -378,7 +450,7 @@ def _unlocked(ctx):
     unlock(ctx, ctx.keyring)
 
 
-@recipe(checks=('release.locked-keyring',), red=_unlocked, desktop_drawn=True, timeout=300)
+@recipe(checks=('release.locked-keyring',), red=_unlocked, desktop_drawn=True, timeout=600)
 def locked_keyring(ctx):
     """An upload to Proton Drive while the keyring is locked says so, on screen too; once it is unlocked it asks for the sign-in."""
     if ctx.placement != 'guest':
@@ -492,12 +564,29 @@ def _answer(ctx):
     ctx.target.key(['ret'])
 
 
+def _no_question(ctx, seconds):
+    """[The screen] when no window asks for a keyring's password there, else None. Within these SECONDS it may become as it was before
+    put.gd started, when there was none: that needs no reading. If it doesn't, its words tell."""
+    before, until = ctx.__dict__.get('screen_before'), time.monotonic() + seconds
+    while before:
+        image = ctx.target.capture_image(0)
+        if _same(before, image):
+            return [image]
+        if time.monotonic() >= until:
+            break
+        time.sleep(.5)
+    image, words = _screen(ctx)
+    return [image] if _legible(words) and not _asks_password(words) else None
+
+
 def _close_question(ctx):
     """No window asks for a keyring's password any more. One stays open when the keyring is unlocked in another way."""
-    for _ in range(3):
-        if not _asks_password(_screen(ctx)[1]):
+    for left in 2, 1, 0:
+        if _no_question(ctx, 2):
             ctx._frames_withheld = None
             return
+        if not left:
+            raise RecipeBlocked("the window that asks for the keyring's password stays open")
         try:
             if box := _field(ctx):
                 _into_the_field(ctx, box)       # on Plasma it can be open without the keyboard
@@ -505,9 +594,6 @@ def _close_question(ctx):
             ctx.note('the open password window: ' + str(error))
         ctx.target.key(['esc'])
         time.sleep(2)
-    if _asks_password(_screen(ctx)[1]):
-        raise RecipeBlocked("the window that asks for the keyring's password stays open")
-    ctx._frames_withheld = None
 
 
 def _starts_without(ctx):
@@ -515,7 +601,7 @@ def _starts_without(ctx):
     ctx.keyring.patch({'preferences': {'unlockCredentialsAtStartup': False}})
 
 
-@recipe('event.keyring-unlock', red=_starts_without, desktop_drawn=True, timeout=300)
+@recipe('event.keyring-unlock', red=_starts_without, desktop_drawn=True, timeout=600)
 def asked_at_startup(ctx):
     """put.gd starts while the keyring is locked, as after an automatic login: the desktop's own window asks for the password by itself,
     and once it is typed there, put.gd has the key that it had saved in that keyring."""
@@ -525,6 +611,7 @@ def asked_at_startup(ctx):
     if _field(ctx):     # the keyring's password must never go to another program
         ctx.blocked('another window of this desktop asks for a password already')
     ctx.fixture('app-profile')
+    ctx.screen_before = None
     scope = ctx.keyring = Scope(ctx)
     was = locked(ctx, scope)
     scope.defer('the screen', ctx.clear_screen, priority=-1)
@@ -547,18 +634,17 @@ def asked_at_startup(ctx):
         lock(ctx, scope)
         ctx.break_here()
         ctx.clear_screen()
-        if _asks_password(_screen(ctx)[1]):
+        before, words = _screen(ctx)
+        if not _legible(words):
+            ctx.blocked('nothing could be read on the screen before put.gd starts')
+        if _asks_password(words):
             ctx.blocked("a window asks for a keyring's password before put.gd starts")
+        ctx.screen_before, shown = before, []
         scope.restart({})
-        began, shown = time.monotonic(), []
-
-        def asks():
-            shown[:] = _screen(ctx)
-            return _asks_password(shown[1])
         try:
             with monitors._proves(ctx, "the desktop asks for the keyring's password by itself after the start", 'question'):
                 try:
-                    ctx.wait(asks, "the desktop asks for the keyring's password by itself after the start", timeout=20, interval=1)
+                    _shows(ctx, _asks_password, "the desktop asks for the keyring's password by itself after the start", 20, shown)
                 except DriverFailed:
                     raise
                 except RecipeFailed:
@@ -568,7 +654,7 @@ def asked_at_startup(ctx):
                 finally:
                     if shown:       # or the screen could not even be read, and that is what went wrong
                         monitors._save(ctx, 'question', shown[0])
-                    ctx.note('%.0f seconds after the start; put.gd calls the saved key %s' % (time.monotonic() - began, state()))
+                    ctx.note('put.gd calls the saved key %s' % state())
         finally:
             if not locked(ctx, scope):
                 ctx.blocked('the keyring did not stay locked until the question')
@@ -576,12 +662,8 @@ def asked_at_startup(ctx):
         _answer(ctx)
         ctx.wait(lambda: state() not in (None, 'locked'), 'with the password typed there put.gd has its key', timeout=15)
         ctx.expect(not locked(ctx, scope), "the desktop's keyring is open")
-        for _ in range(4):      # the window takes a moment to go
-            after = _screen(ctx)
-            if not _asks_password(after[1]):
-                break
-            time.sleep(1)
-        else:
+        after = _no_question(ctx, 10)       # the window takes a moment to go
+        if not after:
             ctx.blocked('the window still asks for the password after it was typed')
         ctx._frames_withheld = None
         monitors._save(ctx, 'after', after[0])
