@@ -250,7 +250,7 @@ def mint_panel_menu(before, after, panel, icon, seed):
     """Refine a unique menu_box for reading Mint-Y's rectangular GTK popup on a cleared desktop.
 
     Dark wallpaper can hide most of its fill from the normal change threshold. Count even the
-    faint changes here, but insist on the same unique popup and a continuous single-colour frame.
+    faint changes here, but insist on the same unique popup and a continuous frame.
     Never use the faint changes to decide whether to click or where to send input.
     """
     if not seed or panel[1] <= 0 or panel[3] != after.height:
@@ -274,9 +274,7 @@ def mint_panel_menu(before, after, panel, icon, seed):
     popup = new.crop(bounds)
     w, h = popup.size
     edge = popup.getpixel((0, 0))
-    outline = contrast(popup, edge)
-    outline.paste(0, (1, 1, w - 1, h - 1))
-    if outline.getbbox():
+    if w < 3 or h < 3:
         return None
 
     # The fragment's fill must dominate the enclosure. Two touching frames can have a
@@ -287,6 +285,29 @@ def mint_panel_menu(before, after, panel, icon, seed):
     columns, rows = mask.getprojection()
     if (fill == edge or mask.histogram()[255] <= w * h // 2 or not all(columns)
             or any(not a and not b for a, b in zip(rows, rows[1:]))):
+        return None
+
+    # In light Mint-Y, dividers replace both side pixels. Accept them only as
+    # intact, isolated lines across the whole popup, including both endpoints.
+    outline = contrast(popup, edge)
+    outline.paste(0, (1, 1, w - 1, h - 1))
+    for row, has_fill in enumerate(rows, 1):
+        if has_fill:
+            continue
+        if row == 1 or row == h - 2:
+            return None
+        if any(popup.getpixel((col, neighbor)) != fill
+               for col in (1, w - 2) for neighbor in (row - 1, row + 1)):
+            return None
+        line = (0, row, w, row + 1)
+        colour = popup.getpixel((0, row))
+        if contrast(popup.crop(line), colour).getbbox():
+            return None
+        behind = old.crop((left, top + row, right, top + row + 1))
+        if contrast(behind, colour).getextrema()[0] == 0:
+            return None
+        outline.paste(0, line)
+    if outline.getbbox():
         return None
     return x + left, y + top, x + right, y + base
 

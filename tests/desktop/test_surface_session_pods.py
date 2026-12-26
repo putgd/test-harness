@@ -386,6 +386,33 @@ class Mint(unittest.TestCase):
         after.paste((32, 32, 35), (401, 276, 579, 277))
         return before, after, panel, icon, box
 
+    def test_mint_dividers_must_span_the_popup_without_gaps(self):
+        pixels = tray.tray_pixels
+        edge, divider = (200, 200, 206), (223, 223, 223)
+        before, after, panel, icon, box = self._popup((255, 255, 255))
+        for strip in ((400, 121, 580, 122), (400, 459, 580, 460),
+                      (400, 121, 401, 460), (579, 121, 580, 460)):
+            after.paste(edge, strip)
+        for row in (276, 332, 389):
+            after.paste(divider, (400, row, 580, row + 1))
+
+        def recover(image):
+            seed = pixels.menu_box(before, image, panel, icon)
+            self.assertIsNotNone(seed)
+            return pixels.mint_panel_menu(before, image, panel, icon, seed)
+
+        self.assertEqual(recover(after), box)
+        for x, y, colour in ((400, 276, edge), (579, 332, edge), (490, 389, edge),
+                             (400, 276, None), (579, 332, None), (490, 389, None),
+                             (400, 277, divider), (401, 275, edge), (450, 121, divider)):
+            with self.subTest(x=x, y=y, colour=colour):
+                broken = after.copy()
+                broken.putpixel((x, y), colour or before.getpixel((x, y)))
+                self.assertIsNone(recover(broken))
+        # Even a solid line cannot borrow a matching pixel from the wallpaper.
+        before.putpixel((490, 276), divider)
+        self.assertIsNone(recover(after))
+
     def test_mint_menu_recovers_only_one_framed_popup_anchored_to_the_icon(self):
         pixels = tray.tray_pixels
         for colour in ((255, 255, 255), (46, 46, 51)):
