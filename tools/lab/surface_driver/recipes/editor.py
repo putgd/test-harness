@@ -284,7 +284,7 @@ def _words(ctx, label, value):
 
 
 _SAYS = {'editorSharingMode': ('Shared link',), 'selectAffectedText': ('Select affected text',), 'dismissEditorSavedCopy': ('Dismiss save feedback',),
-         'editorPreparationReason': ('Upload failed',), 'chooseAnotherLocation': ('Choose another location*',), 'editorCancel': ('Discard*', 'Cancel')}
+         'editorPreparationReason': ('Upload failed', 'Save failed'), 'chooseAnotherLocation': ('Choose another location*',), 'editorCancel': ('Discard*', 'Cancel')}
 
 
 def _on_screen(ctx, name, says=None):
@@ -293,6 +293,10 @@ def _on_screen(ctx, name, says=None):
     if any(n.get('objectName') for n in shown):
         return next((n for n in shown if n.get('objectName') == name), None)
     return next((n for n in shown for words in (says or _SAYS[name]) if fnmatch.fnmatchcase(n.get('name') or '', words)), None)
+
+
+def _local_preparation_banner(ctx):
+    return _on_screen(ctx, 'editorPreparationReason', ('Save failed',))
 
 
 def _colour_on_screen(ctx, op, rect, colour, what):
@@ -1630,6 +1634,11 @@ def keyboard_help(ctx):
         _frame(ctx, 'after', '26-editor-selected')
 
 
+def _keep_in_archive(ctx):
+    # The same editorUpload button says Upload on a server route. Only the local action is valid here.
+    _click_editor_text(ctx, 'Keep in archive', ('push button', 'button'))
+
+
 def _saved_gone(ctx):
     """Red run: the picture is no longer where the editor said it would go."""
     ctx.expect(ctx.shell('rm -- ' + shlex.quote(ctx._saved_at))['returncode'] == 0, 'the saved picture was removed')
@@ -1637,7 +1646,7 @@ def _saved_gone(ctx):
 
 @recipe('editor.destination', needs=IMAGE, destinations=('local',), red=_in_turn)
 def destination(ctx):
-    """The line names the destination and how it is shared, and opens in full; with the local archive Upload saves there and nowhere else."""
+    """The line names the destination and how it is shared, and opens in full; Keep in archive saves locally and nowhere else."""
     server = ctx.fixture('loopback-s3')
     def goes_to(edit):
         current = ctx.call('settings.get')
@@ -1687,7 +1696,7 @@ def destination(ctx):
                 read.update({'the edit': 'finished', 'upload status': item['uploadStatus'], 'saved in the local archive': ctx._saved_at.startswith(archive + '/'),
                              'the file is there': ctx.shell('test -s ' + shlex.quote(ctx._saved_at))['returncode'] == 0})
                 ctx.expect(item['uploadStatus'] == 'local_only' and read['saved in the local archive'] and read['the file is there'], words)
-        _each(ctx, lambda: ctx.click('editorUpload', window='editor'), archived)
+        _each(ctx, lambda: _keep_in_archive(ctx), archived)
         _broken(ctx, _saved_gone, archived)
     _tell(ctx)
 
@@ -2175,7 +2184,7 @@ def preparation_failure(ctx):
     try:
         with _session(ctx, path=path) as op:
             shape = _draw(ctx, op)
-            banner = lambda: _on_screen(ctx, 'editorPreparationReason')
+            banner = lambda: _local_preparation_banner(ctx)
             def refused(label):
                 try:
                     ctx.wait(banner, 'the banner is in the editor', timeout=15)
@@ -2192,7 +2201,7 @@ def preparation_failure(ctx):
             def told():
                 with _claim(ctx, 'editor.preparation-failed', 'a banner says that the edited picture is too large, and the edit stays open', 'too-large'):
                     refused('too-large')
-            submit = lambda: ctx.click('editorUpload', window='editor')
+            submit = lambda: _keep_in_archive(ctx)
             _each(ctx, submit, told)
 
             def closed():

@@ -175,6 +175,65 @@ class SuitePlanTests(unittest.TestCase):
                 seen.extend(batch)
             self.assertCountEqual(seen[:len(self.local)], self.local)
 
+    def test_nightly_matrix_covers_local_actions_and_rotates_each_profile(self):
+        profiles = sorted(planner.desktops())
+        pools = {d: set(planner._pool(d)) for d in profiles}
+        limit = planner.LIMITS['nightly']
+        nights = math.ceil(max(map(len, pools.values())) / limit)
+        names = set.union(*pools.values())
+        common = set.intersection(*pools.values())
+        actions = {n: set(self.recipes[n]['interactions']) for n in names}
+        mapped = set.union(*actions.values())
+        seen = {d: set() for d in profiles}
+        slots = sum(min(limit, len(pool)) for pool in pools.values())
+        for seed in range(1, nights + 1):  # start mid-cycle
+            selected = set()
+            for d in profiles:
+                batch = planner.plan(d, 'nightly', str(seed))
+                self.assertEqual(len(batch), min(limit, len(pools[d])))
+                self.assertEqual(len(batch), len(set(batch)))
+                self.assertLessEqual(set(batch), pools[d])
+                selected.update(batch)
+                seen[d].update(batch)
+            covered = set().union(*(actions[n] for n in selected))
+            # No nightly duplicates while there are enough universally
+            # eligible recipes. Larger matrices can exhaust that supply.
+            self.assertGreaterEqual(len(selected), min(slots, len(common)), seed)
+            self.assertGreaterEqual(len(covered), .95 * min(slots, len(mapped)), seed)
+        self.assertEqual(seen, pools)
+
+    def test_nightly_replay_is_independent_of_request_order_and_caller_edits(self):
+        first = planner.plan(MINT, 'nightly', 'replay')
+        expected = first.copy()
+        first.clear()
+        planner._nightly.cache_clear()
+        planner.plan(WAYLAND, 'nightly', 'replay')
+        self.assertEqual(expected, planner.plan(MINT, 'nightly', 'replay'))
+        self.assertEqual(planner.plan(MINT, 'nightly', '007'), planner.plan(MINT, 'nightly', '7'))
+
+    def test_more_desktops_than_nights_can_share_redundant_slots(self):
+        for desktops, recipes, limit in ((4, 3, 1), (19, 42, 3)):
+            pool = [str(i) for i in range(recipes)]
+            rows = planner._rotation({str(d): pool for d in range(desktops)}, {n: {n} for n in pool}, limit)
+            for cycle in rows.values():
+                self.assertCountEqual([n for batch in cycle for n in batch], pool)
+            for night in zip(*rows.values()):
+                self.assertEqual({n for batch in night for n in batch}, set(pool))
+
+    def test_nightly_spare_slots_prefer_new_actions_then_new_recipes(self):
+        pools = {'a': ['one'], 'b': ['one', 'two', 'three', 'four', 'five']}
+        actions = {'one': {'x'}, 'two': {'x'}, 'three': {'y'}, 'four': {'z'}, 'five': {'w'}}
+        rows = planner._rotation(pools, actions, 3)
+        self.assertEqual(rows['a'], [['one'], ['one']])
+        self.assertCountEqual(rows['b'][0] + rows['b'][1][:2], pools['b'])
+        self.assertNotIn(rows['b'][1][-1], ('one', 'two'))
+        self.assertEqual(len(set(rows['b'][1])), 3)
+
+        # With every action already covered, still avoid repeating a recipe.
+        same = {name: {'x'} for name in actions}
+        rows = planner._rotation({'a': ['one', 'two'], 'b': ['one', 'two', 'three']}, same, 2)
+        self.assertEqual(rows['b'][1][-1], 'three')
+
     def test_json_cli(self):
         out = StringIO()
         with redirect_stdout(out):

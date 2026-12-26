@@ -1,0 +1,21 @@
+{
+  "desktop": "neon-unstable-kde-wayland",
+  "session": "wayland",
+  "windows": {
+    "settings": {
+      "verify_pointer": true
+    }
+  },
+  "browser": {
+    "command": [
+      "firefox"
+    ]
+  },
+  "file_manager": {
+    "process": "dolphin",
+    "command": [
+      "dolphin",
+      "--new-window"
+    ]
+  }
+}

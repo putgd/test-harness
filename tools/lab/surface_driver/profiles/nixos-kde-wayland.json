@@ -1,0 +1,22 @@
+{
+  "desktop": "nixos-kde-wayland",
+  "session": "wayland",
+  "shell_health": {
+    "wrapped": {
+      "comm": ".plasmashell-wr",
+      "exe": "/nix/store/*-plasma-workspace-*/bin/.plasmashell-wrapped"
+    }
+  },
+  "browser": {
+    "command": [
+      "firefox"
+    ]
+  },
+  "file_manager": {
+    "process": "dolphin",
+    "command": [
+      "dolphin",
+      "--new-window"
+    ]
+  }
+}

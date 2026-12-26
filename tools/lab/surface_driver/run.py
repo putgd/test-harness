@@ -854,6 +854,10 @@ def main(argv=None):
         environment['target']=target.identity()
         if environment['target'].get('session_type')!=profile['session']:
             raise RecipeBlocked('native session type does not match the selected desktop profile')
+        if args.host == 'container' and args.placement == 'native' and args.destination == 'local':
+            # Only after guard_target has proved local transport in a disposable container.
+            from tools.lab.surface_driver.wayland_buffers import configure
+            configure(target, profile, environment)
         target.start()
         environment['kwin_entry_staging'] = getattr(target, 'kwin_entry_receipts', [])
         clipboard_report = getattr(target, 'clipboard_report', None)
@@ -913,6 +917,9 @@ def main(argv=None):
                 environment['private_cleanup']=getattr(target, 'private_cleanup', 'not-owned-or-retained')
             except Exception as error:
                 cleanup=[evidence.redactor.exception(error)]
+            finally:
+                if getattr(target, 'buffer_witness', None):
+                    target.buffer_witness.close()
             # Recorded here; finish_evidence below writes it through the scanned path.
             clipboard_report = getattr(target, 'clipboard_report', None)
             if isinstance(clipboard_report, dict) and clipboard_report:

@@ -1734,7 +1734,9 @@ def _omarchys_colours(ctx):
 def themes(ctx, fixture='settings', names=None):
     """NAMES: what the check that asks for this promises about the theme, where it promises more."""
     kde = ctx.profile.get('compositor', {}).get('kind') == 'kwin-script'
-    other = next((name for name in ('gnome', 'cinnamon', 'omarchy', 'budgie', 'nixos') if name in ctx.desktop), None)
+    other = next((name for name in ('gnome', 'cinnamon', 'omarchy', 'budgie') if name in ctx.desktop), None)
+    if ctx.desktop == 'nixos-hyprland-wayland':
+        other = 'nixos'
     if not kde and not other:
         ctx.blocked('this check knows no switch for light and dark on this desktop')
     if other and (ctx.placement not in ('boat', 'guest') or ctx.target.physical):

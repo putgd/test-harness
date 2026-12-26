@@ -328,7 +328,7 @@ def attention(ctx):
 
 
 # Desktops on whose bar a tooltip of put.gd's icon has been seen. Of the others it isn't known, and nothing drawn is no failure there.
-DRAWS_TOOLTIPS = ('nixos', 'omarchy')
+DRAWS_TOOLTIPS = ('nixos-hyprland-wayland', 'omarchy-hyprland-wayland')
 HELD_SECONDS = 600          # as long as the storage server of the checks holds an upload
 COMPLETE_SECONDS = 1.5      # put.gd says "Upload complete" no longer than that
 SAME_SHAPE = .85    # two pictures of one icon are at least this alike; see _Tooltip.ours
@@ -571,7 +571,7 @@ class _Tooltip:
     def nothing(self):
         ctx = self.ctx
         tray._frame(ctx, 'no-tooltip')
-        if not ctx.desktop.startswith(DRAWS_TOOLTIPS):
+        if ctx.desktop not in DRAWS_TOOLTIPS:
             ctx.blocked('nothing is drawn beside the icon under a resting pointer, and it is not known whether this desktop shows tooltips there')
         ctx.expect(False, 'a tooltip is drawn beside the icon while the pointer rests on it')
 

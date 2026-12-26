@@ -645,7 +645,7 @@ def panel_theme_changed(ctx: Context):
         spec = _omarchy_themes(ctx)
     elif ctx.profile.get('notification_server') == 'budgie-daemon':
         spec = _budgie_styles(ctx)
-    elif 'nixos' in ctx.environment['desktop']:
+    elif ctx.environment['desktop'] == 'nixos-hyprland-wayland':
         spec = _waybar_styles(ctx)
     if not spec:
         ctx.blocked('Profile needs reversible native panelTheme commands and light/dark theme names')

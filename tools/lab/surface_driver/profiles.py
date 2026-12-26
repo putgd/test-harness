@@ -13,6 +13,18 @@ OWN_WINDOWS = ('editor.json', 'history.json', 'settings.json')
 # Hyprland's own profile has the other windows. Settings, History and their dialogs are found there by the same names as on Plasma.
 SETTINGS_AS = {'omarchy-hyprland-wayland': 'kubuntu-kde-wayland'}
 
+# These container images share shell and widget selectors. Each profile supplies
+# its own identity, session, browser and file manager. Never copy a guest's paths.
+CONTAINER_SHELL = {
+    'fedora45-gnome-wayland': 'ubuntu-gnome-wayland',
+    'fedora45-kde-wayland': 'kubuntu-kde-wayland',
+    'neon-unstable-kde-wayland': 'kubuntu-kde-wayland',
+    'nixos-kde-wayland': 'kubuntu-kde-wayland',
+    'fedora44-budgie-wayland': 'fedora-budgie-wayland',
+    'ubuntu-budgie-wayland': 'fedora-budgie-wayland',
+    'ubuntu-budgie-x11': 'fedora-budgie-wayland',
+}
+
 
 def merge(base, fragment):
     result = copy.deepcopy(base)
@@ -45,6 +57,15 @@ def load_profile(desktop, directory=None):
     if Path(desktop).name != desktop:
         raise ValueError('desktop must be an id, not a path')
     value = json.loads((directory / (desktop + '.json')).read_text())
+    if desktop in CONTAINER_SHELL:
+        shell = load_profile(CONTAINER_SHELL[desktop], directory)
+        for key in ('desktop', 'session', 'browser', 'file_manager', 'mcp_python', 'mcp_helper'):
+            shell.pop(key, None)
+        if desktop == 'ubuntu-budgie-x11':
+            # Budgie 10.9 has the same panel and GTK dialogs, but no labwc.
+            for key in ('compositor', 'focus', 'notifications', 'recording', 'known_gaps'):
+                shell.pop(key, None)
+        value = merge(shell, value)
     if desktop == 'nixos-hyprland-wayland':
         # Share the compositor witness and widget selectors. The bar,
         # notification service, browser, file manager and file window belong to the guest.
