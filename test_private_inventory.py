@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 from tools.lab.map_suite import suite
 from tools.lab.surface_driver import collect, gate, inventory, inventory_trial, run
-from tools.lab.surface_driver.api import Recipe, RecipeBlocked
+from tools.lab.surface_driver.api import Recipe, RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver.fixtures import recordings
 from tools.lab.surface_driver.catalog import Catalog
 from tools.lab.surface_driver.context import DriverContext
 from tools.lab.surface_driver.redact import Sensitive
@@ -97,7 +98,7 @@ class InventoryTests(unittest.TestCase):
                 row['controls'] = stem + '.controls.json'
             return row
 
-        roots = sorted(inventory.REQUIRED | {MENU, 'other-page'})
+        roots = sorted(inventory.REQUIRED | {MENU, 'other-page', '30-review'})
         captures = [shot(name) for name in roots] + [shot('history-remote-groups', False)]
         for stem in roots:
             pair(stem)
@@ -325,6 +326,19 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(full.reference(ADVANCED), image)
         self.assertEqual(suite.catalog('full', 'a' * 40, self.directory), self.directory)
 
+    def test_review_fixtures_use_only_the_verified_controls(self):
+        ctx = self.context(self.load())
+        scope = Mock(ctx=ctx)
+        (self.directory / '30-review.controls.json').write_bytes(b'invalid after verification')
+        recordings.review_catalog(scope, '30-review')
+        self.assertEqual(ctx._captures, {'review': '30-review'})
+        controls = recordings.controls(scope)
+        controls.controls.append(control('unexpected'))
+        self.assertEqual(recordings.controls(scope).controls, [])
+        del ctx.catalog.inventories['30-review']
+        with self.assertRaisesRegex(RecipeBlocked, 'inventory missing'):
+            recordings.controls(scope)
+
     def test_state_selection_never_grants_pixels(self):
         ctx = self.context(self.load())
         ctx.use_catalog('settings', ADVANCED)
@@ -353,13 +367,19 @@ class InventoryTests(unittest.TestCase):
             except RecipeBlocked:
                 pass
 
+        def downstream(context):
+            caught(context)
+            raise RecipeFailed('downstream assertion')
+
         fake = Mock(catalog=self.load(), target=None, frames=[], reviews=[], notes=[], proved=[])
         env = dict(desktop='kubuntu-kde-wayland', package='deb', host='container', placement='native',
                    destination='local', build='a' * 40)
         with patch.object(run, 'shell_check', return_value=None), patch.object(run, 'write_receipts'), \
                 patch.object(run, '_cleanup_fixtures', return_value=([], None)), patch.object(run, 'finish_evidence'):
-            rows = run._run_recipes(fake, [Recipe((), caught)], env, self.root, None, self.root / 'coverage.json', [])
-        self.assertEqual([r.functional for r in rows], ['blocked'])
+            for fn in (caught, downstream):
+                fake.catalog = self.load()
+                rows = run._run_recipes(fake, [Recipe((), fn)], env, self.root, None, self.root / 'coverage.json', [])
+                self.assertEqual([r.functional for r in rows], ['blocked'])
 
     def test_exact_private_scope_even_with_matching_proof(self):
         for key, value in dict(side='before', tag='v26.1226.51', package='rpm', asset='other.deb', mode='full',

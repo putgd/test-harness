@@ -1,5 +1,6 @@
 """Fresh production captures of the existing visible cover_player pattern."""
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
@@ -543,7 +544,7 @@ def keep_source(ctx, identity):
 
 def review_catalog(scope, name):
     ctx=scope.ctx
-    if hasattr(ctx,'catalog') and (ctx.catalog.directory/(name+'.controls.json')).is_file():
+    if hasattr(ctx,'catalog') and name in ctx.catalog.inventories:
         ctx.use_catalog('review',name)
 
 
@@ -659,9 +660,9 @@ def recording(scope, *, automatic=False, seconds=6):
 
 
 def controls(scope):
-    path=scope.ctx.catalog.directory/'30-review.controls.json'
-    if not path.is_file():raise RecipeBlocked('current-build review controls inventory missing',issue=672)
-    return Fixture(json.loads(path.read_text()))
+    review=scope.ctx.catalog.inventories.get('30-review')
+    if review is None:raise RecipeBlocked('current-build review controls inventory missing',issue=672)
+    return Fixture(deepcopy(review))
 
 
 def copy_recording(scope):

@@ -762,8 +762,8 @@ def _run_recipes(context, recipes, environment, out, campaign, coverage, termina
         # A recipe or cleanup handler may have caught the original refusal.
         if getattr(getattr(context, 'catalog', None), 'inventory_refused', False) is True:
             cleanup_block = 'private inventory cannot satisfy the requested catalog operation'
-            if functional == 'passed':
-                functional, failure, cause = 'blocked', cleanup_block, 'blocked'
+            if functional == 'passed' or cause == 'outcome':
+                functional, failure, cause, issue = 'blocked', cleanup_block, 'blocked', None
         context.evidence.command('recipe-output', {'stdout': stdout.getvalue(), 'stderr': stderr.getvalue()})
         if cleanup:
             cleanup_failure = 'fixture cleanup failed: ' + '; '.join(cleanup)
