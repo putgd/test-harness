@@ -1,0 +1,17 @@
+name: Harness contracts
+on:
+  pull_request:
+  push:
+    branches: [trunk]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the desktop bundle, recipe inventory and map export
+        run: python3 -B -m unittest test_bundle test_suite_plan test_map_export
