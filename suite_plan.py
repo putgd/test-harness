@@ -190,19 +190,22 @@ def _rotation(pools, actions, limit):
     """
     nights = range(math.ceil(max(map(len, pools.values())) / limit))
     rows = {d: [[] for _ in nights] for d in pools}
-    names = [set() for _ in nights]
+    names = [Counter() for _ in nights]
     covered = [set() for _ in nights]
     eligible = defaultdict(list)
     for desktop in sorted(pools):
         for name in pools[desktop]:
             eligible[name].append(desktop)
 
+    loads = [0 for _ in nights]
+
     def gain(i, name):
         return len(actions[name] - covered[i]), name not in names[i]
 
     def add(d, i, name):
         rows[d][i].append(name)
-        names[i].add(name)
+        names[i][name] += 1
+        loads[i] += 1
         covered[i].update(actions[name])
 
     def make_room(d, night, name):
@@ -212,10 +215,14 @@ def _rotation(pools, actions, limit):
             if name in names[i]:
                 continue
             for other in reversed(rows[d][i]):
-                if other not in names[night] and actions[other].isdisjoint(covered[night]):
+                # A duplicate can move without losing its action on this night.
+                if names[i][other] > 1 or (other not in names[night] and actions[other].isdisjoint(covered[night])):
                     rows[d][i].remove(other)
-                    names[i] = {n for batches in rows.values() for n in batches[i]}
-                    covered[i] = {a for n in names[i] for a in actions[n]}
+                    names[i][other] -= 1
+                    loads[i] -= 1
+                    if not names[i][other]:
+                        del names[i][other]
+                        covered[i] = {a for n in names[i] for a in actions[n]}
                     add(d, night, other)
                     return i
         return night
@@ -232,7 +239,7 @@ def _rotation(pools, actions, limit):
         for d in eligible[name]:
             # Keep the first pass contiguous, including the partial last batch.
             choices = [i for i in nights if len(rows[d][i]) < min(limit, len(pools[d]) - i * limit)]
-            night = max(choices, key=lambda i: (gain(i, name), -len(rows[d][i]), -len(covered[i])))
+            night = max(choices, key=lambda i: (gain(i, name), -len(rows[d][i]), -loads[i], -len(covered[i])))
             if name in names[night]:
                 night = make_room(d, night, name)
             add(d, night, name)

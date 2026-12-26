@@ -209,6 +209,15 @@ class SuitePlanTests(unittest.TestCase):
         self.assertEqual(expected, planner.plan(MINT, 'nightly', 'replay'))
         self.assertEqual(planner.plan(MINT, 'nightly', '007'), planner.plan(MINT, 'nightly', '7'))
 
+    def test_more_desktops_than_nights_can_share_redundant_slots(self):
+        for desktops, recipes, limit in ((4, 3, 1), (19, 42, 3)):
+            pool = [str(i) for i in range(recipes)]
+            rows = planner._rotation({str(d): pool for d in range(desktops)}, {n: {n} for n in pool}, limit)
+            for cycle in rows.values():
+                self.assertCountEqual([n for batch in cycle for n in batch], pool)
+            for night in zip(*rows.values()):
+                self.assertEqual({n for batch in night for n in batch}, set(pool))
+
     def test_nightly_spare_slots_prefer_new_actions_then_new_recipes(self):
         pools = {'a': ['one'], 'b': ['one', 'two', 'three', 'four', 'five']}
         actions = {'one': {'x'}, 'two': {'x'}, 'three': {'y'}, 'four': {'z'}, 'five': {'w'}}
