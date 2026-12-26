@@ -986,10 +986,10 @@ def main(argv=None):
             environment['placement_details']['boat_cli'] = args.boat_cli
         guard_target(args,target)
         from tools.lab.surface_driver import editor_input
-        if (target.physical or args.host == 'container') and any(r.name == editor_input.RECIPE for r in recipes):
-            if len(recipes) != 1 or args.recipes != editor_input.RECIPE:
+        if (target.physical or args.host == 'container') and any(r.name in editor_input.RECIPES for r in recipes):
+            if len(recipes) != 1 or args.recipes != recipes[0].name:
                 raise RecipeBlocked('held editor gestures need their own named job')
-            editor_input.guard(args, target)
+            editor_input.guard(args, target, args.recipes)
         from tools.lab.surface_driver.fixtures import checks_links
         local_browser = args.host == 'container' or args.placement == 'native' or args.recipes == checks_links.ABOUT
         if local_browser and any(r.name in checks_links.RECIPES for r in recipes):
@@ -1004,6 +1004,11 @@ def main(argv=None):
                 if args.recipes != checks_keyring.RECIPE:
                     raise RecipeBlocked('the locked keyring needs a checks job of its own')
                 checks_keyring.guard(args, target)
+            if any(r.name == 'settings.shortcut_refresh' for r in recipes):
+                from tools.lab.surface_driver.fixtures import shortcut_x11
+                if len(recipes) != 1 or args.recipes != shortcut_x11.REFRESH:
+                    raise RecipeBlocked('Check again needs its own named job')
+                shortcut_x11.admit(args, target)
         authorized=True
         environment['placement_details'].update(run_id=target.info['id'],lab_profile=target.info['profile'],
                                                  run_directory=str(target.run),session_root=target.root,socket=target.socket,

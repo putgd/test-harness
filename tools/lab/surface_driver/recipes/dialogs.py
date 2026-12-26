@@ -97,11 +97,27 @@ def _ready(ctx, inspect, backend, mode):
                         str(state.get('fallbackReason')), issue=671)
     ctx.expect(state['mode'] == mode, 'chooser has the requested mode')
     if backend == 'portal':
+        spec = {'title': '^' + re.escape(state['title']) + '$', 'owned': False}
+        if ctx.profile.get('session') == 'x11' and ctx.host == 'container':
+            service = {('kubuntu-kde-x11', 'dialogs.portal_portal'): 'kde',
+                       ('ubuntu-budgie-x11', 'dialogs.editor_save_copy_portal'): 'gtk'}.get((ctx.desktop, ctx.recipe.name))
+            if service:
+                parent = re.fullmatch(r'x11:([0-9a-fA-F]+)', state.get('parentWindow') or '')
+                if not parent or not int(parent[1], 16):
+                    ctx.blocked('The portal request has no X11 parent window')
+                spec['x11_portal'] = dict(service=service, parent=str(int(parent[1], 16)), title=state['title'])
+
         def drawn():
             current = inspect()
             if current.get('backend') != backend:
                 ctx.blocked('Portal changed backend before becoming ready; fallbackReason=' +
                             str(current.get('fallbackReason')), issue=671)
+            if 'x11_portal' in spec:
+                if not current.get('open') or any(current.get(k) != state.get(k) for k in
+                                                  ('parentWindow', 'title', 'mode', 'dialog', 'operationId')):
+                    ctx.blocked('The X11 portal request changed before the chooser was ready')
+                windows = ctx.windows(spec)
+                return windows if len(windows) == 1 and windows[0].get('x11_portal') else None
             scope = ctx.profile['dialogs']['backends'][backend].get('accessible', {})
             nodes = ctx.accessible({**scope, 'name': current['title'], 'owned': False,
                                     'visible': True, 'showing': True})
@@ -114,14 +130,16 @@ def _ready(ctx, inspect, backend, mode):
             # KDE's folder chooser is listed twice: the window, and Qt's own empty one that is never on screen.
             top = [node for node in top if node.get('rect')] or top
             return top if len(top) == 1 else None
-        top = ctx.wait(drawn, 'desktop chooser top-level is accessible and drawn')
+        top = ctx.wait(drawn, 'desktop chooser top-level is accessible and drawn' +
+                       (' with verified X11 ownership, stacking and focus' if 'x11_portal' in spec else ''))
         # Desktop-owned portal windows are outside the private app family.
         # Bind the input guard to the observed chooser title and process, never
         # the obscured Settings/History owner behind the modal window.
         identity = {'name': state['title'], 'pid': top[0]['pid'], 'owned': False}
         ctx.profile['dialogs']['portal_identity'] = identity
-        spec = {'title': '^' + re.escape(state['title']) + '$', 'owned': False}
-        if ctx.profile['dialogs']['backends']['portal'].get('geometry_accessible', True):
+        if 'x11_portal' in spec:
+            spec['x11_portal']['pin'] = [top[0]['pid'], top[0]['window_id']]
+        elif ctx.profile['dialogs']['backends']['portal'].get('geometry_accessible', True):
             spec['accessible'] = identity
         ctx.profile.setdefault('windows', {})['portalFileDialog'] = spec
         geometry = ctx.geometry('portalFileDialog')

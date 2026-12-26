@@ -1137,27 +1137,43 @@ class BufferNotReady(RuntimeError):
     """AT-SPI may see a new or resized window before it submits its first matching buffer."""
 
 
+def qt_buffer_key(windows, wid):
+    """The live labwc handle must identify just one app ID and title, and vice versa."""
+    matches = [w for w in windows if w['id'] == wid]
+    if len(matches) != 1 or matches[0]['minimized'] or not matches[0]['title']:
+        raise RuntimeError('Qt toplevel is gone or minimized')
+    app_id, current = matches[0]['wm_class'], matches[0]['title']
+    if sum(w['wm_class'] == app_id and w['title'] == current for w in windows) != 1:
+        raise RuntimeError('no unique Qt toplevel for the committed buffer')
+    return app_id, current
+
+
 def window_pixels(compositor, wid, pid, size, title=None):
     """Independent content of this toplevel. Never use a crop of the outputs as its own witness."""
+    return window_pixels_with_key(compositor, wid, pid, size, title)[0]
+
+
+def window_pixels_with_key(compositor, wid, pid, size, title):
+    """grim captures by handle. For Qt buffers also recheck the key after reading the display."""
     if not compositor.get('qt_buffers'):
-        return grim(wid)
+        return grim(wid), None
     import socket
-    if not wid or not owned(pid) or 'putgd-ui' not in executable(pid):
+    if not wid or not owned(pid):
         raise RuntimeError('labwc has no window capture and this is not the private Qt client')
-    windows = toplevel_pixel_windows(compositor)['windows']
-    matches = [w for w in windows if w['id'] == wid and w['wm_class'] == 'putgd-ui' and not w['minimized']]
-    if len(matches) != 1 or not matches[0]['title']:
-        raise RuntimeError('Qt toplevel is gone or minimized')
-    current = matches[0]['title']
+    app_id, current = qt_buffer_key(toplevel_pixel_windows(compositor)['windows'], wid)
+    if app_id not in ('putgd-ui', 'putgd-record') or app_id not in executable(pid):
+        raise RuntimeError('labwc toplevel does not name the private Qt client')
+    # Review and its confirmation belong to the recording helper. Its name
+    # alone (which could come from argv) does not identify the installed binary.
+    if app_id == 'putgd-record' and not verified_helper_process(pid, ('putgd-record',)):
+        raise RuntimeError('labwc recording helper does not match the installation receipt')
     if title and current not in (title, title + ' — put.gd'):
         raise RuntimeError('Qt toplevel title changed')
-    if sum(w['wm_class'] == 'putgd-ui' and w['title'] == current for w in windows) != 1:
-        raise RuntimeError('no unique Qt toplevel for the committed buffer')
     try:
         with socket.socket(socket.AF_UNIX) as peer:
             peer.settimeout(3)
             peer.connect(os.path.join(os.environ['XDG_RUNTIME_DIR'], 'pixels'))
-            peer.sendall(json.dumps([pid, current]).encode() + b'\n')
+            peer.sendall(json.dumps([pid, app_id, current]).encode() + b'\n')
             with peer.makefile('rb') as reply:
                 data = reply.read(4096 * 4096 * 3 + 64)
     except OSError:
@@ -1167,7 +1183,7 @@ def window_pixels(compositor, wid, pid, size, title=None):
     image = parse_ppm(data)
     if image[:2] != size:
         raise BufferNotReady('committed Qt window does not match its accessible size')
-    return image
+    return image, (app_id, current)
 
 
 def _detail(data):
@@ -1618,17 +1634,20 @@ def toplevel_pixels_foreground(compositor, target, point, attempts=3, display=No
             time.sleep(.2)
         size = (target.get('width'), target.get('height'))
         try:
-            window = window_pixels(compositor, wid, target.get('pid'), size, target.get('name'))
+            window, key = window_pixels_with_key(compositor, wid, target.get('pid'), size, target.get('name'))
         except BufferNotReady as error:
             reason = str(error)
             continue
         screen = display_screen(display) if display else grim()
         try:
-            me = next(w for w in toplevel_pixel_windows(compositor)['windows'] if w['id'] == wid)
+            listed = toplevel_pixel_windows(compositor)['windows']
+            me = next(w for w in listed if w['id'] == wid)
         except StopIteration:
             reason = 'the compositor no longer lists the window'
             continue
         try:
+            if key and qt_buffer_key(listed, wid) != key:
+                raise RuntimeError('Qt toplevel identity changed during the display read')
             if window[:2] == (1, 1) or (compositor.get('popups_in_captures') and window[:2] != size
                                         and rule_rect(compositor, me['title'], me['wm_class'], size)):
                 # A dialog labwc captures as 1x1: its own pixels come from its parent's capture.
@@ -2570,7 +2589,7 @@ def x11_windows(query):
             # frame a second time (native decorated dialogs land 1x title bar
             # low). xwininfo reports the server's absolute client origin.
             info = xwininfo(wid)
-            if query.get('selector_screens') and not info['viewable']:
+            if (query.get('selector_screens') or 'x11_portal' in query) and not info['viewable']:
                 continue  # Root enumeration also includes not-yet-mapped covers.
             values = {'X': info['x'], 'Y': info['y'], 'WIDTH': info['width'], 'HEIGHT': info['height']}
             state = xprop(wid, '_NET_WM_STATE')
@@ -2595,7 +2614,39 @@ def x11_windows(query):
                                  fullscreen='_NET_WM_STATE_FULLSCREEN' in state)
         except (subprocess.CalledProcessError, ValueError, OSError):
             continue  # A window can close during observation.
+    if 'x11_portal' in query:
+        return x11_portal_windows(found, query['x11_portal'])
     return found
+
+
+def x11_portal_windows(found, request):
+    """Wait for the desktop to focus its own chooser. Never activate it over another client."""
+    if len(found) != 1:
+        return []
+    window, parent = found[0], request['parent']
+    pid, wid = window['pid'], window['window_id']
+    if 'pin' in request and request['pin'] != [pid, wid]:
+        raise RuntimeError('The X11 portal window changed before input')
+    if (not _real_pid(pid) or window['name'] != request['title'] or window['override_redirect']
+            or window['states']['minimized'] or not window['states']['active']):
+        return []
+    transient = run('xprop', '-id', wid, 'WM_TRANSIENT_FOR')
+    link = re.fullmatch(r'WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)', transient)
+    if (not link or str(int(link[1], 16)) != parent
+            or not owned(int(run('xdotool', 'getwindowpid', parent)))
+            or pid != sender_pid('org.freedesktop.impl.portal.desktop.' + request['service'])):
+        raise RuntimeError('The X11 chooser does not belong to this portal request')
+    window = dict(window, x11_portal=True)
+    if 'pin' not in request:
+        # KDE can also expose an empty Qt dialog. Count only drawn application
+        # children of the actual backend, without walking its file list.
+        nodes = accessible({'pid': pid, 'name': glob_escape(window['name']), 'owned': False,
+                            'visible': True, 'showing': True}, toplevel=True, detail=False)
+        top = [n for n in nodes if n['role'] in ('dialog', 'file chooser', 'frame')
+               and n.get('rect') and min(n['rect'][2:]) > 0]
+        if len(top) != 1 or not x11_foreground({'geometry': window})['ok']:
+            return []
+    return [window]
 
 
 def own_windows():
@@ -2907,6 +2958,11 @@ def x11_foreground(query):
     ok = active == wid and wid in stack and not obstruction
     if popup_ok and not obstruction:
         ok = True
+    if ok and target.get('x11_portal'):
+        focus = x11_focus_owner()
+        ok = (not popup and active == wid and active_window.get('pid') == target['pid']
+              and active_window.get('name') == target['name'] and focus not in ('0', '1')
+              and (focus == wid or wid in x11_ancestors(focus)))
     obscurer = obstruction or (active_window if active != wid else {})
     if point:
         hit = x11_hit(point)
