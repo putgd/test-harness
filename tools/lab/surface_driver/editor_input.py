@@ -1,0 +1,291 @@
+"""One complete editor gesture on the X server of a dedicated Mint checks job."""
+from contextlib import contextmanager
+import ctypes as c
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import time
+
+from tools.lab import desktop_input
+from . import probe
+from .api import DriverFailed, RecipeBlocked, Stopped
+from .critical import armed, critical, entry
+from .fixtures.checks_keyring import check_profile, guard_job, require
+
+RECIPE = 'editor.held_modifiers'
+DESKTOP = 'mint-cinnamon-x11'
+_KEYS = {'Ctrl': (b'Control_L', 4), 'Shift': (b'Shift_L', 1), 'Space': (b'space', 0)}
+_WHEEL, _LEFT = 4, 1
+
+
+def guard(run, target):
+    """Check the read-only, single-recipe pod settings before startup and before input."""
+    require(run.desktop == DESKTOP and not getattr(run, 'guest', None) and not getattr(run, 'boat_id', None)
+            and not getattr(run, 'profiles', None) and not getattr(run, '_live_admitted', False)
+            and callable(getattr(target, '_verify_endpoints', None)),
+            'held editor input requires the stock Mint checks job')
+    guard_job(run, target, RECIPE)
+    require(os.environ.get('XDG_SESSION_TYPE') == 'x11' and not os.environ.get('WAYLAND_DISPLAY')
+            and os.environ.get('XDG_CURRENT_DESKTOP') in ('X-Cinnamon', 'Cinnamon')
+            and os.environ.get('DISPLAY') in (':0', ':0.0')
+            and os.environ.get('QT_QPA_PLATFORM') in (None, '', 'xcb'),
+            'held editor input needs a local Cinnamon X11 display')
+    target._verify_endpoints()
+
+
+def _session(ctx):
+    guard(ctx, ctx.target)
+    identity = ctx.environment.get('target', {})
+    release = identity.get('os', {})
+    require(ctx.recipe.name == RECIPE and ctx.recipe.needs == ('image',)
+            and ctx.recipe.destinations == ('local',) and ctx.target._created_root
+            and ctx.profile.get('desktop') == DESKTOP and not ctx.profile.get('guest')
+            and ctx.profile.get('session') == identity.get('session_type') == 'x11'
+            and identity.get('desktop') == os.environ['XDG_CURRENT_DESKTOP']
+            and identity.get('hostname') == os.uname().nodename
+            and release.get('ID') == 'linuxmint' and release.get('VERSION_ID') == '22.3'
+            and ctx.profile.get('focus', {}).get('backend') == 'ewmh'
+            and len(ctx.profile.get('screens', [])) <= 1
+            and not (ctx._input_poisoned or ctx._press_open or ctx._held_codes or ctx._popup),
+            'the private Mint X11 editor input session could not be verified')
+    check_profile(ctx)
+    profile, image = ctx.fixture('app-profile'), ctx.fixture('image')
+    require(profile.private is True and profile.isolated is True and profile.root == ctx._fixture_manager.scope.root
+            and image.synthetic is True and (image.width, image.height) == (640, 320),
+            'expected the isolated editor and its synthetic image')
+
+
+def prepare(ctx):
+    _session(ctx)
+    with _display() as device:
+        device.check()
+    ctx.environment['placement_details']['editor_gesture_backend'] = 'XTEST'
+
+
+def _canvas(ctx, path, space):
+    require(ctx._current_window == 'editor' and ctx._input_head == 0, 'expected the editor on the only display')
+    window = ctx.geometry('editor')
+    require(window.get('states', {}).get('active') is True and not window.get('override_redirect')
+            and window.get('coordinate_space') == 'framebuffer' and window['scale'] == 1
+            and window.get('pid') and window.get('window_id') and window['head'] == 0,
+            'expected an active native editor')
+    canvas = ctx._live_control('text:Image being edited', 'editor', window, [])
+    require(canvas.get('owned') is True and canvas.get('pid') == window['pid']
+            and canvas.get('window') == window['name'] and not canvas.get('popup')
+            and canvas.get('coordinate_space') == 'desktop'
+            and (not space or canvas.get('states', {}).get('focused') is True),
+            'expected the owned canvas and, for Space, its keyboard focus')
+    x, y, width, height = canvas['rect']
+    w, h = ctx._dimensions(0)
+    for a, b in path:
+        require(type(a) is type(b) is int and 0 <= a < w and 0 <= b < h
+                and x <= a < x + width and y <= b < y + height,
+                'the editor gesture leaves the live canvas')
+        try:
+            ctx._guard(window='editor', geometry=window, point=(a, b), looks_only=True)
+        except Stopped:
+            raise
+        except DriverFailed as error:
+            raise RecipeBlocked('the editor input point is obscured') from error
+    return window['pid'], window['window_id'], canvas['rect']
+
+
+def _owned_server(fd):
+    # A loopback VNC listener does not by itself identify the X server.
+    with socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        pid, uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    # Mint starts the dummy server as a system unit, separate from the lab
+    # user's Cinnamon session. Match the connected peer to that exact unit
+    # in the pod's PID namespace. The unprivileged driver cannot read a
+    # root process's /proc/PID/exe or namespace symlinks.
+    why = 'expected the local Mint dummy Xorg service'
+    require(pid > 1 and uid == 0, why)
+    main = subprocess.check_output(
+        ['/usr/bin/systemctl', '--system', 'show', '-p', 'MainPID', '--value', 'lab-xorg.service'],
+        env={'PATH': '/usr/bin:/bin'}, timeout=4, stderr=subprocess.DEVNULL)
+    require(main.strip() == str(pid).encode(), why)
+    expected = (b'/usr/lib/xorg/Xorg :0 -config /etc/X11/xorg-lab.conf -noreset '
+                b'-nolisten tcp -logfile /var/log/Xorg.0.log')
+    require((Path('/proc') / str(pid) / 'cmdline').read_bytes() == b'\0'.join(expected.split()) + b'\0', why)
+
+
+@contextmanager
+def _display():
+    try:
+        device = _Display()
+        try:
+            device.bind()
+            yield device
+        finally:
+            device.close()
+    except (desktop_input.NoInput, OSError, AttributeError, ValueError, subprocess.SubprocessError) as error:
+        raise RecipeBlocked('could not verify the Mint XTEST connection or input') from error
+
+
+class _Display(desktop_input.X11):
+    """Query focus, key bitmap, pointer and button/modifier masks on the sending connection."""
+
+    def bind(self):
+        x, d = self.x11, self.display
+        _owned_server(x.XConnectionNumber(d))
+        x.XDefaultRootWindow.restype = c.c_ulong
+        self.root = x.XDefaultRootWindow(d)
+        require(x.XScreenCount(d) == 1 and self.test.XTestQueryExtension(d, *(c.byref(c.c_int()) for _ in range(4))),
+                'expected one X screen with XTEST')
+        self.codes = {name: x.XKeysymToKeycode(d, c.c_ulong(x.XStringToKeysym(symbol)))
+                      for name, (symbol, _) in _KEYS.items()}
+        require(all(self.codes.values()) and len(set(self.codes.values())) == len(_KEYS),
+                'the editor keys are missing or ambiguous')
+        self.focus = self.frame = None
+
+    def editor(self, wid):
+        chain = probe.x11_ancestors(wid)
+        require(len(chain) >= 2 and int(chain[-1]) == self.root, 'the editor has no verified X frame')
+        self.focus, self.frame = int(wid), int(chain[-2])
+
+    def check(self, point=None, key=None, button=None):
+        x, d = self.x11, self.display
+        keys, focus = (c.c_ubyte * 32)(), c.c_ulong()
+        root, child, mask = c.c_ulong(), c.c_ulong(), c.c_uint()
+        px, py, wx, wy = (c.c_int() for _ in range(4))
+        require(x.XQueryKeymap(d, keys) and x.XGetInputFocus(d, c.byref(focus), c.byref(c.c_int()))
+                and x.XQueryPointer(d, c.c_ulong(self.root), c.byref(root), c.byref(child),
+                                    c.byref(px), c.byref(py), c.byref(wx), c.byref(wy), c.byref(mask)),
+                'the X server did not report input state')
+        expected = 0 if key is None else 1 << self.codes[key]
+        wanted = 0 if key is None else _KEYS[key][1]
+        if button:
+            wanted |= 1 << (7 + button)
+        require(root.value == self.root and int.from_bytes(bytes(keys), 'little') == expected and mask.value == wanted,
+                'unexpected key, modifier or pointer button state')
+        require(self.focus is None or focus.value == self.focus, 'the editor lost X keyboard focus')
+        require(point is None or ((px.value, py.value) == point and child.value == self.frame),
+                'the pointer did not reach the editor frame')
+
+    def move(self, point):
+        require(self.test.XTestFakeMotionEvent(self.display, 0, *point, c.c_ulong(0)), 'XTEST motion refused')
+
+    def send(self, control, down):
+        if isinstance(control, str):
+            event, code = self.test.XTestFakeKeyEvent, self.codes[control]
+        else:
+            event, code = self.test.XTestFakeButtonEvent, control
+        require(event(self.display, code, int(down), c.c_ulong(0)), 'XTEST input refused')
+
+    def flush(self):
+        self.x11.XFlush(self.display)
+
+
+def _press(device, pending, control):
+    pending.append(control)  # Even a dispatch that raises might have reached the server.
+    device.send(control, True)
+
+
+def _stroke(device, pending, key, path):
+    """No arbitrary callback or second transport while a key is down."""
+    start = path[0]
+    if key:
+        _press(device, pending, key)
+        device.check(start, key)
+    if len(path) == 1:
+        for _ in range(2):
+            device.check(start, key)
+            _press(device, pending, _WHEEL)
+            device.check(start, key, _WHEEL)
+            device.send(_WHEEL, False)
+            device.check(start, key)
+            pending.pop()
+            time.sleep(.025)
+    else:
+        _press(device, pending, _LEFT)
+        device.check(start, key, _LEFT)
+        time.sleep(.1)  # As in DriverContext._drag_motion, let Qt consume the press.
+        previous = start
+        for step in range(1, 13):
+            point = tuple(round(a + (b - a) * step / 12) for a, b in zip(*path))
+            device.check(previous, key, _LEFT)
+            device.move(point)
+            device.check(point, key, _LEFT)
+            previous = point
+            time.sleep(.025)
+        device.send(_LEFT, False)
+        device.check(previous, key)
+        pending.pop()
+    if key:
+        device.send(key, False)
+        device.check(path[-1])
+        pending.pop()
+
+
+@entry
+def _release(ctx, device, pending):
+    # Queue every possible up in reverse order before waiting for any reply.
+    with critical(ctx.review, label='editor input release'):
+        failure = None
+        for control in reversed(pending):
+            try:
+                device.send(control, False)
+            except BaseException as error:
+                # Retry an uncertain up, but never skip the other release or resume input.
+                failure = error
+                try:
+                    device.send(control, False)
+                except BaseException:
+                    pass
+        device.flush()
+        if failure is not None:
+            if not isinstance(failure, Exception):
+                raise failure
+            raise RecipeBlocked('an editor input release could not be dispatched') from failure
+
+
+def _perform(ctx, device, key, path):
+    pending = []
+    with armed(ctx.review):
+        ctx._input_poisoned = True
+        try:
+            _stroke(device, pending, key, path)
+        finally:
+            _release(ctx, device, pending)
+            device.check()
+            ctx.note('XTEST editor buttons, keys and modifiers released')
+        device.check(path[-1])
+        ctx._input_poisoned = False
+
+
+def deliver(ctx, op, key, path, modified):
+    """A complete Ctrl-wheel or left drag, including its otherwise identical red control."""
+    _session(ctx)
+    require(op and op == ctx._editor == ctx._ids.get('editor') and (key, len(path)) in {
+        ('Ctrl', 1), ('Ctrl', 2), ('Shift', 2), ('Space', 2)}
+        and (modified is True or (modified is False and ctx.red is True)),
+        'unexpected editor operation or gesture')
+    owner = _canvas(ctx, path, key == 'Space')
+    _, wid, rect = owner
+    state = ctx.call('editor.inspect', {'id': op})
+    tool = state['view']['tool']
+    require(state['phase'] == 'editing' and state['view']['canvasSize'] == rect[2:]
+            and (tool in ('redact', 'blur', 'rectangle', 'highlight') if key == 'Shift' else tool == 'rectangle'),
+            'the live editor tool or canvas changed before input')
+    label = f'{key}-wheel' if len(path) == 1 else f'{key}-drag-{tool}'
+    if not modified:
+        label += '-control'
+    ctx.frame('before-' + label, window='editor')
+    try:
+        with _display() as device:
+            device.editor(wid)
+            device.check()
+            device.move(path[0])
+            device.check(path[0])
+            require(_canvas(ctx, path, key == 'Space') == owner, 'the editor canvas moved before the gesture')
+            ctx.note(f'XTEST {label} on canvas {rect}, path {path}')
+            device.check(path[0])
+            _perform(ctx, device, key if modified else None, path)
+        require(_canvas(ctx, path, False) == owner, 'the editor canvas changed during the gesture')
+    except BaseException:
+        ctx._input_poisoned = True
+        raise
+    action = 'two button 4 notches' if len(path) == 1 else 'left button and 12 motions'
+    ctx.note(f'XTEST {label} verified focus, key state, {action} and final position')

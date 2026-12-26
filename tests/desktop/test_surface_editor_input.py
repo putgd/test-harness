@@ -1,0 +1,295 @@
+"""Offline checks of the Mint gesture boundary. No live X connection or input."""
+from contextlib import nullcontext
+import json
+import os
+from pathlib import Path
+import signal
+import struct
+import tempfile
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, call, patch
+
+from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
+from tools.lab.surface_driver import editor_input as held, run
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, Stopped
+from tools.lab.surface_driver.context import DriverContext
+from tools.lab.surface_driver.fixtures import checks_keyring
+from tools.lab.surface_driver.recipes import editor
+
+DRAG = ((320, 160), (380, 200))
+WHEEL = ((260, 130),)
+
+
+class Admission(unittest.TestCase):
+    def test_only_the_exact_dedicated_checks_pod(self):
+        pod = 'checks-abcdef-1234-pod'
+        config = dict(name='container', transport='local', host='127.0.0.1', user='lab', vnc_port=5900)
+        target = NS(placement='native', physical=NS(config=config), _verify_endpoints=Mock(),
+                    run=Path('/unused'), info={'profile': held.DESKTOP})
+        args = NS(desktop=held.DESKTOP, host='container', placement='native', red=False, destination='local')
+        settings = dict(profile=args.desktop, recipes=held.RECIPE, red=False)
+        files = {checks_keyring.MARK: pod, '/etc/resolv.conf': 'search runs.svc.cluster.local',
+                 '/proc/self/mountinfo': 'checked separately'}
+        env = dict(HOME='/home/lab', DBUS_SESSION_BUS_ADDRESS=checks_keyring.BUS,
+                   DISPLAY=':0', XDG_CURRENT_DESKTOP='X-Cinnamon', XDG_SESSION_TYPE='x11')
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch.object(checks_keyring.desktop_lock, 'in_container', return_value=True))
+        self.enterContext(patch.object(checks_keyring, 'check_mounts'))
+        self.enterContext(patch.object(os, 'getuid', return_value=1000))
+        self.enterContext(patch.object(os, 'geteuid', return_value=1000))
+        self.enterContext(patch.object(os, 'uname', return_value=NS(nodename=pod)))
+        exists = self.enterContext(patch.object(os.path, 'lexists', return_value=False))
+        self.enterContext(patch.object(Path, 'read_text', lambda path: json.dumps(settings)
+                                       if str(path) == '/lab-test/settings.json' else files[str(path)]))
+        held.guard(args, target)
+        for gpu in ('intel', 'amd'):
+            with patch.dict(settings, gpu=gpu, collectionSeconds=300):
+                held.guard(args, target)
+        self.assertEqual(target._verify_endpoints.call_count, 3)
+        target._verify_endpoints.reset_mock()
+        for where, key, value in (
+                (settings, 'recipes', '*'), (settings, 'recipes', held.RECIPE + ',editor.undo'),
+                (settings, 'gpu', 'unknown'), (settings, 'collectionSeconds', 1321),
+                (settings, 'red', True), (settings, 'profile', 'ubuntu-gnome-x11'), (settings, 'provider', True),
+                (vars(args), 'host', 'm74'), (vars(args), 'placement', 'guest'), (vars(args), 'guest', 'guest'),
+                (vars(args), 'desktop', 'debian-kde-wayland'), (vars(args), 'destination', 's3'),
+                (vars(args), 'profiles', 'custom'), (vars(target), '_verify_endpoints', None),
+                (vars(target), 'physical', None), (config, 'transport', 'ssh'),
+                (os.environ, 'DISPLAY', 'localhost:1'), (os.environ, 'DISPLAY', ':1'),
+                (os.environ, 'XDG_SESSION_TYPE', 'wayland'),
+                (os.environ, 'WAYLAND_DISPLAY', 'wayland-0'), (os.environ, 'XDG_CURRENT_DESKTOP', 'GNOME'),
+                (files, checks_keyring.MARK, 'other')):
+            with self.subTest(key=key), patch.dict(where, {key: value}), self.assertRaises(RecipeBlocked):
+                held.guard(args, target)
+        for suffix in ('qmp.sock', 'serviceaccount'):
+            exists.side_effect = lambda path: str(path).endswith(suffix)
+            self.assertRaises(RecipeBlocked, held.guard, args, target)
+        target._verify_endpoints.assert_not_called()
+
+    def test_denied_before_desktop_start_even_for_an_interaction_alias(self):
+        for request in (held.RECIPE, 'editor.mouse-square', held.RECIPE + ',editor.undo'):
+            with self.subTest(request=request), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(run, 'Target') as target, patch.object(run, 'guard_target'), \
+                    patch.object(held, 'guard', side_effect=RecipeBlocked('denied job')) as guard:
+                out = Path(folder) / 'out'
+                target.return_value.run = Path(folder)
+                target.return_value.close.return_value = []
+                target.return_value.private_cleanup = 'not-owned-or-retained'
+                target.return_value.buffer_witness = None
+                args = ['--desktop', held.DESKTOP, '--host', 'container', '--placement', 'native',
+                        '--host-profile', 'unused', '--package', 'deb', '--destination', 'local',
+                        '--recipes', request, '--catalog', folder, '--build', 'abcdef012345',
+                        '--out', str(out), '--coverage', str(out / 'coverage.json')]
+                self.assertNotEqual(run.main(args), 0)
+                self.assertEqual(guard.call_count, int(request == held.RECIPE))
+                target.return_value.identity.assert_not_called()
+                target.return_value.start.assert_not_called()
+                target.return_value.capture_image.assert_not_called()
+
+    def test_no_general_host_held_keys(self):
+        ctx = NS(target=NS(physical=object()), _held_codes=[])
+        self.assertRaises(RecipeBlocked, DriverContext.held_keys, ctx, 'Ctrl')
+
+    def test_recheck_requires_the_private_mint_fixture_and_clean_input(self):
+        session = dict(os={'ID': 'linuxmint', 'VERSION_ID': '22.3'}, session_type='x11',
+                       desktop='X-Cinnamon', hostname=os.uname().nodename)
+        profile = dict(desktop=held.DESKTOP, session='x11', focus={'backend': 'ewmh'})
+        fixtures = {'app-profile': NS(root='own', private=True, isolated=True),
+                    'image': NS(synthetic=True, width=640, height=320)}
+        recipe, = run.discover(held.RECIPE)
+        ctx = NS(recipe=recipe, target=NS(_created_root=True), profile=profile, environment={'target': session},
+                 fixture=fixtures.get, _fixture_manager=NS(scope=NS(root='own')),
+                 _input_poisoned=False, _press_open=False, _held_codes=[], _popup=None)
+        with patch.dict(os.environ, XDG_CURRENT_DESKTOP='X-Cinnamon'), patch.object(held, 'guard'), \
+                patch.object(held, 'check_profile'):
+            held._session(ctx)
+            for where, field, value in (
+                    (vars(ctx), 'recipe', run.discover('editor.undo')[0]), (vars(ctx), '_press_open', True),
+                    (vars(ctx), '_input_poisoned', True), (vars(ctx), '_held_codes', ['ctrl']),
+                    (vars(ctx.target), '_created_root', False), (profile, 'guest', 'other'),
+                    (session, 'session_type', 'wayland'), (session['os'], 'ID', 'ubuntu'),
+                    (vars(fixtures['app-profile']), 'root', 'other'), (vars(fixtures['image']), 'synthetic', False)):
+                with self.subTest(field=field), patch.dict(where, {field: value}), self.assertRaises(RecipeBlocked):
+                    held._session(ctx)
+
+    def test_xserver_must_be_local_owned_and_native(self):
+        argv = (b'/usr/lib/xorg/Xorg :0 -config /etc/X11/xorg-lab.conf -noreset -nolisten tcp '
+                b'-logfile /var/log/Xorg.0.log').split()
+        command = b'\0'.join(argv) + b'\0'
+        with patch.object(held.socket, 'fromfd') as connection, patch.object(Path, 'read_bytes', autospec=True) as read, \
+                patch.object(held.subprocess, 'check_output') as service:
+            peer = connection.return_value.__enter__.return_value
+            peer.getsockopt.return_value = struct.pack('3i', 123, 0, 0)
+            service.return_value = b'123\n'
+            read.return_value = command
+            held._owned_server(7)
+            read.assert_called_once_with(Path('/proc/123/cmdline'))
+            self.assertIn('lab-xorg.service', service.call_args.args[0])
+            for pid, uid, main, cmd in ((0, 0, b'0', command), (123, 1000, b'123', command),
+                                        (123, 0, b'124', command), (123, 0, b'123', command.replace(b':0', b':1')),
+                                        (123, 0, b'123', command.replace(b'Xorg', b'Xwayland'))):
+                peer.getsockopt.return_value = struct.pack('3i', pid, uid, 0)
+                service.return_value = main
+                read.return_value = cmd
+                self.assertRaises(RecipeBlocked, held._owned_server, 7)
+
+
+class XState(unittest.TestCase):
+    def test_exact_key_bitmap_modifier_button_focus_and_pointer(self):
+        # Supply replies to the actual reader without constructing a display.
+        device = object.__new__(held._Display)
+        device.root, device.frame, device.focus = 1, 10, 20
+        device.display, device.codes = None, {'Ctrl': 37, 'Space': 65}
+        reply = dict(keys=1 << 37, mask=4 | 256, focus=20, frame=10, point=DRAG[0])
+
+        def keys(_, data):
+            data[:] = reply['keys'].to_bytes(32, 'little')
+            return 1
+
+        def focus(_, wid, revert):
+            wid._obj.value = reply['focus']
+            return 1
+
+        def pointer(_, window, root, child, x, y, wx, wy, mask):
+            root._obj.value, child._obj.value = window.value, reply['frame']
+            x._obj.value, y._obj.value = reply['point']
+            mask._obj.value = reply['mask']
+            return 1
+
+        device.x11 = NS(XQueryKeymap=keys, XGetInputFocus=focus, XQueryPointer=pointer)
+        device.check(DRAG[0], 'Ctrl', 1)
+        for field, value in (('keys', 0), ('keys', (1 << 37) | (1 << 65)), ('mask', 256), ('mask', 4),
+                             ('focus', 21), ('frame', 11), ('point', DRAG[-1])):
+            with self.subTest(field=field), patch.dict(reply, {field: value}), self.assertRaises(RecipeBlocked):
+                device.check(DRAG[0], 'Ctrl', 1)
+        reply.update(keys=1 << 65, mask=0)
+        device.check(DRAG[0], 'Space')
+        self.assertRaises(RecipeBlocked, device.check)
+        reply.update(keys=0)
+        device.check()
+
+
+class Gestures(unittest.TestCase):
+    def setUp(self):
+        self.device = Mock()
+        self.window = dict(pid=100, name='Edit image', window_id='123', states={'active': True},
+                           scale=1, head=0, coordinate_space='framebuffer')
+        self.canvas = dict(pid=100, window='Edit image', owned=True, coordinate_space='desktop',
+                           rect=[100, 100, 600, 300], states={'focused': True})
+        state = dict(phase='editing', view=dict(tool='rectangle', canvasSize=[600, 300]))
+        self.ctx = NS(_editor='op', _ids={'editor': 'op'}, call=Mock(return_value=state),
+                      _current_window='editor', _input_head=0, _input_poisoned=False,
+                      geometry=Mock(return_value=self.window), _dimensions=Mock(return_value=(900, 600)),
+                      _live_control=Mock(return_value=self.canvas), _guard=Mock(), review=Mock(), red=False,
+                      frame=Mock(), note=Mock(), target=NS(physical=object()), host='container',
+                      break_here=Mock(), held_keys=Mock(), scroll=Mock(), drag=Mock())
+        self.session = self.enterContext(patch.object(held, '_session'))
+        self.display = self.enterContext(patch.object(held, '_display', return_value=nullcontext(self.device)))
+        self.enterContext(patch.object(held.time, 'sleep'))
+
+    def test_wheel_and_drags_hold_only_the_named_key_until_after_button_up(self):
+        for key, path in (('Ctrl', WHEEL), ('Space', DRAG), ('Shift', DRAG), ('Ctrl', DRAG)):
+            with self.subTest(key=key, path=path):
+                self.device.reset_mock()
+                seen = Mock()
+                editor._held(self.ctx, 'op', key, lambda: 'view', lambda _: path, seen)
+                seen.assert_called_once_with('view')
+                button, count = (4, 2) if path == WHEEL else (1, 1)
+                self.assertEqual(self.device.send.call_args_list,
+                                 [call(key, True)] + [call(button, True), call(button, False)] * count + [call(key, False)])
+                self.device.check.assert_any_call(path[0], key, button)
+                self.assertEqual(self.device.move.call_count, 1 if path == WHEEL else 13)
+                self.device.move.assert_called_with(path[-1])
+                self.device.check.assert_called_with(path[-1])
+                self.assertFalse(self.ctx._input_poisoned)
+        for legacy in (self.ctx.held_keys, self.ctx.scroll, self.ctx.drag):
+            legacy.assert_not_called()
+
+    def test_control_omits_only_the_key(self):
+        self.ctx.red = True
+        held.deliver(self.ctx, 'op', 'Ctrl', WHEEL, False)
+        self.assertEqual(self.device.send.call_args_list, [call(4, True), call(4, False)] * 2)
+
+    def test_no_motion_on_wrong_editor_unfocused_space_or_outside_point(self):
+        for where, key, value in ((self.window['states'], 'active', False), (self.canvas, 'pid', 101),
+                                  (self.canvas, 'owned', False), (self.canvas['states'], 'focused', False),
+                                  (self.canvas, 'rect', [100, 100, 250, 300]), (vars(self.ctx), '_input_head', 1)):
+            with self.subTest(key=key), patch.dict(where, {key: value}), self.assertRaises(RecipeBlocked):
+                held.deliver(self.ctx, 'op', 'Space', DRAG, True)
+        for args in (('other', 'Space', DRAG, True), ('op', 'Alt', DRAG, True),
+                     ('op', 'Shift', WHEEL, True), ('op', 'Ctrl', DRAG, False)):
+            self.assertRaises(RecipeBlocked, held.deliver, self.ctx, *args)
+        self.ctx._guard.side_effect = DriverFailed('covered')
+        self.assertRaises(RecipeBlocked, held.deliver, self.ctx, 'op', 'Ctrl', WHEEL, True)
+        self.display.assert_not_called()
+
+    def test_no_press_if_window_changes_after_positioning(self):
+        self.ctx.geometry.side_effect = [self.window, dict(self.window, window_id='456')]
+        self.assertRaises(RecipeBlocked, held.deliver, self.ctx, 'op', 'Shift', DRAG, True)
+        self.device.send.assert_not_called()
+        self.assertTrue(self.ctx._input_poisoned)
+
+    def test_interrupted_motion_never_reaches_an_oracle_or_replays(self):
+        self.device.move.side_effect = [None, None, Stopped('deadline')]
+        seen = Mock()
+        with self.assertRaises(Stopped):
+            editor._held(self.ctx, 'op', 'Space', lambda: None, lambda _: DRAG, seen)
+        self.assertEqual(self.device.send.call_args_list, [
+            call('Space', True), call(1, True), call(1, False), call('Space', False)])
+        self.assertTrue(self.ctx._input_poisoned)
+        seen.assert_not_called()
+
+    def test_uncertain_down_and_lost_focus_release_in_reverse_order(self):
+        for key, path, button in (('Ctrl', WHEEL, 4), ('Space', DRAG, 1)):
+            for stage in ('key', 'button', 'focus'):
+                with self.subTest(key=key, stage=stage):
+                    device = Mock()
+                    if stage == 'focus':
+                        device.check.side_effect = lambda point=None, key=None, down=None: held.require(not down, 'focus lost')
+                        error = RecipeBlocked
+                    else:
+                        device.send.side_effect = lambda code, down: self.interrupt(code, down, key if stage == 'key' else button)
+                        error = KeyboardInterrupt
+                    self.assertRaises(error, held._perform, self.ctx, device, key, path)
+                    self.assertEqual(device.send.call_args_list, [call(key, True)] +
+                                     ([] if stage == 'key' else [call(button, True), call(button, False)]) + [call(key, False)])
+                    device.flush.assert_called_once()
+                    self.assertTrue(self.ctx._input_poisoned)
+
+    @staticmethod
+    def interrupt(code, down, which):
+        if code == which and down:
+            raise KeyboardInterrupt
+
+    def test_failed_button_release_does_not_skip_key_release(self):
+        def send(code, down):
+            if code == 1 and not down:
+                raise RecipeBlocked('button release failed')
+        self.device.send.side_effect = send
+        self.assertRaises(RecipeBlocked, held._perform, self.ctx, self.device, 'Space', DRAG)
+        self.device.send.assert_called_with('Space', False)
+        self.device.flush.assert_called_once()
+        self.assertTrue(self.ctx._input_poisoned)
+
+    def test_alarm_during_emergency_button_up_waits_for_key_up_and_flush(self):
+        def alarm(*_):
+            raise Stopped('deadline')
+        def send(code, down):
+            if code == 1 and not down:
+                signal.raise_signal(signal.SIGALRM)
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, alarm))
+        self.device.send.side_effect = send
+        with self.assertRaises(Stopped):
+            with held.armed(self.ctx.review):
+                held._release(self.ctx, self.device, ['Space', 1])
+        self.assertEqual(self.device.method_calls, [call.send(1, False), call.send('Space', False), call.flush()])
+
+    def test_unconfirmed_neutral_state_blocks_further_input(self):
+        def check(point=None, key=None, button=None):
+            if point and key is None:
+                raise RecipeBlocked('stuck key')
+        self.device.check.side_effect = check
+        self.assertRaises(RecipeBlocked, held._perform, self.ctx, self.device, 'Ctrl', WHEEL)
+        self.assertTrue(self.ctx._input_poisoned)
+        self.assertEqual(self.device.send.call_args_list[-2:], [call('Ctrl', False)] * 2)

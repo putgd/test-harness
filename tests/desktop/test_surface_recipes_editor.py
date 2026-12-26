@@ -167,7 +167,8 @@ class Turns(unittest.TestCase):
             keys.append(key)
             yield
             keys.clear()
-        def drag(at):
+        def drag(start, end):
+            self.assertEqual((start, end), ((10, 10), (25, 20)))
             drags.append(bool(keys))
             if keys or not notices:
                 marks.append('second')
@@ -177,8 +178,10 @@ class Turns(unittest.TestCase):
             with editor._claim(self.ctx, NAME, WORDS, None):
                 self.ctx.expect(marks == ['first', 'second'], WORDS)
         self.ctx.held_keys = held_keys
+        self.ctx.target = SimpleNamespace(physical=None)
+        self.ctx.host, self.ctx.drag = 'guest', drag
         with mock.patch.multiple(editor, _inspect=lambda ctx, op: {'shapes': list(marks)}, _undone=lambda ctx: marks.__setitem__(slice(None), ['first'])):
-            editor._held(self.ctx, 'op', 'Ctrl', lambda: None, drag, seen)
+            editor._held(self.ctx, 'op', 'Ctrl', lambda: None, lambda _: ((10, 10), (25, 20)), seen)
         return marks, drags
 
     def test_a_drag_with_a_key_is_first_made_without_it(self):

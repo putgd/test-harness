@@ -17,7 +17,7 @@ from functools import cache
 from pathlib import Path
 
 from tools.lab.map_suite import suite
-from tools.lab.surface_driver import profiles, run
+from tools.lab.surface_driver import editor_input, profiles, run
 from tools.lab.surface_driver.recipes import scroll_pane, shell_window
 from tools.lab.surface_map import automated
 
@@ -79,7 +79,7 @@ UNSAFE = {
     'tray.keyboard_layout_change', 'tray.in_flight_limit', 'tray.locked_session',
     'settings.shortcut_refresh', 'scroll.fractional',
     'scroll.memory', 'text.redact_runaway', 'text.failures', 'text.nothing_on_disk',
-    'editor.held_modifiers', 'editor.ctrl_cursor', 'text.redact_own', 'albums.check_settings',
+    'editor.ctrl_cursor', 'text.redact_own', 'albums.check_settings',
     'outcomes.file_manager_upload',
     'settings_effects.shortcut_chord', 'settings_effects.launch_at_login',
     'settings_effects.package_names', 'settings_effects.package_save',
@@ -132,6 +132,8 @@ def classify(recipe, desktop):
         return 'gated', 'Needs a browser, external site or update service.'
     if {lane, name} & UNSAFE:
         return 'unsafe', 'Session changes, fault injection or resource stress need separate isolation.'
+    if name == editor_input.RECIPE and (desktop != editor_input.DESKTOP or recipe.needs != ('image',)):
+        return 'unsafe', 'Held editor gestures require the synthetic image on a dedicated Mint X11 desktop.'
     if lane == 'text' and action not in {'three_ways', 'copy_image', 'x11_hotkey'}:
         return 'gated', 'Requires a separate review of recognition fixtures and external corpus files.'
     if type(recipe.timeout) not in (float, int) or not 0 < recipe.timeout <= MAX_SECONDS:
@@ -160,6 +162,8 @@ def classify(recipe, desktop):
     made_for = getattr(recipe.function, 'made_for', None)
     if made_for and not made_for(desktop, None):
         return 'gated', 'Requires another desktop or a specific package not fixed by this plan.'
+    if name == editor_input.RECIPE:
+        return 'local', 'Exact name only in a dedicated Mint X11 checks job, excluded from rotation.'
     return 'local', 'Ordinary run using private fixtures on one disposable desktop.'
 
 
@@ -187,7 +191,8 @@ def _rank(desktop, value):
 
 @cache
 def _pool(desktop):
-    local = [name for name, (kind, _) in _classified(desktop).items() if kind == 'local']
+    local = [name for name, (kind, _) in _classified(desktop).items()
+             if kind == 'local' and name != editor_input.RECIPE]
     return sorted(local, key=lambda name: _rank(desktop, name))
 
 

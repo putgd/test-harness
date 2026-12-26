@@ -2847,14 +2847,25 @@ def window_chrome(ctx):
     _tell(ctx)
 
 
-def _held(ctx, op, key, start, gesture, seen):
-    """GESTURE with KEY held down does what SEEN looks for. A red run first makes it without the key, as if put.gd didn't notice the key,
-    and takes back what it drew or moved. START puts the view in its place and gives GESTURE and SEEN what they need."""
+def _held(ctx, op, key, start, points, seen):
+    """One point for two wheel notches, two for a left drag. Omit only the key on the red control."""
+    def gesture(at, modified):
+        path = points(at)
+        if ctx.target.physical or ctx.host == 'container':
+            from .. import editor_input
+            editor_input.deliver(ctx, op, key, path, modified)
+            return
+        with ctx.held_keys(key) if modified else contextlib.nullcontext():
+            if len(path) == 1:
+                ctx.scroll(*path[0], clicks=2)
+            else:
+                ctx.drag(*path)
+
     ctx.break_here()
     if _turning(ctx):
         whole = _inspect(ctx, op)['shapes']
         at = start()
-        gesture(at)
+        gesture(at, False)
         _without(ctx, lambda: seen(at), 'the key')
         for _ in range(3):
             if _inspect(ctx, op)['shapes'] == whole:
@@ -2862,14 +2873,16 @@ def _held(ctx, op, key, start, gesture, seen):
             _undone(ctx)
         ctx.expect(_inspect(ctx, op)['shapes'] == whole, 'Undo gives the marks back')
     at = start()
-    with ctx.held_keys(key):
-        gesture(at)
+    gesture(at, True)
     seen(at)
 
 
 @recipe('editor.mouse-square', 'editor.key-pan-space', 'editor.mouse-zoom', 'editor.mouse-draw', needs=IMAGE, timeout=400, red=_in_turn)
 def held_modifiers(ctx):
     """Ctrl and the wheel zoom at the pointer, Space and a drag pan, Shift and a drag draw a square, Ctrl and a drag draw over a mark."""
+    if ctx.target.physical or ctx.host == 'container':
+        from .. import editor_input
+        editor_input.prepare(ctx)
     with _session(ctx) as op:
         _tool(ctx, op, 'rectangle', 'R')
 
@@ -2892,7 +2905,7 @@ def held_modifiers(ctx):
                 # The editor tells its view in whole pixels of the picture.
                 ctx.expect(all(abs(a - b) <= 2.5 * percent / 100 for a, b in zip(now, before['point'])), 'what is under the pointer stays there')
                 _view_on_screen(ctx, op, 'the screen shows the picture at that zoom', breaks=False)
-        _held(ctx, op, 'Ctrl', lambda: close_up((260, 130)), lambda before: ctx.scroll(*before['point'], clicks=2), zoomed)
+        _held(ctx, op, 'Ctrl', lambda: close_up((260, 130)), lambda before: (before['point'],), zoomed)
 
         def panned(before):
             with _claim(ctx, 'editor.key-pan-space', 'a drag with Space held moves the picture with the pointer and draws nothing', 'panned'):
@@ -2904,7 +2917,7 @@ def held_modifiers(ctx):
                 ctx.expect(not state['shapes'], 'nothing was drawn')
                 _view_on_screen(ctx, op, 'the screen shows the picture where the drag left it', breaks=False)
         _held(ctx, op, 'Space', lambda: close_up((320, 160)),
-              lambda before: ctx.drag(before['point'], (before['point'][0] + 60, before['point'][1] + 40)), panned)
+              lambda before: (before['point'], (before['point'][0] + 60, before['point'][1] + 40)), panned)
 
         _view(ctx, op, action='fit')
         for kind in ('redact', 'blur', 'rectangle', 'highlight'):
@@ -2919,9 +2932,10 @@ def held_modifiers(ctx):
                     ctx.expect(len(shapes) == 1 and shapes[0]['kind'] == kind, 'one mark is drawn')
                     x, y, w, h = shapes[0]['rect']
                     ctx.expect(abs(w - h) <= 1 and abs(w - 120) <= 3 and abs(x - 290) <= 2 and abs(y - 130) <= 2, 'the mark is a square where the drag began')
-                    _marks_in_picture(ctx, op, 'the square ' + kind)
+                    _marks_in_picture(ctx, op, 'the square ' + kind,
+                                      keep='compared/' + label + '.png' if ctx.host == 'container' else None)
             # Across the middle of the picture: a blur of one flat colour changes nothing.
-            _held(ctx, op, 'Shift', lambda: None, lambda _: ctx.drag(_point(ctx, op, 290, 130), _point(ctx, op, 410, 190)), square)
+            _held(ctx, op, 'Shift', lambda: None, lambda _: (_point(ctx, op, 290, 130), _point(ctx, op, 410, 190)), square)
             if kind != 'highlight':
                 ctx.keys('Delete')
                 ctx.expect(not _inspect(ctx, op)['shapes'], 'the square is gone again')
@@ -2935,8 +2949,9 @@ def held_modifiers(ctx):
                 ctx.expect(len(shapes) == 2 and shapes[0] == first, 'there is a second mark, and the first is as it was')
                 x, y, w, h = shapes[1]['rect']
                 ctx.expect(shapes[1]['kind'] == 'rectangle' and all(abs(a - b) <= 2 for a, b in zip((x, y, w, h), (320, 160, 80, 40))), 'the second mark is what the drag drew')
-                _marks_in_picture(ctx, op, 'two marks, one over the other')
-        _held(ctx, op, 'Ctrl', lambda: None, lambda _: ctx.drag(_point(ctx, op, 320, 160), _point(ctx, op, 400, 200)), over)
+                _marks_in_picture(ctx, op, 'two marks, one over the other',
+                                  keep='compared/drawn-over.png' if ctx.host == 'container' else None)
+        _held(ctx, op, 'Ctrl', lambda: None, lambda _: (_point(ctx, op, 320, 160), _point(ctx, op, 400, 200)), over)
         _frame(ctx, 'after')
     _tell(ctx)
 
