@@ -21,7 +21,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure, recipe
-from . import in_turn
+from . import breaks, in_turn
 from .settings_input import enter_text
 
 
@@ -797,18 +797,66 @@ with zipfile.ZipFile(root/'other.zip','w') as z:z.writestr('inside.txt','synthet
 FILES = {'images': 'images.png', 'videos': 'videos.mp4', 'text': 'text.txt', 'other': 'other.zip'}
 
 
+# Run beside the tiny samples. A desktop may have no cmp, and a shell glob
+# cannot distinguish an empty directory from one it couldn't enumerate.
+OUTPUT_FILES = """from pathlib import Path
+import stat
+
+source, folder = map(Path, sys.argv[1:])
+step = 'read the upload sample'
+try:
+    wanted = source.read_bytes()
+    step = 'list the output folder'
+    try:
+        entries = list(folder.iterdir())
+    except FileNotFoundError:
+        # The default category subfolder is created on the first save.
+        print('null')
+        sys.exit(0)
+    step = 'read an output file'
+    files = {}
+    for entry in entries:
+        if not entry.name.startswith('.') and stat.S_ISREG(entry.lstat().st_mode):
+            files[entry.name] = entry.read_bytes() == wanted
+    print(json.dumps(files))
+except OSError as error:
+    print(json.dumps('could not ' + step + ' (' + type(error).__name__ + ')'))
+"""
+
+
+def _output_files(ctx, path, folder):
+    """Visible regular filenames and byte matches, or None for a missing folder."""
+    result = breaks.python(ctx, OUTPUT_FILES, path, folder)
+    if result['returncode']:
+        raise RecipeBlocked('the output folder comparison could not run')
+    try:
+        files = json.loads(result['stdout'])
+    except ValueError:
+        raise RecipeBlocked('the output folder comparison gave no readable result') from None
+    if isinstance(files, str):
+        raise RecipeBlocked(files)
+    if files is not None and (not isinstance(files, dict) or not all(isinstance(value, bool) for value in files.values())):
+        raise RecipeBlocked('the output folder comparison gave an invalid result')
+    return files
+
+
 def _lands(ctx, server, sent, kind, folder, words):
     """Upload a file of KIND; FOLDER must then have one copy of it more, byte for byte: one from an earlier upload may be there already."""
     path = sent + '/' + FILES[kind]
 
-    def copies():
-        return _shell(ctx, 'for f in ' + shlex.quote(folder) + '/*; do cmp -s -- "$f" ' + shlex.quote(path) + ' && echo found; done; true').split().count('found')
-    before = copies()
+    before = _output_files(ctx, path, folder)
     begun = ctx.call('upload.files', {'paths': [path], 'profileId': server['profile_id']})['operationId']
     ctx.wait(lambda: ctx.call('operation.inspect', {'id': begun})['state'] == 'completed', 'put.gd took the files', timeout=40)
-    new = copies() - before
-    in_turn.found(ctx, uploaded=FILES[kind], its_copy_is_in=folder.rsplit('/', 1)[-1] if new else 'another folder')
-    ctx.expect(new == 1, words)
+    after = _output_files(ctx, path, folder)
+    old = {name for name, same in (before or {}).items() if same}
+    copies = {name for name, same in (after or {}).items() if same}
+    new = copies - (before or {}).keys()
+    in_turn.found(ctx, uploaded=FILES[kind], folder_checked=folder.rsplit('/', 1)[-1],
+                  matches_before=len(old) if before is not None else 'folder absent',
+                  matches_after=len(copies) if after is not None else 'folder absent',
+                  different_files_after=len(after or {}) - len(copies), new_matches=len(new))
+    # A count alone could pass after an overwrite or one loss and two additions.
+    ctx.expect(len(new) == 1 and copies == (old | new), words)
 
 
 def _output_used(ctx, backend, files):
