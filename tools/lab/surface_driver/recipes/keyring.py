@@ -14,6 +14,7 @@ import uuid
 
 from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
+from tools.lab.surface_driver.fixtures import checks_keyring
 from tools.lab.surface_driver.fixtures.base import Scope
 from tools.lab.surface_driver.fixtures.keyring import OWNER
 
@@ -447,23 +448,36 @@ def _upload(ctx):
 
 def _unlocked(ctx):
     """The keyring is open, so nothing is locked."""
-    unlock(ctx, ctx.keyring)
+    if ctx.placement == 'guest':
+        unlock(ctx, ctx.keyring)
+    else:
+        ctx.keyring.values['temporary'].unlock()
 
 
 @recipe(checks=('release.locked-keyring',), red=_unlocked, desktop_drawn=True, timeout=600)
 def locked_keyring(ctx):
     """An upload to Proton Drive while the keyring is locked says so, on screen too; once it is unlocked it asks for the sign-in."""
-    if ctx.placement != 'guest':
-        ctx.blocked("only a disposable guest's own keyring is locked")
+    container = getattr(ctx, 'host', None) == 'container'
+    if not container and ctx.placement != 'guest':
+        ctx.blocked('only a disposable guest or an isolated checks job can lock a keyring')
+    if container:
+        checks_keyring.guard(ctx, ctx.target)
+        checks_keyring.check_profile(ctx)
+        if ctx.shell('test "$DBUS_SESSION_BUS_ADDRESS" = ' + checks_keyring.BUS)['returncode']:
+            ctx.blocked('the resident and the check must use the same lab bus')
     ctx.fixture('app-profile')
     scope = ctx.keyring = Scope(ctx)
-    was = locked(ctx, scope)
-    # Put back by scope.close(), which has time of its own also when the check has used up all of its time. The last one here is the first.
-    scope.defer('the screen', ctx.clear_screen, priority=-1)   # or the notice of the last upload lies over the next check's screen
-    scope.defer("the desktop's keyring", lambda: restore(ctx, scope, was))
+    if not container:
+        was = locked(ctx, scope)
+        scope.defer("the desktop's keyring", lambda: restore(ctx, scope, was))
+    scope.defer('the screen', ctx.clear_screen, priority=-3)
     scope.defer('the settings', lambda: scope.patch({'actions': {'desktop': {'shortcut': '', 'destination': 'local', 'profileId': None}}, 'profiles': []}))
     try:
-        lock(ctx, scope)
+        if container:
+            temporary = scope.values['temporary'] = checks_keyring.TemporaryKeyring(scope)
+            temporary.prepare(scope)
+        else:
+            lock(ctx, scope)
         profile = {'id': 'surface-proton', 'label': 'Proton Drive', 'provider': 'proton-drive',
                    'settings': {'accountRootUid': 'A' * 22 + '~' + 'B' * 22, 'folderUid': 'A' * 22 + '~' + 'C' * 22, 'shareByDefault': False,
                                 'linkExpirationDays': 0, 'sharePasswordReference': None, 'requestTimeoutMs': 30000},
@@ -476,8 +490,12 @@ def locked_keyring(ctx):
             _notice(ctx, False)
         except RecipeFailed as error:
             ctx.blocked(str(error))
+        if container:
+            checks_keyring.check_profile(ctx, profile)
+            if temporary.locked() != (not ctx.red):
+                ctx.blocked('unexpected keyring state before the hotkey')
         error = _upload(ctx)
-        still = locked(ctx, scope)
+        still = temporary.locked() if container else locked(ctx, scope)
         ctx.note('after the upload the keyring is ' + ('still locked' if still else 'open'))
         image, words = _notice(ctx, True)
         monitors._save(ctx, 'message', image)
@@ -487,7 +505,9 @@ def locked_keyring(ctx):
             ctx.expect(tells_locked(words), 'the notice says that the keyring is locked and to unlock it' + ('' if tells_locked(words) else '; the screen reads: ' + words[:400]))
         right = error.get('code') == 'keychain_unavailable' and error['message'].startswith(LOCKED)
         ctx.expect(right, 'put.gd says that the keyring is locked' + ('' if right else ', not ' + json.dumps({key: error.get(key) for key in ('code', 'message')})))
-        unlock(ctx, scope)
+        _unlocked(ctx)
+        if container:
+            checks_keyring.check_profile(ctx, profile)
         error = _upload(ctx)
         right = error.get('code') == 'authentication_required'
         ctx.expect(right, 'with the keyring open put.gd asks for the sign-in' + ('' if right else ', not ' + json.dumps(error)[:300]))

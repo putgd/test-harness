@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
 from tools.lab.surface_driver.api import REGISTRY, DriverFailed, RecipeBlocked, RecipeFailed  # noqa: E402
+from tools.lab.surface_driver.fixtures import checks_keyring as checks  # noqa: E402
 from tools.lab.surface_driver.recipes import keyring, shorteners  # noqa: E402
 from tools.lab.surface_driver.recipes.keyring import tells_locked  # noqa: E402
 
@@ -532,6 +533,258 @@ print(sent.hex(), len(said))
             keyring.restore(ctx, scope, True)
             self.assertIn(does, scope.python.call_args.args[0].removeprefix(keyring.WALLET))
             self.assertIsNone(ctx.wallet)
+
+
+class ChecksJob(unittest.TestCase):
+    pod = 'checks-a12345-abc1-ab123'
+    root = '/var/lib/kubelet/pods/11111111-2222-3333-4444-555555555555'
+    mounts = [
+        '1 0 0:1 / / rw - overlay overlay rw',
+        f'2 1 0:2 {root}/etc-hosts /etc/hosts rw - xfs disk rw',
+        f'3 1 0:3 {root}/volumes/kubernetes.io~configmap/test /lab-test ro - xfs disk rw',
+        '4 1 0:4 /..2026/version-count-off /etc/putgd/version-count-off ro - tmpfs tmpfs rw',
+    ]
+
+    def setUp(self):
+        self.run = SimpleNamespace(host='container', placement='native', destination='local', desktop='mint-cinnamon-x11', red=False)
+        config = dict(name='container', host='127.0.0.1', transport='local', user='lab', vnc_port=5900)
+        self.target = SimpleNamespace(placement='native', physical=SimpleNamespace(config=config), info={'profile': self.run.desktop},
+                                      run=Path('/unused'), _verify_endpoints=mock.Mock())
+
+    def test_only_the_single_local_job_on_the_private_pod_filesystem(self):
+        settings = dict(profile=self.run.desktop, recipes=checks.RECIPE, red=False)
+        files = {'/proc/self/mountinfo': '\n'.join(self.mounts), checks.MARK: self.pod,
+                 '/etc/resolv.conf': 'search runs.svc.cluster.local svc.cluster.local',
+                 '/lab-test/settings.json': json.dumps(settings)}
+        env = {'HOME': '/home/lab', 'DBUS_SESSION_BUS_ADDRESS': checks.BUS}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(checks.desktop_lock, 'in_container', return_value=True), \
+             mock.patch.object(os, 'getuid', return_value=1000), mock.patch.object(os, 'geteuid', return_value=1000), \
+             mock.patch.object(os, 'uname', return_value=SimpleNamespace(nodename=self.pod)), \
+             mock.patch.object(os.path, 'lexists', return_value=False) as exists, \
+             mock.patch.object(Path, 'read_text', lambda path: files[str(path)]), mock.patch.object(checks, 'check_seed') as seed:
+            checks.guard(self.run, self.target)
+            seed.assert_called_once_with(Path('/home/lab/.local/share/keyrings'))
+            seed.reset_mock()
+            for where, key, wrong in [
+                (files, checks.MARK, 'providers'), (files, '/etc/resolv.conf', 'search nightly-providers.svc.cluster.local'),
+                (files, '/lab-test/settings.json', json.dumps(dict(settings, recipes=checks.RECIPE + ',other.live'))),
+                (files, '/lab-test/settings.json', json.dumps(dict(settings, recipes='*'))),
+                (files, '/lab-test/settings.json', json.dumps(dict(settings, red=True))),
+                (files, '/lab-test/settings.json', json.dumps(dict(settings, provider=True))),
+                (os.environ, 'PROVIDER_TOKEN', ''),
+                (os.environ, 'HOME', '/home/other'), (os.environ, 'DBUS_SESSION_BUS_ADDRESS', 'unix:path=/other'),
+                (os.environ, 'SECRET_SERVICE_BUS_NAME', ':1.22'), (vars(self.run), 'host', 'm74'),
+                (vars(self.run), 'destination', 'proton'), (vars(self.run), 'placement', 'boat'),
+                (self.target.physical.config, 'transport', 'ssh'), (vars(self.target), '_verify_endpoints', None)
+            ]:
+                with self.subTest(key=key, value=wrong), mock.patch.dict(where, {key: wrong}), self.assertRaises(RecipeBlocked):
+                    checks.guard(self.run, self.target)
+            for suffix in ('serviceaccount', 'qmp.sock'):
+                exists.side_effect = lambda path: str(path).endswith(suffix)
+                with self.assertRaises(RecipeBlocked):
+                    checks.guard(self.run, self.target)
+            seed.assert_not_called()
+
+    def test_provider_mounts_refused_before_reading_a_keyring(self):
+        for path in ('/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',
+                     '/home/lab/.local/share/keyrings', '/stores', '/sessions', '/access'):
+            with self.subTest(path=path), self.assertRaises(RecipeBlocked):
+                checks.check_mounts([*self.mounts, f'5 1 0:5 /data {path} rw - xfs disk rw'])
+        for line in self.mounts:
+            with self.subTest(missing=line), self.assertRaises(RecipeBlocked):
+                checks.check_mounts([m for m in self.mounts if m != line])
+
+    def test_only_the_image_seed_without_links_or_other_keyrings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            (home / 'default').write_bytes(b'login')
+            login = home / 'login.keyring'
+            login.write_bytes(b'[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n')
+            checks.check_seed(home)
+            other = home / 'other'
+            other.touch()
+            self.assertRaises(RecipeBlocked, checks.check_seed, home)
+            other.unlink()
+            login.write_bytes(b'changed')
+            self.assertRaises(RecipeBlocked, checks.check_seed, home)
+            login.unlink()
+            login.symlink_to('default')
+            self.assertRaises(RecipeBlocked, checks.check_seed, home)
+
+    def test_existing_accounts_block_before_fixture_or_bus(self):
+        ctx = self.run
+        ctx.target = SimpleNamespace(root='/private', run=Path('/unused'), _created_root=True)
+        ctx.fixture = mock.Mock()
+        ctx.call = mock.Mock(return_value={'document': {'profiles': [{'id': 'existing'}]},
+                                          'metadata': {'path': '/private/config/putgd/config.json'}})
+        with mock.patch.object(checks, 'guard'), mock.patch.object(checks, 'TemporaryKeyring') as service:
+            self.assertRaises(RecipeBlocked, keyring.locked_keyring, ctx)
+            service.assert_not_called()
+            ctx.fixture.assert_not_called()
+
+    def test_refusal_before_startup_or_failure_screenshot(self):
+        from tools.lab.surface_driver import run
+        recipe = next(r for r in REGISTRY if r.name == checks.RECIPE)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'out'
+            args = ['--desktop', self.run.desktop, '--host', 'container', '--placement', 'native',
+                    '--host-profile', 'unused', '--package', 'deb', '--destination', 'local',
+                    '--recipes', checks.RECIPE, '--catalog', folder, '--build', 'abcdef012345',
+                    '--out', str(out), '--coverage', str(out / 'coverage.json')]
+            with mock.patch.object(run, 'Target') as target, mock.patch.object(run, 'guard_target'), \
+                 mock.patch.object(run, 'discover', return_value=[recipe]), \
+                 mock.patch.object(checks, 'guard', side_effect=RecipeBlocked('refused job')) as guard:
+                target.return_value.close.return_value = []
+                target.return_value.run = Path(folder)
+                target.return_value.private_cleanup = 'not-owned-or-retained'
+                target.return_value.buffer_witness = None
+                self.assertNotEqual(run.main(args), 0)
+                guard.assert_called_once()
+                target.return_value.identity.assert_not_called()
+                target.return_value.start.assert_not_called()
+                target.return_value.capture_image.assert_not_called()
+
+    def test_shared_lock_helpers_and_password_prompt_remain_guest_only(self):
+        self.run.blocked = mock.Mock(side_effect=RecipeBlocked('guest only'))
+        self.run.fixture = mock.Mock()
+        for function in (keyring.lock, keyring.unlock):
+            self.assertRaises(RecipeBlocked, function, self.run, None)
+        self.assertRaises(RecipeBlocked, keyring.asked_at_startup, self.run)
+        self.run.fixture.assert_not_called()
+
+    def test_chord_uses_vnc_without_a_qmp_socket(self):
+        from tools.lab.surface_driver import target
+        with tempfile.TemporaryDirectory() as folder:
+            desktop = target.Target.__new__(target.Target)
+            desktop.physical, desktop.run, desktop._lock = self.target.physical, Path(folder), None
+            desktop.vnc = mock.Mock()
+            with mock.patch.object(target.lab, 'key') as qmp:
+                desktop.key(target.qcodes(keyring.KEY))
+                desktop.vnc.return_value.key.assert_called_once_with('ctrl', 'shift', 'f7')
+                qmp.assert_not_called()
+
+
+class EmptyService(unittest.TestCase):
+    """Exercise the actual collection lifecycle against an in-memory bus only."""
+
+    def setUp(self):
+        self.path = checks.ROOT + '/collection/temporary'
+        self.alias, self.locked, self.present, self.calls = checks.LOGIN, False, False, []
+        self.scope = keyring.Scope(SimpleNamespace(target=SimpleNamespace(root='/private'), _deadline=time.monotonic() + 60))
+        self.ring = checks.TemporaryKeyring.__new__(checks.TemporaryKeyring)
+        self.ring.owner, self.ring.label, self.ring.password = ':1.20', 'fixture', b''
+        self.ring.bus_query = mock.Mock(return_value=self.ring.owner)
+        self.ring.call = self.answer
+        self.items, self.label = [], self.ring.label
+        repository = SimpleNamespace(GLib=SimpleNamespace(Variant=lambda kind, value: value))
+        self.enterContext(mock.patch.dict('sys.modules', {'gi.repository': repository}))
+
+    def answer(self, dest, path, interface, method, *args):
+        self.assertEqual(dest, self.ring.owner)
+        self.calls.append(method)
+        if method == 'Get':
+            return ({'Items': self.items, 'Label': self.label, 'Locked': self.locked,
+                     'Collections': [checks.LOGIN, checks.SESSION] + ([self.path] if self.present else [])}[args[-1]],)
+        if method == 'ReadAlias':
+            return (self.alias,)
+        if method == 'OpenSession':
+            return ('', '/session')
+        if method == 'CreateWithMasterPassword':
+            self.present = True
+            return (self.path,)
+        if method == 'SetAlias':
+            self.alias = args[-1]
+            return ()
+        if method == 'Lock':
+            self.assertEqual(args[-1], [self.path])
+            self.locked = True
+            return ([self.path], '/')
+        if method == 'UnlockWithMasterPassword':
+            self.assertEqual(args[1], self.path)
+            self.locked = False
+            return ()
+        if method == 'Delete':
+            self.assertEqual((path, self.locked, self.alias), (self.path, False, checks.LOGIN))
+            self.present = False
+            return ('/',)
+        self.fail(method)
+
+    def test_recipe_uses_only_the_absent_account_and_red_opens_the_collection_early(self):
+        from tools.lab.surface_driver.api import Context
+        for red in (False, True):
+            with self.subTest(red=red):
+                doc = {'profiles': []}
+                uses = []
+                ctx = Context()
+                ctx.host, ctx.placement, ctx.red, ctx._deadline = 'container', 'native', red, time.monotonic() + 60
+                ctx.target = SimpleNamespace(root='/private', run=Path('/unused'), _created_root=True)
+                ctx.fixture, ctx.note, ctx.clear_screen = mock.Mock(), mock.Mock(), mock.Mock()
+                ctx.shell = mock.Mock(return_value={'returncode': 0})
+                ctx.wait = lambda predicate, what: self.assertTrue(predicate(), what)
+                ctx.break_here = lambda: keyring._unlocked(ctx) if red else None
+
+                def call(method, params=None):
+                    if method == 'settings.get':
+                        return {'document': doc, 'metadata': {'path': '/private/config/putgd/config.json', 'observedRevision': 1}}
+                    if method == 'settings.patch':
+                        doc.update(params['patch'])
+                        return {}
+                    self.assertEqual(method, 'ui.snapshot')
+                    return {'diagnostics': {'shortcuts': {'bindings': {'desktop': {'bound': True}}}}}
+
+                def upload(_):
+                    profile, = doc['profiles']
+                    self.assertEqual(profile['provider'], 'proton-drive')
+                    self.assertRegex(profile['credentials']['reference'], '^surface-nobody-[0-9a-f]{32}$')
+                    self.assertEqual(doc['actions']['desktop']['shortcut'], keyring.KEY)
+                    uses.append((profile['credentials']['reference'], self.locked))
+                    return {'code': 'keychain_unavailable', 'message': keyring.LOCKED} if self.locked else {'code': 'authentication_required'}
+
+                ctx.call = call
+                with mock.patch.object(checks, 'guard') as guard, mock.patch.object(checks, 'TemporaryKeyring', return_value=self.ring), \
+                     mock.patch.object(keyring, '_upload', upload), mock.patch.object(keyring, '_notice', return_value=(
+                         None, 'Sign in' if red else 'Keyring locked. Unlock it.')), mock.patch.object(keyring.monitors, '_save'), \
+                     mock.patch.object(keyring.monitors, '_proves', return_value=contextlib.nullcontext()):
+                    if red:
+                        with self.assertRaisesRegex(RecipeFailed, 'the notice says that the keyring is locked'):
+                            keyring.locked_keyring(ctx)
+                    else:
+                        keyring.locked_keyring(ctx)
+                guard.assert_called_once_with(ctx, ctx.target)
+                self.assertEqual([locked for _, locked in uses], [False] if red else [True, False])
+                self.assertEqual(len({ref for ref, _ in uses}), 1)
+                self.assertEqual((self.present, self.alias, doc['profiles']), (False, checks.LOGIN, []))
+
+    def test_unlock_and_cleanup_touch_only_the_temporary_collection(self):
+        self.ring.prepare(self.scope)
+        self.assertTrue(self.ring.locked())
+        self.scope.values['temporary'] = self.ring
+        keyring._unlocked(SimpleNamespace(placement='native', keyring=self.scope))
+        self.assertFalse(self.ring.locked())
+        self.assertEqual(self.scope.close(), [])
+        self.assertFalse(self.present)
+        self.assertEqual(self.alias, checks.LOGIN)
+
+    def test_early_exit_while_locked_restores_the_login_before_deleting(self):
+        self.ring.prepare(self.scope)
+        self.assertEqual(self.scope.close(), [])
+        self.assertFalse(self.present)
+        self.assertEqual(self.alias, checks.LOGIN)
+
+    def test_nonempty_service_does_not_create_or_lock_anything(self):
+        self.items = ['/some/item']
+        self.assertRaises(RecipeBlocked, self.ring.prepare, self.scope)
+        self.assertEqual(set(self.calls), {'Get'})
+
+    def test_changed_owner_or_label_cannot_receive_unlock_or_delete(self):
+        self.ring.prepare(self.scope)
+        self.ring.bus_query.return_value = ':1.21'
+        self.assertRaises(RecipeBlocked, self.ring.unlock)
+        self.ring.bus_query.return_value = self.ring.owner
+        self.label = 'another'
+        self.assertRaises(RecipeBlocked, self.ring.restore)
+        self.assertNotIn('UnlockWithMasterPassword', self.calls)
+        self.assertNotIn('Delete', self.calls)
 
 
 if __name__ == '__main__':
