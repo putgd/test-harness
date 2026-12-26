@@ -638,6 +638,21 @@ def display_changed(ctx: Context):
 @in_turn.check
 def panel_theme_changed(ctx: Context):
     """The desktop's theme changes between light and dark: the tray icon gets the colour for the new panel."""
+    if getattr(ctx, 'host', None) == 'container':
+        from ..fixtures import shell_checks
+        with shell_checks.session(ctx, shell_checks.PANEL):
+            # Never take write commands or paths from an override profile.
+            source = shell_checks.HOME / '.config/dconf'
+            if not source.is_dir() or source.resolve() != source or (source / 'user').is_symlink():
+                ctx.blocked('expected the disposable Cinnamon settings directory')
+            shell_checks.share_setting(ctx._fixture_manager.scope, 'config', 'dconf', source)
+            command = ['env', '-u', 'XDG_CONFIG_HOME', 'gsettings']
+            key = ['org.cinnamon.theme', 'name']
+            spec = dict(light='Mint-Y', dark='Mint-Y-Dark', sessionDconf='.config/dconf', prove_light=True)
+            _panel_theme_event(ctx, spec, command + ['get', *key], command + ['set', *key], menu=True)
+        return in_turn.end(ctx)
+    if getattr(getattr(ctx, 'target', None), 'physical', None):
+        ctx.blocked('panel changes need an owned guest or a disposable checks pod')
     _guest(ctx)
     spec = ctx.profile.get('events', {}).get('panelTheme')
     if ctx.profile.get('compositor', {}).get('kind') == 'kwin-script':
@@ -891,7 +906,17 @@ def _contrast(one, other):
     return (light + .05) / (dark + .05)
 
 
-def _panel_theme_event(ctx: Context, spec, read, write):
+def _menu_light(ctx, label):
+    """Read the background of the actual, legible menu served after the right click."""
+    from PIL import ImageStat
+    with tray._drawn_menu(ctx) as opened:
+        background = ImageStat.Stat(opened['image'].crop(opened['box']).convert('RGB')).median
+        in_turn.picture(ctx, label, opened['image'])
+        ctx.note('menu median RGB ' + str(background))
+        return _luminance(background) > .5
+
+
+def _panel_theme_event(ctx: Context, spec, read, write, *, menu=False):
     original = _shell(ctx, shlex.join(read), 'read existing native panel theme').strip()
     # gsettings prints a GVariant string; parse it as one shell word, then quote
     # it again. Do not execute arbitrary output from a desktop setting.
@@ -917,7 +942,12 @@ def _panel_theme_event(ctx: Context, spec, read, write):
         before = _result(ctx, 'ui.snapshot')['diagnostics']['trayTint']
     target = spec['light'] if before['panel'] == 'dark' else spec['dark']
     ctx.note('Panel theme original: ' + values[0] + '; target: ' + target + '; resident tint: ' + json.dumps(before, sort_keys=True))
-    _show_window(ctx, 'history')
+    if menu:
+        ctx.clear_screen()
+        old_light = _menu_light(ctx, 'original-menu')
+        ctx.expect(old_light == (before['panel'] == 'light'), 'the original menu matches the original panel')
+    else:
+        _show_window(ctx, 'history')
     ctx.frame('before')
     glyphs = tray._published_glyphs(ctx)[0]
     wanted = lambda tint: tuple(int(tint['color'].lstrip('#')[-6:][i:i + 2], 16) for i in (0, 2, 4))
@@ -939,6 +969,8 @@ def _panel_theme_event(ctx: Context, spec, read, write):
     icon, panel = look()
     ctx.note('before the change: icon %s, panel %s, contrast %.1f to 1' % (colour(icon), colour(panel), _contrast(icon, panel)))
     ctx.expect(near(icon, wanted(before)), 'before the change the icon on the panel has the colour for the old one')
+    if menu:
+        ctx.expect((_luminance(panel) > .5) == old_light, 'the original panel and menu have the same tone')
 
     def change():
         _shell(ctx, shlex.join(write + [target]), 'change real desktop panel theme')
@@ -966,11 +998,30 @@ def _panel_theme_event(ctx: Context, spec, read, write):
             in_turn.found(ctx, putgd_wants=tint['color'], the_icon_on_the_panel=colour(icon), the_panel=colour(panel),
                           contrast='%.1f to 1' % _contrast(icon, panel))
             return (tint['panel'] != before['panel'] and tint['color'] != before['color']
+                    and (not menu or (_luminance(panel) > .5) == (target == spec['light']))
                     and near(icon, wanted(tint)) and not near(icon, wanted(before)))
         ctx.wait(other, 'the tray icon has the colour for the new panel', timeout=15)
     try:
         # Red: looked at before the theme changes.
         in_turn.act(ctx, change, recoloured, shows='the tray icon has the colour for the new panel', kept=in_turn.SCREEN)
+        if menu:
+            shows = 'the readable menu changed to the new panel colour'
+            def check_menu():
+                light = _menu_light(ctx, 'unchanged-menu' if ctx.broken else 'changed-menu')
+                in_turn.found(ctx, original_light=old_light, menu_light=light, target_light=target == spec['light'])
+                ctx.expect(light != old_light and light == (target == spec['light']), shows)
+            def undo():
+                restore()
+                def original_drawn():
+                    if _result(ctx, 'ui.snapshot')['diagnostics']['trayTint'] != before:
+                        return False
+                    icon, panel = look()
+                    return (_luminance(panel) > .5) == old_light and near(icon, wanted(before))
+                ctx.wait(original_drawn, 'the original panel and tray icon are visible again', timeout=20)
+            def repair():
+                change()
+                recoloured()
+            in_turn.look(ctx, undo, check_menu, repair, shows=shows)
         ctx.frame('after')
     except Exception:
         _failure_frame(ctx)

@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import stat
+import struct
 import time
 
 from ..api import RecipeBlocked, RecipeFailed
@@ -19,7 +21,14 @@ from . import virtual_outputs
 LAYOUT = 'shell_window.button_layout'
 NOTICES = 'shell_window.in_app_notices'
 BURST = 'tray.in_flight_limit'
-NEEDS = {LAYOUT: (), NOTICES: ('destinations',), BURST: ()}
+PANEL = 'events.panel_theme_changed'
+KEYBOARD = 'tray.keyboard_layout_change'
+PROMPT = 'keyring.asked_at_startup'
+LOCK = 'tray.locked_session'
+MINT = 'mint-cinnamon-x11'
+GNOME = 'fedora45-gnome-wayland'
+SESSION = {PANEL: MINT, KEYBOARD: MINT, PROMPT: GNOME, LOCK: GNOME}
+NEEDS = {LAYOUT: (), NOTICES: ('destinations',), BURST: (), **dict.fromkeys(SESSION, ())}
 RUNTIME = Path('/run/user/1000')
 REASON = 'expected a fresh local checks pod dedicated to this shell check'
 
@@ -63,6 +72,14 @@ def _desktop():
 
 def _job(run, target, recipe):
     settings = checks_job(run, target, REASON)
+    if recipe.name in SESSION:
+        _session_job(run, settings, SESSION[recipe.name])
+        if recipe.name == PROMPT and not target.started:
+            from .checks_keyring import check_seed
+            try:
+                check_seed(HOME / '.local/share/keyrings')
+            except OSError:
+                raise RecipeBlocked('cannot verify the unused image keyring before startup') from None
     if recipe.name == BURST:
         require(run.desktop == 'kubuntu-kde-wayland' and 'privateSource' not in settings
                 and not getattr(run, '_live_admitted', False) and not getattr(run, 'boat_id', None)
@@ -95,7 +112,36 @@ def _job(run, target, recipe):
             and HOME.resolve() == HOME and RUNTIME.resolve() == RUNTIME
             and (RUNTIME / 'bus').is_socket() and not (RUNTIME / 'bus').is_symlink()
             and (RUNTIME / 'bus').stat().st_uid == os.getuid(), REASON)
+    if recipe.name in SESSION:
+        local_bus(RUNTIME / 'bus', os.getuid())
     return recipe.name, run.desktop, run.red, target.root
+
+
+def local_bus(path, uid):
+    """A socket bound outside the pod PID namespace reports a zero peer PID."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(2)
+            peer.connect(str(path))
+            pid, owner, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        require(pid > 0 and owner == uid and (Path('/proc') / str(pid) / 'comm').read_text().strip()
+                in ('systemd', 'dbus-daemon', 'dbus-broker', 'dbus-broker-lau'), REASON)
+    except OSError:
+        raise RecipeBlocked('cannot identify the checks pod bus listener') from None
+
+
+def _session_job(run, settings, desktop):
+    mint = desktop == MINT
+    require(run.desktop == desktop and run.package == ('deb' if mint else 'rpm')
+            and 'privateSource' not in settings and not getattr(run, 'boat_id', None)
+            and not getattr(run, '_live_admitted', False)
+            and os.environ.get('XDG_SESSION_TYPE') == ('x11' if mint else 'wayland')
+            and os.environ.get('XDG_CURRENT_DESKTOP') in (('X-Cinnamon', 'Cinnamon') if mint else ('GNOME',))
+            and (not mint or (os.environ.get('DISPLAY') in (':0', ':0.0') and not os.environ.get('WAYLAND_DISPLAY')))
+            and not any(v and (k.upper().startswith('AWS_') or k.upper() in
+                        ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'KUBECONFIG', 'SECRET_SERVICE_BUS_NAME',
+                         'QTKEYCHAIN_BACKEND', 'DCONF_PROFILE', 'GSETTINGS_BACKEND', 'DBUS_SYSTEM_BUS_ADDRESS'))
+                        for k, v in os.environ.items()), REASON)
 
 
 def reserve(args, target, recipes):
@@ -173,6 +219,43 @@ def isolated(ctx, name):
     finally:
         errors = scope.close()
         ctx.expect(not errors, 'the isolated shell settings are restored' + (': ' + str(errors) if errors else ''))
+
+
+def installed(scope):
+    """Repeat the build check on the actual socket peer after every fixture restart."""
+    ctx = scope.ctx
+    peer = identity(scope)
+    proc = Path('/proc') / str(peer['pid'])
+    _verify_resident(scope, peer, proc, peer['start'])
+    env = (proc / 'environ').read_bytes().split(b'\0')
+    build = ctx.call('ui.snapshot')['build']
+    require(build == ctx.environment['observed_build'] and build.get('dirty') is False
+            and re.fullmatch('[0-9a-f]{40}', build.get('gitCommit', ''))
+            and build['gitCommit'] == ctx.environment['build']
+            and b'DBUS_SESSION_BUS_ADDRESS=' + BUS.encode() in env
+            and not any(v.startswith(b'SECRET_SERVICE_BUS_NAME=') for v in env), REASON)
+    return peer
+
+
+@contextmanager
+def session(ctx, name):
+    require(name in SESSION and getattr(ctx, 'host', None) == 'container'
+            and getattr(getattr(ctx, 'recipe', None), 'name', None) == name
+            and getattr(getattr(ctx, 'target', None), 'shell_baseline', None) is ctx.recipe, REASON)
+    with isolated(ctx, name) as scope:
+        target = ctx.environment['target']
+        mint = ctx.desktop == MINT
+        require(target['hostname'] == os.uname().nodename and target['session_type'] == ctx.profile['session']
+                and target['qt_platform'] == ('xcb' if mint else 'wayland')
+                and target['desktop'] == os.environ['XDG_CURRENT_DESKTOP']
+                and target['os']['ID'] == ('linuxmint' if mint else 'fedora')
+                and target['os']['VERSION_ID'] == ('22.3' if mint else '45'), REASON)
+        profile = ctx.fixture('app-profile')
+        require(profile.private is True and profile.isolated is True and profile.root == ctx._fixture_manager.scope.root
+                and not _private(ctx), REASON)
+        installed(scope)
+        yield scope
+        installed(scope)
 
 
 def _state(proc, start):
