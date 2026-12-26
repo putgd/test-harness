@@ -621,7 +621,7 @@ class InputFoundations(unittest.TestCase):
             def getRoleName(self):return self.role
             def get_process_id(self):return 7
             def getAttributes(self):return ['id:field']
-            def getState(self):return SimpleNamespace(contains=lambda value:value in ('visible','showing','enabled'))
+            def getState(self):return SimpleNamespace(contains=lambda value:value in states)
             def queryComponent(self):return SimpleNamespace(getExtents=lambda coords:(1,2,30,40))
             def queryText(self):
                 if self.role=='password text':raise AssertionError('protected text must not be read')
@@ -632,7 +632,8 @@ class InputFoundations(unittest.TestCase):
         secret=Node('Password','password text','must stay private')
         app=Node('putgd-ui','application',children=[Node('Open image','file chooser',children=[field,secret]),
                  Node('Edit image','filler',children=[Node('Image being edited','filler')])])
-        fake=SimpleNamespace(DESKTOP_COORDS=0,**{'STATE_'+k.upper():k for k in ('visible','showing','enabled')})
+        states = ('visible', 'showing', 'enabled', 'focused', 'editable')
+        fake=SimpleNamespace(DESKTOP_COORDS=0,**{'STATE_'+k.upper():k for k in states})
         # On Wayland a query without a compositor gets no position (#2808).
         with patch.dict(os.environ,XDG_SESSION_TYPE='x11'),\
              patch.dict(sys.modules,pyatspi=fake),patch.object(probe,'owned',return_value=True),\
@@ -648,6 +649,30 @@ class InputFoundations(unittest.TestCase):
             self.assertEqual(probe.accessible({'name':'Image being edited'})[0]['window'],'Edit image')
             with self.assertRaisesRegex(ValueError,'unknown accessibility'):
                 probe.accessible({'typo':True})
+
+            # Exercise the raw AT-SPI calls as well as the field returned to the recipe.
+            node = Mock()
+            node._property.return_value = 51
+            field.queryText = lambda: probe.RawNode.queryText(node)
+            query = {'owned': True, 'name': 'File name', 'include_selection': True}
+            with patch.dict(sys.modules, dbus=SimpleNamespace(Int32=int)):
+                self.assertNotIn('all_selected', probe.accessible({'name': 'Password', 'include_selection': True})[0])
+                node._call.side_effect = ['x' * 51]
+                self.assertNotIn('all_selected', probe.accessible({'name': 'File name'})[0])
+                for number, span, ready in ((0, None, False), (2, None, False), (1, (8, 8), False),
+                                            (1, (0, 50), False), (1, (1, 51), False), (1, (0, 51), True)):
+                    with self.subTest(number=number, span=span):
+                        node._call.reset_mock()
+                        node._call.side_effect = ['x' * 51, number, span]
+                        self.assertIs(probe.accessible(query)[0]['all_selected'], ready)
+                        interface = 'org.a11y.atspi.Text'
+                        self.assertEqual(node._call.call_args_list, [
+                            call(interface, 'GetText', 0, 51), call(interface, 'GetNSelections'),
+                        ] + ([call(interface, 'GetSelection', 0)] if number == 1 else []))
+                node._property.return_value = 0
+                node._call.side_effect = ['', NotImplementedError()]
+                self.assertTrue(probe.accessible(query)[0]['all_selected'])
+                self.assertNotIn('all_selected', probe.accessible(query)[0])
 
 
 class TargetSafety(unittest.TestCase):

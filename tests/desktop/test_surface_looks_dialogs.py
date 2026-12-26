@@ -15,9 +15,54 @@ from tools.lab.surface_driver.recipes import dialogs, outcomes, shell_window  # 
 
 
 class NameThatDidNotArrive(unittest.TestCase):
+    def test_wait_for_the_same_field_to_select_the_whole_folder_before_typing_once(self):
+        field = dict(window='Save', role='entry', a11y_bus=':1.2', a11y_path='/field', text='x' * 51)
+        selected = dict(field, all_selected=True)
+        ctx = mock.Mock()
+        ctx.geometry.return_value = {'pid': 7}
+        ctx.accessible.side_effect = [[field], [dict(field, all_selected=False)], [selected],
+                                      [dict(field, text='user-copy.mp4')]]
+
+        def wait(ready, what, **kwargs):
+            return ready() or ready()
+
+        ctx.wait.side_effect = wait
+        dialogs._type_review_filename(ctx, 'user-copy.mp4', 'Save')
+        ctx.keys.assert_called_once_with('Ctrl+A')
+        ctx.type_text.assert_called_once_with('user-copy.mp4')
+        self.assertEqual([name for name, _, _ in ctx.method_calls if name in ('keys', 'accessible', 'type_text')],
+                         ['accessible', 'keys', 'accessible', 'accessible', 'type_text', 'accessible'])
+        self.assertEqual([call.args[0].get('include_selection', False) for call in ctx.accessible.call_args_list],
+                         [False, True, True, False])
+
+    def test_no_typing_without_a_verified_selection(self):
+        field = dict(window='Save', role='text', a11y_bus=':1.2', a11y_path='/field', text='private-folder')
+        selected = dict(field, all_selected=True)
+        for before, rows in ((field, []), (field, [field]), (field, [dict(field, all_selected=False)]),
+                             (field, [selected, selected]), (field, [dict(selected, a11y_path='/other')]),
+                             (field, [dict(selected, a11y_bus=':1.3')]),
+                             (dict(field, a11y_path=None), [dict(selected, a11y_path=None)])):
+            ctx = mock.Mock()
+            ctx.geometry.return_value = {'pid': 7}
+            ctx.accessible.side_effect = [[before], rows]
+
+            def wait(ready, what, **kwargs):
+                if result := ready():
+                    return result
+                self.assertGreater(kwargs['timeout'], 0)
+                raise RecipeFailed('timeout: ' + what)
+
+            ctx.wait.side_effect = wait
+            with self.subTest(rows=rows), self.assertRaisesRegex(RecipeFailed, 'selected') as failure:
+                dialogs._type_review_filename(ctx, 'user-copy.mp4', 'Save')
+            ctx.keys.assert_called_once_with('Ctrl+A')
+            ctx.type_text.assert_not_called()
+            ctx.note.assert_not_called()
+            self.assertNotIn(field['text'], str(failure.exception))
+
     def test_it_is_counted_but_not_shown(self):
         ctx = mock.Mock()
-        ctx.wait.side_effect = [True, RecipeFailed('timeout: the text')]
+        ctx.wait.side_effect = [True, True, RecipeFailed('timeout: the text')]
         with mock.patch.object(dialogs, '_review_filename', return_value={'text': '/private/ouput'}), self.assertRaises(RecipeFailed):
             dialogs._type_review_filename(ctx, '/private/output', 'Save a copy')
         said = ctx.note.call_args.args[0]
@@ -25,7 +70,7 @@ class NameThatDidNotArrive(unittest.TestCase):
         self.assertEqual(ctx.type_text.call_count, 1)
         # A guest that is gone by then hides that no more.
         ctx = mock.Mock()
-        ctx.wait.side_effect = [True, RecipeFailed('timeout: the text')]
+        ctx.wait.side_effect = [True, True, RecipeFailed('timeout: the text')]
         with mock.patch.object(dialogs, '_review_filename', side_effect=RecipeBlocked('no answer')), mock.patch.object(dialogs, '_frame', side_effect=RecipeBlocked('no answer')), \
                 self.assertRaisesRegex(RecipeFailed, 'timeout: the text'):
             dialogs._type_review_filename(ctx, '/private/output', 'Save a copy')
@@ -34,11 +79,12 @@ class NameThatDidNotArrive(unittest.TestCase):
     def test_a_sign_that_was_not_taken_away_is_said(self):
         """The real NixOS desktop, 2026-12-24: the folder was typed with a "!" in front, and without it the field never had the right text."""
         for has, said in (('!/private/out', ['the filename field has 13 characters; 12 should be left without the "!", and the first 0 are the same', 'it begins with "!"']),
+                          ('x/private/out', ['the filename field has 13 characters; 12 should be left without the "!", and the first 0 are the same']),
                           ('/private/ou', ['the filename field has 11 characters; 12 should be left without the "!", and the first 11 are the same']),
                           (None, ['no focused filename field'])):
             ctx = mock.Mock(evidence=None)
             ctx.shell.return_value = {'returncode': 0}
-            ctx.wait.side_effect = [True, True, RecipeFailed('timeout: the folder')]
+            ctx.wait.side_effect = [True, True, True, RecipeFailed('timeout: the folder')]
             with self.subTest(has=has), mock.patch.object(dialogs, '_review_filename', return_value=has and {'text': has}), \
                     mock.patch.object(dialogs, '_frame') as frame, self.assertRaisesRegex(RecipeFailed, 'timeout: the folder'):
                 dialogs._enter_review_path(ctx, Path('/private/out/clip.mp4'), 'Save a copy')

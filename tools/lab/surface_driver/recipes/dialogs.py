@@ -357,18 +357,28 @@ def _input(ctx, backend, path, mode, inspect, *, paste=True):
             ctx.note('Return completed the exact choice before the optional accept key')
 
 
-def _review_filename(ctx, title):
+def _review_filename(ctx, title, *, include_selection=False):
     pid = ctx.geometry('putgdFileDialog')['pid']
     query = {'pid': pid, 'owned': True, 'visible': True, 'showing': True,
              'states': {'focused': True, 'editable': True}}
+    if include_selection:
+        query['include_selection'] = True
     fields = [node for node in ctx.accessible(query)
               if node['window'] == title and node['role'] in ('text', 'entry')]
     return fields[0] if len(fields) == 1 else None
 
 
 def _type_review_filename(ctx, path, title):
-    ctx.wait(lambda: _review_filename(ctx, title), 'the owned chooser filename field is focused')
+    field = ctx.wait(lambda: _review_filename(ctx, title), 'the owned chooser filename field is focused')
     ctx.keys('Ctrl+A')
+
+    # Qt can still have a caret inside the previous folder after the key was sent.
+    def selected():
+        current = _review_filename(ctx, title, include_selection=True)
+        return (current and current.get('all_selected') and
+                all(field.get(key) and current.get(key) == field[key] for key in ('a11y_bus', 'a11y_path')))
+
+    ctx.wait(selected, 'the same filename field is empty or its entire contents are selected', timeout=5)
     ctx.type_text(path)
     try:
         ctx.wait(lambda: (_review_filename(ctx, title) or {}).get('text') == path,
@@ -388,8 +398,8 @@ def _filename_differs(ctx, wanted, title, how):
         text = (_review_filename(ctx, title) or {}).get('text')
         ctx.note('no focused filename field' if text is None else 'the filename field has %d characters; %d %s, and the first %d are the same' % (
             len(text), len(wanted), how, next((n for n, (a, b) in enumerate(zip(text, wanted)) if a != b), min(len(text), len(wanted)))))
-        if text and text[0] != wanted[0]:
-            ctx.note('it begins with "%s"' % text[0])
+        if text and text[0] == '!' and wanted[0] != '!':
+            ctx.note('it begins with "!"')
     with beside_the_failure(ctx, 'what the screen showed then'):
         _frame(ctx, 'filename-differs', 'fallback')
 

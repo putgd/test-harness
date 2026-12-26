@@ -224,7 +224,7 @@ class WhereAFailureIsCaught(unittest.TestCase):
     def test_the_filename_of_a_recordings_review(self):
         for error, asked in ((Stopped('over'), 0), (RecipeFailed('no'), 1)):
             ctx = Mock(evidence=None)
-            ctx.wait.side_effect = [True, error]
+            ctx.wait.side_effect = [True, True, error]
             with self.subTest(error=error), patch.object(dialogs, '_review_filename', return_value=None) as field, patch.object(dialogs, '_frame') as frame, \
                     self.assertRaises(type(error)):
                 dialogs._type_review_filename(ctx, '/made/up', 'Save')

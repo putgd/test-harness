@@ -23,7 +23,8 @@ import time
 WINDOW_ROLES = ('frame', 'dialog', 'window', 'file chooser', 'alert')
 POPUP_ROLES = ('menu', 'popup menu', 'tool tip')
 QUERY_KEYS = {'name', 'text', 'description', 'role', 'pid', 'application', 'window',
-              'objectName', 'owned', 'visible', 'showing', 'enabled', 'states', 'within', 'compositor', 'coordinates'}
+              'objectName', 'owned', 'visible', 'showing', 'enabled', 'states', 'within', 'compositor', 'coordinates',
+              'include_selection'}
 # Every AT-SPI call answers or fails within CALL_TIMEOUT_MS (raw D-Bus walk,
 # RawNode; libatspi, where still used, gets the same bound instead of its
 # longer wait for recently registered applications). A walk that cannot
@@ -161,8 +162,8 @@ def matches(row, query):
     for key, value in query.items():
         if key not in QUERY_KEYS:
             raise ValueError('unknown accessibility query key: ' + key)
-        if key in ('compositor', 'coordinates'):
-            continue  # placement inputs, not row filters
+        if key in ('compositor', 'coordinates', 'include_selection'):
+            continue  # observation options, not row filters
         if key in ('name', 'text', 'description', 'application', 'window'):
             if not fnmatch.fnmatchcase(row.get(key, ''), value):
                 return False
@@ -417,6 +418,12 @@ class RawNode:
             def getText(self, start, end):
                 import dbus
                 return str(node._call('org.a11y.atspi.Text', 'GetText', dbus.Int32(start), dbus.Int32(end)))
+            def fullySelected(self):
+                import dbus
+                if node._call('org.a11y.atspi.Text', 'GetNSelections') != 1:
+                    return False
+                start, end = node._call('org.a11y.atspi.Text', 'GetSelection', dbus.Int32(0))
+                return start == 0 and end == self.characterCount and end > 0
         return Text()
 
     def queryAction(self):
@@ -1978,6 +1985,8 @@ def accessible(query, toplevel=False, detail=True, title=None):
     windows() only ever return those rows, so a hidden Settings page or an
     editor's controls are not read for them. detail=False skips text,
     description and key bindings, which control_geometry() never uses.
+    include_selection: report all_selected for focused editable entries when
+    their text is empty or the extent of the selection can be checked.
     title: a pattern of the windows the caller keeps. The others get no place.
     On labwc a place is looked for in the pixels, for MAP_SETTLE seconds when
     there are none to find, as with the recording checks' own cover behind the
@@ -2154,10 +2163,14 @@ def accessible(query, toplevel=False, detail=True, title=None):
                 attributes = dict(a.split(':', 1) for a in node.getAttributes() if ':' in a)
                 protected = role == 'password text'
                 text = ''
+                selected = None
                 if detail and not protected:
                     try:
                         interface = node.queryText()
                         text = interface.getText(0, min(interface.characterCount, 65536))
+                        if query.get('include_selection') and states['focused'] and states['editable'] and role in ('text', 'entry'):
+                            # An empty entry has nothing to select. A missing Text reply is not an empty entry.
+                            selected = interface.characterCount == 0 or interface.fullySelected()
                     except (NotImplementedError, RuntimeError) as error:
                         if unanswered(error):
                             raise
@@ -2182,6 +2195,8 @@ def accessible(query, toplevel=False, detail=True, title=None):
                        'accelerator': accelerator,
                        'visible': states['visible'], 'showing': states['showing'], 'enabled': states['enabled'],
                        'protected': protected, 'popup': popup, 'ancestors': ancestors}
+                if selected is not None:
+                    row['all_selected'] = selected
                 row['bounds'] = dict(zip(('x', 'y', 'width', 'height'), rect)) if rect else None
                 row['coordinate_space'], reason = 'desktop', None
                 if wayland:
