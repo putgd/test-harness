@@ -27,7 +27,7 @@ class CatalogPolicyTests(unittest.TestCase):
         for path in paths:
             with self.subTest(path=path.name):
                 changed = {**hashes, path.name: hashlib.sha256(path.read_bytes() + b'\n').hexdigest()}
-                reason = 'driver-pin-differs-from-build' if path == gate.PIN else 'driver-classifier-differs-from-build'
+                reason = 'driver-pin-differs-from-build' if path == gate.ROOT / gate.PIN_PATH else 'driver-classifier-differs-from-build'
                 with self.assertRaisesRegex(ValueError, reason):
                     gate._policy(json.dumps(dict(policy, sha256=changed)))
                 del changed[path.name]
