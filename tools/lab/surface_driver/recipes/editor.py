@@ -284,7 +284,7 @@ def _words(ctx, label, value):
 
 
 _SAYS = {'editorSharingMode': ('Shared link',), 'selectAffectedText': ('Select affected text',), 'dismissEditorSavedCopy': ('Dismiss save feedback',),
-         'editorPreparationReason': ('Upload failed',), 'chooseAnotherLocation': ('Choose another location*',), 'editorCancel': ('Discard*', 'Cancel')}
+         'editorPreparationReason': ('Save failed',), 'chooseAnotherLocation': ('Choose another location*',), 'editorCancel': ('Discard*', 'Cancel')}
 
 
 def _on_screen(ctx, name, says=None):

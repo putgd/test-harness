@@ -333,6 +333,14 @@ class MintEditorControls(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '2 matches'):
                 find()
 
+    def test_local_preparation_banner_uses_the_archive_failure_name_without_object_ids(self):
+        ctx = Context()
+        rows = [dict(name='Upload failed'), dict(name='Save a copy failed')]
+        ctx.accessible = lambda query: rows
+        self.assertIsNone(editor._on_screen(ctx, 'editorPreparationReason'))
+        rows.append(dict(name='Save failed'))
+        self.assertIs(editor._on_screen(ctx, 'editorPreparationReason'), rows[-1])
+
     def test_only_the_local_archive_button_can_finish_the_local_edit(self):
         ctx = Context()
         ctx.geometry = lambda window: dict(x=0, y=0, width=900, height=620, pid=7)
