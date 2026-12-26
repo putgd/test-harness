@@ -337,6 +337,7 @@ class Target:
     _in_gesture = False
     _kwin_buttons = False
     _kwin_mouse = None
+    _modifiers_pending = False
 
     def __init__(self, *, run=None, host_profile=None, session_root=None, bin_dir=None, app_executable="putgd", placement=None):
         self.physical = PhysicalHost(json.loads(Path(host_profile).read_text())) if host_profile else None
@@ -783,10 +784,12 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
 
     @desktop_transport
     def kwin_move(self, dx, dy):
+        self._require_released_modifiers()
         self._kwin_input('rel', dx, dy)
 
     @desktop_transport
     def kwin_wheel(self, clicks):
+        self._require_released_modifiers()
         self._kwin_input('wheel', clicks)
 
     @contextmanager
@@ -843,12 +846,34 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         else:
             lab.input_events(self.run, events, head, timeout=self.io_timeout(10))
 
+    def _require_released_modifiers(self):
+        if self._modifiers_pending:
+            raise RecipeBlocked('modifier release was not confirmed; further input is withheld for this run')
+
+    def _plasma_vnc(self):
+        if not (getattr(self, '_verify_endpoints', None) and self.info.get('profile', '').endswith('-kde-wayland')
+                and self.placement == 'native' and desktop_lock.in_container()):
+            return False
+        config = self.physical.config
+        return (config.get('name') == 'container' and config.get('transport') == 'local'
+                and config.get('host') in ('127.0.0.1', '::1') and config.get('vnc_port') == 5900)
+
     @desktop_transport
     def key(self, codes):
+        self._require_released_modifiers()
         if self.physical and not (self.run / 'qmp.sock').exists():
             if 'alt_r' in codes:
                 raise RecipeBlocked('AltGr requires QMP-compatible input; the VNC keysym backend does not support it')
-            self.vnc().key(*vnc_keysyms(codes))
+            names = vnc_keysyms(codes)
+            connection = self.vnc()
+            if len(names) > 1 and self._plasma_vnc():
+                from .kwin_keys import watch
+                with watch(names) as wait:
+                    self._modifiers_pending = True
+                    connection.key(*names, wait_modifiers=wait)
+                    self._modifiers_pending = False
+            else:
+                connection.key(*names)
         else:
             lab.key(self.run, codes)
 
@@ -860,6 +885,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
 
     @desktop_transport
     def pointer(self, x, y, width, height, down=None, button='left', head=0):
+        if down is not False:
+            self._require_released_modifiers()
         if self._kwin_buttons:
             if down is not True or head or button not in ('left', 'middle', 'right'):
                 raise RecipeBlocked('unsupported KWin button press')
@@ -954,6 +981,7 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
 
     @desktop_transport
     def scroll_vnc(self, x, y, clicks):
+        self._require_released_modifiers()
         button = 'wheel-up' if clicks>0 else 'wheel-down'
         for _ in range(abs(clicks)):
             try:

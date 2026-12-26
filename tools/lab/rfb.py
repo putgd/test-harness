@@ -2,6 +2,7 @@
 Security type None only (the wall's tunnels are loopback-only, unauthenticated).
 Provides real key/pointer input and raw framebuffer screenshots saved as PNG."""
 import select, socket, struct, time, zlib
+from contextlib import ExitStack
 
 KEYSYMS = {'ctrl': 0xffe3, 'shift': 0xffe1, 'alt': 0xffe9, 'super': 0xffeb, 'ret': 0xff0d, 'esc': 0xff1b,
            'tab': 0xff09, 'home': 0xff50, 'end': 0xff57, 'pageup': 0xff55, 'pagedown': 0xff56, 'insert': 0xff63, 'menu': 0xff67, 'backspace': 0xff08, 'delete': 0xffff, 'left': 0xff51, 'up': 0xff52, 'right': 0xff53, 'down': 0xff54, 'kp_enter': 0xff8d,
@@ -48,15 +49,32 @@ class RFB:
             data += chunk
         return data
 
-    def key(self, *names, hold=0.05):
+    def key(self, *names, hold=0.05, wait_modifiers=None):
         codes = [KEYSYMS.get(n, ord(n) if len(n) == 1 else None) for n in names]
         if None in codes:
             raise ValueError(names)
+
+        def send(code, down):
+            self.sock.sendall(struct.pack('>BBxxI', 4, down, code))
+            time.sleep(.01)
+
+        if wait_modifiers:
+            # A missing acknowledgement must stop the chord before the next
+            # press. Unwind every attempted press once on this same connection.
+            with ExitStack() as releases:
+                for count, code in enumerate(codes, 1):
+                    releases.callback(send, code, False)
+                    send(code, True)
+                    if count < len(codes):
+                        wait_modifiers(names[:count])
+                time.sleep(hold)
+            wait_modifiers(())
+            return
         for code in codes:
-            self.sock.sendall(struct.pack('>BBxxI', 4, 1, code)); time.sleep(.01)
+            send(code, True)
         time.sleep(hold)
         for code in reversed(codes):
-            self.sock.sendall(struct.pack('>BBxxI', 4, 0, code)); time.sleep(.01)
+            send(code, False)
 
     def type(self, text):
         for c in text:
