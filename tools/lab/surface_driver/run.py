@@ -976,6 +976,8 @@ def main(argv=None):
             raise RecipeBlocked('no red= function, so a red run proves nothing: '+', '.join(unbreakable))
         shell_check_requested = any(r.name in shell_checks.NEEDS for r in recipes)
         if shell_check_requested:
+            if args.host != 'container' and any(r.name in shell_checks.STORAGE for r in recipes):
+                raise RecipeBlocked('storage checks require a dedicated checks pod')
             shell_checks.check_placement(args)
         target=Target(run=run,host_profile=args.host_profile,bin_dir=args.bin_dir,session_root=args.session_root,
                       app_executable='putgd-launcher' if args.package=='appimage' else 'putgd', placement=args.placement)

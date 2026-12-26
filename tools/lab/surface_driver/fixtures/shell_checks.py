@@ -23,6 +23,13 @@ RUNTIME = Path('/run/user/1000')
 REASON = 'expected a fresh local checks pod dedicated to this shell check'
 
 
+IMPORT = 'events.disk_full_import'
+RECORD = 'events.disk_full_record'
+ESTIMATE = 'upload_estimate.upload_estimate'
+STORAGE = {IMPORT: ('events.import-storage',), RECORD: ('events.record-storage',), ESTIMATE: ('selector-desktop',)}
+NEEDS.update(STORAGE)
+
+
 def _require_guest(run, guest, physical):
     require(run.placement in ('boat', 'guest') and guest and not physical and run.destination == 'local',
             'expected a disposable guest for this shell check')
@@ -65,6 +72,13 @@ def _job(run, target, recipe):
             and settings.keys() <= {'profile', 'recipes', 'red', 'resultsId', 'privateSource', 'gpu', 'collectionSeconds'}
             and settings['recipes'] == recipe.name and type(run.red) is bool
             and not getattr(run, 'guest', None) and not target._lock and target.physical.endpoint == 'local', REASON)
+    if recipe.name in STORAGE:
+        require(run.desktop == 'kubuntu-kde-wayland' and run.package == 'deb' and 'privateSource' not in settings
+                and os.environ.get('XDG_SESSION_TYPE') == 'wayland'
+                and not getattr(run, '_live_admitted', False) and not getattr(run, 'boat_id', None)
+                and not any(value and (name.upper().startswith('AWS_') or name.upper() in
+                            ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'KUBECONFIG')) for name, value in os.environ.items()),
+                'storage checks need a dedicated Kubuntu Wayland DEB job without provider or proxy settings')
     _desktop()
     target._verify_endpoints()
     root = Path(target.root)
@@ -127,11 +141,15 @@ def before_fixtures(ctx):
     ctx.target.shell_baseline = ctx.recipe
 
 
-@contextmanager
-def isolated(ctx, name):
+def claim(ctx, name):
     require(ctx.recipe.name == name and getattr(ctx.target, 'shell_baseline', None) is ctx.recipe, REASON)
     ctx.target.shell_baseline = None
-    profiles = _private(ctx)
+    return _private(ctx)
+
+
+@contextmanager
+def isolated(ctx, name):
+    profiles = claim(ctx, name)
     if name == NOTICES:
         f = ctx.fixture('destinations')
         endpoint = 'http://127.0.0.1:' + str(f.port)
