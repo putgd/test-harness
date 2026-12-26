@@ -453,6 +453,38 @@ def desktop_root():
     return RawNode(a11y_bus(), REGISTRY, ROOT_PATH)
 
 
+class ProcessNode(RawNode):
+    """Only follow references within the verified connection, even for embedded children."""
+
+    def _node(self, reference):
+        bus, path = reference
+        if path == NULL_PATH:
+            return None
+        if bus != self.bus:
+            raise RuntimeError('accessible child belongs to another connection')
+        return ProcessNode(self.connection, bus, path, self.pid)
+
+    def has_state(self, name):
+        import pyatspi
+        return self.getState().contains(getattr(pyatspi, 'STATE_' + name.upper()))
+
+    def window_extents(self):
+        import pyatspi
+        return list(self.getExtents(pyatspi.WINDOW_COORDS))
+
+
+def process_root(pid):
+    """Resolve a known window PID using only bus daemon metadata. Never walk the registry."""
+    import dbus
+    connection = a11y_bus()
+    daemon = dbus.Interface(connection.get_object('org.freedesktop.DBus', '/org/freedesktop/DBus'), 'org.freedesktop.DBus')
+    peers = [name for name in daemon.ListNames(timeout=CALL_TIMEOUT_MS / 1000)
+             if name.startswith(':') and bus_pid(connection, name) == pid]
+    if len(peers) != 1:
+        raise RuntimeError('expected one accessibility connection for the window process')
+    return ProcessNode(connection, peers[0], ROOT_PATH, pid)
+
+
 def popup_roots(query, strict=False):
     """Extra walk roots for the watcher's showing popups, with the same app scoping.
 
