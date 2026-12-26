@@ -59,7 +59,7 @@ def load_profile(desktop, directory=None):
     value = json.loads((directory / (desktop + '.json')).read_text())
     if desktop in CONTAINER_SHELL:
         shell = load_profile(CONTAINER_SHELL[desktop], directory)
-        for key in ('desktop', 'session', 'browser', 'file_manager', 'mcp_python', 'mcp_helper'):
+        for key in ('desktop', 'session', 'browser', 'file_manager', 'mcp_python', 'mcp_helper', 'updates'):
             shell.pop(key, None)
         if desktop == 'ubuntu-budgie-x11':
             # Budgie 10.9 has the same panel and GTK dialogs, but no labwc.

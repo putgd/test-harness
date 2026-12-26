@@ -86,23 +86,49 @@ def evidence(folder, done):
                  if proof._file(f).is_file() or (f / 'receipt.json').is_file() and done.get('evidence')), None)
 
 
-def private_trial(attempts):
-    """Partial About and pane trials stay private even when they use a published app."""
-    return any(done['recipe'].startswith('scroll_pane.') or done['recipe'] == 'about_website.website_page'
-               for done in attempts)
+def private_path(folder):
+    """The controller marks the trial root. Recursive discovery can also find a nested run."""
+    return any(os.path.lexists(parent / marker) for root in {folder.absolute(), folder.resolve()}
+               for parent in (root, *root.parents)
+               for marker in ('private-plan.json', 'private-trial.json'))
+
+
+def read_summary(path):
+    """Never follow a linked plan or let duplicate fields hide a private recipe."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise automated.ResultError('duplicate receipt field')
+        return obj
+
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise automated.ResultError('expected an unlinked suite receipt')
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def private_trial(attempts, planned=()):
+    """A published baseline is still private if the plan or any attempt names a trial."""
+    def trial(name):
+        return name.startswith(('scroll_pane.', 'appimage_update.')) or name == 'about_website.website_page'
+
+    return (any(trial(r['name']) for r in planned)
+            or any(trial(done['recipe']) or any(trial(part['recipe']) for part in done.get('breaks') or ())
+                   for done in attempts))
 
 
 def rows(folder, looks=proven.signed):
     """LOOKS: row -> what is signed for it by hand. With None the rows are without their proof."""
     folder = Path(folder)
-    plan = json.loads((folder / 'run.json').read_text())
+    if private_path(folder):
+        return
+    plan = read_summary(folder / 'run.json')
     if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
         return
     if 'break' in plan:     # only one of the check's deliberate failures was tried, so nothing of this run is for the map
         return
     kept = folder / 'results.json'
-    found = json.loads(kept.read_text())['results'] if kept.exists() else []
-    if private_trial(found):
+    found = read_summary(kept)['results'] if kept.exists() else []
+    if private_trial(found, plan.get('recipes', ())):
         return
     found = [done for done in found if done['result'] == FAILED or not (plan['red'] or done.get('red'))]    # another red run proves nothing
     failed = {}         # a pass says when its check failed in the same folder, so that nobody can leave that out unseen

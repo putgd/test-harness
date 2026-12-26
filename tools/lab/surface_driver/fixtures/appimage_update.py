@@ -24,7 +24,7 @@ def require(ok, reason):
 def guard(ctx):
     """Only the driver and its own target sharing a disposable checks pod."""
     target = ctx.target
-    require(ctx.host == 'container' and ctx.placement == target.placement == 'native'
+    require(ctx.desktop == 'kubuntu-kde-wayland' and ctx.host == 'container' and ctx.placement == target.placement == 'native'
             and ctx.package == 'appimage' and ctx.destination == 'local' and not ctx.red
             and target.physical and target.physical.config.get('transport') == 'local'
             and target.physical.config.get('host') == '127.0.0.1' and target._created_root
@@ -135,6 +135,13 @@ def ranges(header, size):
 
 class Handler(update_server.Handler):
     """Same loopback fixture, with a closed set of routes and bounded streaming."""
+    def unsupported(self):
+        with self.server.lock:
+            self.server.ledger.append(('other', False, 405))
+        self.reply(405, b'')
+
+    do_HEAD = do_POST = do_PUT = do_DELETE = unsupported
+
     def do_GET(self):
         server = self.server
         file = server.routes.get(self.path)
@@ -146,13 +153,15 @@ class Handler(update_server.Handler):
         if partial and (file != server.image or not parts):
             return self.reply(416, b'')
         status = 206 if partial and not server.whole else 200
-        with server.lock:
-            server.ledger.append((file.name, partial, status))
         if file.name == 'SHA256SUMS':
             # Hold a real request while Settings draws the progress row.
             server.checking.set()
             if not server.resume.wait(35):
-                return self.reply(503, b'')
+                status = 503
+        with server.lock:
+            server.ledger.append((file.name, partial, status))
+        if status == 503:
+            return self.reply(status, b'')
         self.send_response(status)
         multi = status == 206 and len(parts) > 1
         if status == 200:

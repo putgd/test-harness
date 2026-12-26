@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.lab.surface_driver import run
+from tools.lab.surface_driver import run, profiles
+from tools.lab.surface_driver.fixtures import updates
 from tools.lab.surface_driver.api import Context, RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.fixtures import appimage_update as fx
 from tools.lab.surface_driver.receipts import Evidence
@@ -29,12 +30,26 @@ def test_exact_private_trials_only():
         recipe.zsync(SimpleNamespace(profile={}))
 
 
+def test_pair_does_not_enable_ordinary_lifecycle_or_inherited_desktops():
+    kubuntu = 'kubuntu-kde-wayland'
+    profile = profiles.load_profile(kubuntu)
+    assert profile['updates']['bundleSha256']
+    with pytest.raises(RecipeBlocked, match='lifecycle') as error:
+        updates.lifecycle(SimpleNamespace(ctx=SimpleNamespace(profile=profile)))
+    assert error.value.issue == 682
+    for desktop, base in profiles.CONTAINER_SHELL.items():
+        if base == kubuntu:
+            assert 'updates' not in profiles.load_profile(desktop)
+            with pytest.raises(RecipeBlocked, match='private local'):
+                fx.guard(SimpleNamespace(target=object(), desktop=desktop))
+
+
 def test_wrong_target_blocked_before_setup():
     target = SimpleNamespace(placement='native', physical=None)
     for host, package, destination in [('guest', 'appimage', 'local'), ('container', 'deb', 'local'),
                                        ('container', 'appimage', 's3'), ('container', 'appimage', 'local')]:
         ctx = SimpleNamespace(host=host, placement='native', package=package, destination=destination,
-                              target=target, red=False)
+                              target=target, desktop='kubuntu-kde-wayland', red=False)
         with pytest.raises(RecipeBlocked):
             fx.guard(ctx)
 
@@ -121,16 +136,19 @@ def test_owned_copy_and_loopback_ranges(bundle, whole):
     mirror.resume.set()
     url = '/mirror/' + feed['release']['tag'] + '/' + mirror.image.name
 
-    def get(path, header=None):
+    def get(path, header=None, method='GET'):
         conn = http.client.HTTPConnection('127.0.0.1', mirror.server_port, timeout=5)
         try:
-            conn.request('GET', path, headers={'Range': header} if header else {})
+            conn.request(method, path, headers={'Range': header} if header else {})
             response = conn.getresponse()
             return response.status, response.read(), response.getheader('Content-Range')
         finally:
             conn.close()
     try:
         assert get('/nightly.json')[:2] == (200, json.dumps(feed).encode())
+        for method in ('HEAD', 'POST', 'PUT', 'DELETE'):
+            assert get('/nightly.json', method=method)[0] == 405
+            assert mirror.ledger[-1] == ('other', False, 405)
         assert get('/stable.json')[0] == get('/../bundle.json')[0] == 404
         assert get(url + '?unexpected')[0] == 404
         for invalid in ('bytes=-2', 'bytes=0-10', 'bytes=1-3,3-4', 'bytes=2-1'):
@@ -170,6 +188,8 @@ def test_independent_transfer_and_signature_evidence(bundle, whole, tmp_path):
         return recipe.downloaded({**result, **changes}, feed, previous, image, log, whole)
 
     assert accepted()
+    assert not accepted(events + [('SHA256SUMS', False, 503)])
+    assert not accepted(events + [('other', False, 405)])
     for i in range(len(events)):
         assert not accepted(events[:i] + events[i+1:])
     assert not accepted(signature={'trustedComment': 'put.gd v26.101.2 stable'})
@@ -323,6 +343,7 @@ def test_restart_rejects_changed_candidate_or_late_old_helper(restarting, tmp_pa
     ctx, before, mounted = restarting
     ctx.recipe = recipe.TRIALS['appimage_update.whole']
     ctx.out = tmp_path / 'evidence'
+    ctx.evidence = Evidence(ctx.out)
     ctx.wait = lambda predicate, what, timeout: predicate()
     image = tmp_path / 'applications' / 'image'
     image.parent.mkdir()

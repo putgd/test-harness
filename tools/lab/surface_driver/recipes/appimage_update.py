@@ -36,7 +36,8 @@ def downloaded(result, feed, previous, image, ledger, whole):
     required = [(channel + '.json', False, 200), ('SHA256SUMS', False, 200),
                 ('SHA256SUMS.minisig', False, 200), (name + '.zsync', False, 200)]
     allowed = {file for file, _, _ in required} | {name}
-    if any(row not in ledger for row in required) or any(file not in allowed for file, _, _ in ledger):
+    if any(row not in ledger for row in required) or any(
+            file not in allowed or code not in (200, 206) for file, _, code in ledger):
         return False
     requests = [(part, code) for file, part, code in ledger if file == name]
     delta = result.get('zsync') or {}
@@ -204,7 +205,7 @@ def restart(ctx, image, env, before, installed, wanted, channel, document):
     ctx.expect(runtimes == [before['runtime']] and residents == [before['pid']],
                'The original runtime and resident still own the old mount before Restart')
     before = dict(before, helpers=sorted(set(before['helpers']).union(helpers)))
-    write_json(ctx.out / 'pending.json', before)
+    write_json(ctx.out / 'pending.json', before, redactor=ctx.evidence.redactor)
     with proves(ctx, RESTART, 'Restart retires the old runtime and mount and starts the exact installed release', 'restart.json'):
         settings.live_click(ctx, 'restartAfterUpdate')
         candidate = wait_for_restart(ctx, before)
@@ -219,7 +220,7 @@ def restart(ctx, image, env, before, installed, wanted, channel, document):
                    'The same new mounted resident answers after settlement')
         ctx.expect(not any(fixture.processes(before['mount'], before['inode'])),
                    'No runtime, resident or helper from the old image remains after settlement')
-        write_json(ctx.out / 'restart.json', dict(before=before, after=after))
+        write_json(ctx.out / 'restart.json', dict(before=before, after=after), redactor=ctx.evidence.redactor)
         status = _status(ctx)
         install = status['install']
         ctx.expect(matches_build(status, wanted, channel, image) and not install['restartRequired']
@@ -232,7 +233,7 @@ def restart(ctx, image, env, before, installed, wanted, channel, document):
     settings.opened(ctx, 0, fixture='app-profile')
     at_bottom(ctx)
     with proves(ctx, RESTART, 'Settings names the previous and running versions', 'updated'):
-        says(ctx, r'Updated from %s to %s\b' % (re.escape(before['build']['version']), re.escape(wanted['version'])),
+        says(ctx, r'Updated from %s to %s(?=\.(?: |$)|$)' % (re.escape(before['build']['version']), re.escape(wanted['version'])),
              'Settings shows the exact completed upgrade', 'updated')
 
 
@@ -243,7 +244,7 @@ def run(ctx, whole):
     release = feed['release']
     asset = release['assets']['appimage']
     write_json(ctx.out / 'baseline.json', dict(before=before, target=wanted, asset=asset['sha256'],
-                                               bundle=ctx.profile['updates']['bundleSha256']))
+                                               bundle=ctx.profile['updates']['bundleSha256']), redactor=ctx.evidence.redactor)
     settings.opened(ctx, 0, fixture='app-profile')
     document = settings.persisted(ctx)
     settings.live_click(ctx, 'checkForUpdatesNow')
