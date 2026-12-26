@@ -337,3 +337,140 @@ class BudgieBuffers(unittest.TestCase):
             owned.return_value = False
             with self.assertRaisesRegex(RuntimeError, 'not the private'):
                 probe.window_pixels(kind, 'one', pid, (80, 50))
+
+
+class ContainerGraphics(unittest.TestCase):
+    def setUp(self):
+        from tools.lab.surface_driver import graphics
+        self.graphics = graphics
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = Mock(root=str(self.root))
+        self.target.session.return_value = json.dumps(['xcb', 'llvmpipe (LLVM 20.1.8, 256 bits)'])
+        self.observer = graphics.Graphics(self.target, 'x11')
+        self.rows = self.observer.report['recordings']
+
+    def test_native_client_renderer_is_independent_of_capture(self):
+        for protocol, platform, name, mode, vendor in (
+                ('x11', 'xcb', 'llvmpipe (LLVM 20.1.8, 256 bits)', 'software', None),
+                ('wayland', 'wayland', 'softpipe', 'software', None),
+                ('wayland', 'wayland', 'Mesa Intel(R) UHD Graphics 770 (ADL-S GT1)', 'hardware', 'intel'),
+                ('x11', 'xcb', 'AMD Radeon 740M (radeonsi, LLVM 20.1.8, DRM 3.64)', 'hardware', 'amd'),
+                ('wayland', 'xcb', 'AMD Radeon 740M', 'unknown', None),
+                ('x11', 'xcb', 'unrecognized', 'unknown', None)):
+            with self.subTest(name=name, protocol=protocol):
+                self.target.session.return_value = json.dumps([platform, name])
+                result = self.graphics.renderer(self.target, protocol)
+                self.assertEqual((result['mode'], result['vendor']), (mode, vendor))
+        self.target.session.side_effect = TimeoutError()
+        self.assertIsNone(self.graphics.renderer(self.target, 'x11')['name'])
+        self.assertEqual(self.rows, [])
+
+    @staticmethod
+    def answer(encoder='vah264enc', frames=12, state='recording', identity='clip'):
+        return dict(recordingId=identity, state=state, progress=dict(encoder=encoder, framesEncoded=frames))
+
+    def test_only_encoded_frames_from_the_requested_recording_count(self):
+        for method, answer in [
+                ('recording.capabilities', dict(self.answer(), liveH264Encoders=['vah264enc'])),
+                ('recording.inspect', self.answer(state='ready')),
+                ('recording.inspect', self.answer(identity='another')),
+                ('recording.inspect', self.answer(encoder='h264_vaapi')),
+                ('recording.inspect', self.answer(encoder='unknown')),
+                ('recording.inspect', dict(self.answer(), progress={'exportFraction': .9})),
+                *[('recording.start', self.answer(frames=count)) for count in (True, -1, 0, None, '1')]]:
+            with self.subTest(method=method, answer=answer), patch.object(self.graphics, 'recorder_device', return_value=None):
+                self.observer.observe(method, {'id': 'clip'}, answer)
+                self.assertEqual(self.rows, [])
+
+    def test_software_capture_and_unobserved_device_never_borrow_the_renderer(self):
+        self.target.session.return_value = json.dumps(['wayland', 'AMD Radeon 740M'])
+        with patch.dict(os.environ, PUTGD_LAB_GPU='intel'):
+            observer = self.graphics.Graphics(self.target, 'wayland')
+        self.assertEqual(observer.report['requestedVendor'], 'intel')
+        self.assertEqual(observer.report['renderer']['vendor'], 'amd')
+        with patch.object(self.graphics, 'recorder_device') as device:
+            for name in ('x264enc', 'openh264enc', 'vah264lpenc'):
+                observer.observe('recording.inspect', {'id': name}, self.answer(name, identity=name, state='reviewing'))
+            device.assert_not_called()
+        self.assertEqual([(r['backend'], r['vendor']) for r in observer.report['recordings']],
+                         [('software', None), ('software', None), ('vaapi', None)])
+
+    def test_device_belongs_to_the_helper_with_this_open_clip(self):
+        proc = self.root / 'proc'
+        def process(pid, path, executable='putgd-record'):
+            folder = proc / str(pid)
+            fds = folder / 'fd'
+            fds.mkdir(parents=True)
+            (folder / 'exe').symlink_to('/bin/' + executable)
+            (fds / '1').symlink_to(path)
+            (fds / '2').symlink_to('/dev/dri/renderD128')
+            return fds
+        clip = self.root / 'data/putgd/recording/clip/working.mkv'
+        process(1, clip, 'another-app')
+        process(2, '/elsewhere/recording/clip/working.mkv')
+        process(3, self.root / 'data/putgd/recording/other/working.mkv')
+        read = lambda: self.graphics.recorder_device(self.root, 'clip', proc=proc)
+        with patch.object(self.graphics, 'render_device', side_effect=lambda fd, _: (str(fd.readlink()), '0x1002')):
+            self.assertIsNone(read())
+            fds = process(4, clip)
+            self.assertEqual(read(), ('/dev/dri/renderD128', '0x1002'))
+            (fds / '3').symlink_to('/dev/dri/renderD129')
+            self.assertIsNone(read())
+
+    def test_open_device_number_selects_sysfs_vendor(self):
+        import stat
+        fd = Mock()
+        fd.stat.return_value = Mock(st_rdev=os.makedev(226, 129), st_mode=stat.S_IFCHR)
+        fd.readlink.return_value = Path('/dev/dri/renderD128')
+        vendor = self.root / '226:129/device/vendor'
+        vendor.parent.mkdir(parents=True)
+        vendor.write_text('0x8086\n')
+        self.assertIsNone(self.graphics.render_device(fd, self.root))
+        fd.readlink.return_value = Path('/dev/dri/renderD129')
+        self.assertEqual(self.graphics.render_device(fd, self.root), ('/dev/dri/renderD129', '0x8086'))
+        vendor.write_text('unexpected')
+        self.assertIsNone(self.graphics.render_device(fd, self.root))
+        fd.stat.return_value.st_mode = stat.S_IFREG
+        self.assertIsNone(self.graphics.render_device(fd, self.root))
+
+    def test_driver_keeps_live_device_through_stop_in_private_receipt_only(self):
+        from tools.lab.surface_driver.context import DriverContext
+        from tools.lab.surface_driver.receipts import write_receipts
+        env = dict(host='container', placement='native', destination='local', desktop='mint-cinnamon-x11',
+                   package='deb', graphics=self.observer.report)
+        ctx = DriverContext(self.target, env, {}, self.root, self.root)
+        ctx.graphics = self.observer
+        with patch.object(self.graphics, 'recorder_device', return_value=('/dev/dri/renderD129', '0x8086')) as device:
+            for method, count, state in [('start', 0, 'recording'), ('stop', 34, 'reviewing'), ('inspect', 32, 'reviewing')]:
+                result = self.answer('vaapih264enc', count, state)
+                self.target.cli.return_value = dict(returncode=0, stdout=json.dumps(dict(ok=True, result=result)))
+                self.assertEqual(ctx.call('recording.' + method, {'id': 'clip'}), result)
+            device.assert_called_once_with(str(self.root), 'clip')
+        coverage = self.root / 'coverage.json'
+        write_receipts(self.root, env, [], 'synthetic', coverage, evidence=ctx.evidence)
+        receipt = json.loads((self.root / 'receipt.json').read_text())['environment']['graphics']
+        self.assertEqual(receipt['renderer']['mode'], 'software')
+        self.assertEqual(receipt['recordings'], [dict(recordingId='clip', encoder='vaapih264enc', backend='vaapi',
+                                                     framesEncoded=34, vendor='intel', vendorId='0x8086', renderNode='/dev/dri/renderD129')])
+        self.assertNotIn('graphics', coverage.read_text())
+        self.assertTrue(ctx.evidence.scan()['passed'])
+
+    def test_timed_commands_sample_during_capture_but_require_resident_confirmation(self):
+        from threading import Event
+        from tools.lab.surface_driver.fixtures.recordings import timed_commands
+        sampled = Event()
+        def sample(root, identity):
+            sampled.set()
+            return ('/dev/dri/renderD128', '0x1002')
+        ctx = Mock(graphics=self.observer)
+        ctx.target.socket = '/private/socket'
+        ctx.shell.side_effect = lambda *_args, **_kwargs: sampled.wait(5)
+        with patch.object(self.graphics, 'recorder_device', side_effect=sample) as device:
+            self.assertTrue(timed_commands(ctx, 'clip', None))
+            device.assert_called_once_with(str(self.root), 'clip')
+        self.assertEqual(self.rows, [])
+        self.observer.observe('recording.inspect', {'id': 'clip'}, self.answer(state='reviewing'))
+        self.assertEqual(self.rows[0]['vendor'], 'amd')
+        other = self.answer('x264enc', state='reviewing', identity='other')
+        self.observer.observe('recording.inspect', {'id': 'other'}, other)
+        self.assertIsNone(self.rows[1]['vendor'])

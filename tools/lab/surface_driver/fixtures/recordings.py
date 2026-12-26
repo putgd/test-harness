@@ -485,11 +485,17 @@ def shown(ctx, identity):
     return {end:at for (which,end),at in getattr(ctx,'_shown',{}).items() if which==identity}
 
 
+def timed_commands(ctx, identity, sound):
+    request={'socket':ctx.target.socket,'id':identity,**{k:TAKE[k] for k in ('before','pause','after')},**(sound or {})}
+    graphics=getattr(ctx,'graphics',None)
+    with graphics.timed(identity) if graphics else nullcontext():
+        return ctx.shell('python3 -c '+shlex.quote(TAKE_PROGRAM)+' '+shlex.quote(json.dumps(request)),timeout=60)
+
+
 def take(ctx, identity, sound=None):
     """Start, pause, resume and stop on the target's own clock: SSH is too slow to time a pause."""
     quiet(ctx,identity)
-    request={'socket':ctx.target.socket,'id':identity,**{k:TAKE[k] for k in ('before','pause','after')},**(sound or {})}
-    reply=ctx.shell('python3 -c '+shlex.quote(TAKE_PROGRAM)+' '+shlex.quote(json.dumps(request)),timeout=60)
+    reply=timed_commands(ctx,identity,sound)
     if reply['returncode']:raise RecipeBlocked('the timed recording commands did not run')
     value=json.loads(reply['stdout'])
     if 'silent' in value:raise RecipeBlocked('the test tone stopped playing',issue=1364)

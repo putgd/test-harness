@@ -854,9 +854,13 @@ def main(argv=None):
         environment['target']=target.identity()
         if environment['target'].get('session_type')!=profile['session']:
             raise RecipeBlocked('native session type does not match the selected desktop profile')
+        graphics = None
         if args.host == 'container' and args.placement == 'native' and args.destination == 'local':
             # Only after guard_target has proved local transport in a disposable container.
+            from tools.lab.surface_driver.graphics import Graphics
             from tools.lab.surface_driver.wayland_buffers import configure
+            graphics = Graphics(target, profile['session'])
+            environment['graphics'] = graphics.report
             configure(target, profile, environment)
         target.start()
         environment['kwin_entry_staging'] = getattr(target, 'kwin_entry_receipts', [])
@@ -864,6 +868,7 @@ def main(argv=None):
         if isinstance(clipboard_report, dict):
             environment['clipboard_preservation'] = clipboard_report
         context=DriverContext(target,environment,profile,args.catalog,args.out)
+        context.graphics = graphics
         if args.red:
             context.red=environment['red_run']=True
         evidence=context.evidence
