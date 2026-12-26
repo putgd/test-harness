@@ -156,14 +156,24 @@ class ScreenLock(unittest.TestCase):
         props = dict(Id='c1', Name='lab', User=(1000, '/user'), Type='wayland', Class='user',
                      Active=True, Remote=False, LockedHint=False)
         self.assertIs(lock._seat(sessions, path, props), False)
-        for wrong in (dict(Id='c2'), dict(Active=False), dict(Remote=True), dict(Name='other'),
-                      dict(Type='tty'), dict(Class='greeter'), dict(LockedHint='false')):
-            self.assertRefused('unsupported session for the GNOME lock check', lock._seat, sessions, path, props | wrong)
+        identity = 'cannot verify the display session identity'
+        for wrong, reason in (
+                (dict(Id='c2'), identity), (dict(Name='other'), identity),
+                (dict(User=(1234, '/other')), identity),
+                (dict(Type='tty'), 'expected a Wayland display session'),
+                (dict(Class='greeter'), 'expected a user session'),
+                (dict(Active=False), 'cannot verify an active display session'),
+                (dict(Remote=True), 'cannot verify a local display session'),
+                (dict(LockedHint='false'), 'cannot verify the session lock state')):
+            with self.subTest(reason=reason):
+                self.assertRefused(reason, lock._seat, sessions, path, props | wrong)
         for rows in ([], sessions * 2):
             self.assertRefused('expected exactly one session in the checks pod', lock._seat, rows, path, props)
-        self.assertRefused('unsupported session for the GNOME lock check', lock._seat, sessions, path + '2', props)
+        self.assertRefused(identity, lock._seat, sessions, path + '2', props)
+        self.assertRefused(identity, lock._seat, [sessions[0][:-1]], path, props)
+        self.assertRefused(identity, lock._seat, [sessions[0] + ('extra',)], path, props)
         foreign = [('c1', 1000, 'lab', 'seat-marker', path)]
-        self.assertRefused('unsupported session for the GNOME lock check', lock._seat, foreign, path, props)
+        self.assertRefused('the display session is not on the expected seat', lock._seat, foreign, path, props)
 
     def test_display_is_bound_to_session_leader_not_the_driver_service(self):
         seat = lock.Seat.__new__(lock.Seat)

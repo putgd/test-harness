@@ -31,12 +31,17 @@ def _private_bus(lines):
 
 def _seat(sessions, path, props):
     require(len(sessions) == 1, 'expected exactly one session in the checks pod')
-    require(sessions[0][1:] == (1000, 'lab', 'seat0', path)
-            and path.startswith(ROOT + '/session/') and props.get('Id') == sessions[0][0]
-            and props.get('Name') == 'lab' and props.get('User', [None])[0] == os.getuid() == 1000
-            and props.get('Type') == 'wayland' and props.get('Class') == 'user'
-            and props.get('Active') is True and props.get('Remote') is False
-            and type(props.get('LockedHint')) is bool, 'unsupported session for the GNOME lock check')
+    row = sessions[0]
+    require(len(row) == 5 and row[1:3] == (1000, 'lab') and row[4] == path
+            and path.startswith(ROOT + '/session/') and props.get('Id') == row[0]
+            and props.get('Name') == 'lab' and props.get('User', [None])[0] == os.getuid() == 1000,
+            'cannot verify the display session identity')
+    require(row[3] == 'seat0', 'the display session is not on the expected seat')
+    require(props.get('Type') == 'wayland', 'expected a Wayland display session')
+    require(props.get('Class') == 'user', 'expected a user session')
+    require(props.get('Active') is True, 'cannot verify an active display session')
+    require(props.get('Remote') is False, 'cannot verify a local display session')
+    require(type(props.get('LockedHint')) is bool, 'cannot verify the session lock state')
     return props['LockedHint']
 
 
