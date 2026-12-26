@@ -63,7 +63,7 @@ def load_profile(desktop, directory=None):
 def own_desktop(desktop, package, directory=None):
     """What a desktop that belongs to one run has on top of its profile: the window witness, which no lab machine's own GNOME has."""
     value = {}
-    if desktop == 'aurora-kde-wayland':
+    if desktop in ('aurora-kde-wayland', 'neon-kde-wayland'):
         kde = load_profile('kubuntu-kde-wayland', directory)
         value.update(focus=kde['focus'], compositor=kde['compositor'], shell_health=kde['shell_health'])
     if desktop == 'fedora-gnome-wayland':
