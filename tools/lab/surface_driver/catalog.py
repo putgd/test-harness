@@ -80,10 +80,16 @@ def semantic_matches(control, selector):
 class Catalog:
     def __init__(self, directory, profile):
         self.directory, self.profile, self._heard = Path(directory), profile, {}
-        aliases = json.loads((Path(__file__).with_name('profiles') / 'control-names.json').read_text())
-        aliases.update(profile.get('control_names', {}))
+        manifest = self.directory / 'manifest.json'
+        if manifest.is_file() and json.loads(manifest.read_text()).get('kind') == 'synthetic-ui-inventory':
+            raise RecipeBlocked('private inventory cannot be used as a rendered catalog')
         self.inventories = {p.name.removesuffix('.controls.json'): json.loads(p.read_text())
                             for p in sorted(self.directory.glob('*.controls.json'))}
+        self._apply_aliases()
+
+    def _apply_aliases(self):
+        aliases = json.loads((Path(__file__).with_name('profiles') / 'control-names.json').read_text())
+        aliases.update(self.profile.get('control_names', {}))
         for inventory in self.inventories.values():
             for control in inventory.get('controls', []):
                 control['accessibleNames'] = list(dict.fromkeys(control.get('accessibleNames', []) + aliases.get(control.get('name'), [])))
@@ -126,6 +132,11 @@ class Catalog:
                       'toolTip':'Recent custom color #'+recent[1]}]
         return found
 
+    def _text_sources(self, pictures):
+        paths = [self.directory / (p + '.text.json') for p in sorted(pictures)] or sorted(self.directory.glob('*.text.json'))
+        for path in paths:
+            yield path.read_bytes() if path.is_file() else b''
+
     def spoken(self, name, pictures=frozenset()):
         """What a screen reader hears of the control NAME in PICTURES, or in any picture of put.gd.
 
@@ -136,9 +147,7 @@ class Catalog:
         key = name, pictures
         if key not in self._heard:
             heard = {}
-            paths = [self.directory / (p + '.text.json') for p in sorted(pictures)] or sorted(self.directory.glob('*.text.json'))
-            for path in paths:
-                raw = path.read_bytes() if path.is_file() else b''
+            for raw in self._text_sources(pictures):
                 if name.encode() not in raw:
                     continue
                 for widget in json.loads(raw).get('widgets', []):

@@ -122,13 +122,13 @@ def rows(folder, looks=proven.signed):
     if private_path(folder):
         return
     plan = read_summary(folder / 'run.json')
-    if 'privateSource' in plan or plan.get('tag', '').startswith('private-'):
+    if 'privateSource' in plan or 'inventorySha256' in plan or plan.get('tag', '').startswith('private-'):
         return
     if 'break' in plan:     # only one of the check's deliberate failures was tried, so nothing of this run is for the map
         return
     kept = folder / 'results.json'
     found = read_summary(kept)['results'] if kept.exists() else []
-    if private_trial(found, plan.get('recipes', ())):
+    if any('inventorySha256' in done for done in found) or private_trial(found, plan.get('recipes', ())):
         return
     found = [done for done in found if done['result'] == FAILED or not (plan['red'] or done.get('red'))]    # another red run proves nothing
     failed = {}         # a pass says when its check failed in the same folder, so that nobody can leave that out unseen

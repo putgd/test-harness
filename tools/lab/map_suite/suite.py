@@ -53,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.lab import desktop_lock, lab, nightly_desktops as nightly  # noqa: E402
-from tools.lab.map_suite import guard, proof, results, source  # noqa: E402
+from tools.lab.map_suite import guard, private_inventory, proof, results, source  # noqa: E402
 from tools.lab.map_suite.api import COULDNT_RUN, CouldntRun, DRIVER, FAILED, PASSED, recipe_version, utc  # noqa: E402
 
 REPOSITORY = 'putgd/put.gd-desktop'
@@ -119,7 +119,18 @@ def package_for(tag, asset, private, *, mounted=Path('/putgd'), installed=Path('
         raise CouldntRun('missing or invalid private build files') from error
 
 
-def private_package(tag, asset, private, mounted, installed):
+def inventory_package(plan):
+    """Use the real private mounts. Keep the same package checks as a rendered comparison."""
+    if BASE != private_inventory.BASE or BASE.resolve() != BASE or proof.OLDER in os.environ:
+        raise CouldntRun('private inventory requires the isolated suite directory and fresh evidence')
+    try:
+        return private_package(plan['tag'], plan['asset'], plan['privateSource'],
+                               private_inventory.MOUNTED, private_inventory.INSTALLED, inventory_plan=plan)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise CouldntRun('missing or invalid private inventory build files') from None
+
+
+def private_package(tag, asset, private, mounted, installed, *, inventory_plan=None):
     if not isinstance(private, dict) or not re.fullmatch('[0-9a-f]{40}', private.get('harness', '')):
         raise CouldntRun('missing private source metadata')
     commit = private['commit']
@@ -133,10 +144,16 @@ def private_package(tag, asset, private, mounted, installed):
             or (private['kind'] == 'pr' and (type(private.get('pr')) is not int or private['pr'] <= 0))
             or asset not in (private['package'] + '-x86_64.deb', private['package'] + '-x86_64.rpm')):
         raise CouldntRun('private builds require the requested native package in a lab container')
+    if inventory_plan is not None:
+        manifest = private_inventory.manifest(inventory_plan)
+    else:
+        manifest = read(BASE / 'builds' / tag / 'catalog/manifest.json')
+        if manifest.get('kind') == 'synthetic-ui-inventory':
+            raise CouldntRun('private inventory cannot be used as a rendered catalog')
     build = read(mounted / 'build-info.json')
     if (build.get('gitCommit') != commit or build.get('gitTree') != private['tree']
             or build.get('dirty') is not False or read(installed) != build
-            or read(BASE / 'builds' / tag / 'catalog/manifest.json')['build'] != build):
+            or manifest['build'] != build):
         raise CouldntRun('private package and catalog must match the requested snapshot')
     files = list(mounted.glob('*' + Path(asset).suffix))
     if len(files) != 1 or files[0].is_symlink() or not files[0].is_file():
@@ -147,8 +164,15 @@ def private_package(tag, asset, private, mounted, installed):
         raise CouldntRun('private package checksum mismatch')
     # check_installed unpacks next to the package. The incoming files are root-owned.
     kept = BASE / 'builds' / tag / asset
-    kept.mkdir(exist_ok=True)
+    if inventory_plan is not None:
+        if (any(path.is_symlink() for path in (BASE / 'builds', kept.parent, kept))
+                or os.path.lexists(kept / 'files') or os.path.lexists(kept.with_name(asset + '.bin'))):
+            raise CouldntRun('private inventory requires a fresh native installation check')
+    kept.mkdir(parents=inventory_plan is not None, exist_ok=True)
     local = kept / package.name
+    if inventory_plan is not None and os.path.lexists(local) and (
+            local.is_symlink() or not local.is_file() or local.stat().st_nlink != 1):
+        raise CouldntRun('invalid private package copy')
     if not local.exists():
         shutil.copyfile(package, local)
     if nightly.digest(local) != digest:
@@ -160,7 +184,10 @@ def catalog(tag, commit, given=None):
     places = [given] if given else [BASE / 'builds' / tag / 'catalog', *HOME.glob('nd/inputs/%s-*/artifacts/catalog' % tag)]
     for place in places:
         try:
-            build = read(place / 'manifest.json')['build']
+            manifest = read(place / 'manifest.json')
+            if manifest.get('kind') == 'synthetic-ui-inventory':
+                raise CouldntRun('private inventory cannot be used as a rendered catalog')
+            build = manifest['build']
         except (OSError, ValueError, KeyError):
             continue
         if build['gitCommit'] == commit and build['dirty'] is False:
@@ -929,7 +956,11 @@ class Run:
                                                 plan['desktop'], uuid.uuid4().hex[:4]))
         folder.mkdir(parents=True, mode=0o700)
         nightly.save(folder / 'run.json', plan)
-        return cls(folder)
+        run = cls(folder)
+        if 'inventorySha256' in plan:
+            # Only a fresh run has the original request. A saved plan cannot authorize a replay.
+            run.inventory_request = json.dumps(plan, sort_keys=True)
+        return run
 
     def left(self):
         """What still has to run. A check marked `prove` that passed runs once more with the thing broken on purpose,
@@ -1083,6 +1114,8 @@ def this_desktop(run, package, wait):
         r['name'].startswith(('albums.', 'links.')) or any(i.startswith('mcp.') for i in r['interactions'])
         or r.get('helper') for r in plan['recipes'])
     tools, binaries = programs(plan['tag'], plan['asset'], package, helper=helper)
+    if 'inventorySha256' in plan and not {'/usr/bin/putgd', '/usr/bin/putgd-ui', '/usr/bin/putgd-cli'} <= binaries.keys():
+        raise CouldntRun('the private package lacks required installed programs')
     # Its own folder: the driver treats this path as private, and refuses evidence stored under it.
     (run.folder / 'host').mkdir(exist_ok=True)
     nightly.save(run.folder / 'host/package.json', {'installedBinarySha256': binaries})   # whose windows are put.gd's
@@ -1140,15 +1173,27 @@ def attempt(run, recipe, place, job):
                        '--campaign', 'map-suite', '--coverage', str(out) + '-coverage.json']
             if 'comparisonTheme' in plan.get('privateSource', {}):
                 command.extend(['--comparison-theme', plan['privateSource']['comparisonTheme']])
+            if 'inventorySha256' in plan:
+                command.extend(['--private-inventory', plan['inventorySha256']])
             with open(str(out) + '.log', 'ab') as log:
-                job.run(command + (['--red'] if red else []), cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
-                        lowered=plan['mode'] == 'guest', stderr=log, env={**environment, **({'PYTHONPATH': os.pathsep.join(map(str, paths))} if paths else {}), **DRIVER, **({proof.OLDER: '1'} if older else {})})
-        result, reason = results.verdict(out, name, plan['commit'])
+                env = {**environment, **DRIVER, **({proof.OLDER: '1'} if older else {})}
+                if paths:
+                    env['PYTHONPATH'] = os.pathsep.join(map(str, paths))
+                process = job.run(command + (['--red'] if red else []), cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
+                                  lowered=plan['mode'] == 'guest', stderr=log, env=env)
+        if 'inventorySha256' in plan:
+            result, reason = private_inventory.verdict(out, name, plan['commit'], plan['inventorySha256'], process.returncode)
+        else:
+            result, reason = results.verdict(out, name, plan['commit'])
     except CouldntRun as error:
         result, reason = COULDNT_RUN, str(error)
     except (OSError, subprocess.SubprocessError) as error:
         result, reason = COULDNT_RUN, 'the runner failed: ' + type(error).__name__
-    issue = None if result == PASSED else results.known_issue(out, name)
+    if 'inventorySha256' in plan:
+        code['inventorySha256'] = plan['inventorySha256']
+    issue = None
+    if result != PASSED and ('inventorySha256' not in plan or result == FAILED):
+        issue = results.known_issue(out, name)
     return finished(recipe, result, reason, seconds=round(time.time() - started), evidence=out.name, **code,
                     **({'issue': issue} if issue else {}))
 
@@ -1163,7 +1208,13 @@ def streak(run):
 
 def execute(run, wait=0, most=None, minutes=None, in_a_row=2):
     plan = run.plan
-    package, commit = package_for(plan['tag'], plan['asset'], plan.get('privateSource'))
+    original = getattr(run, 'inventory_request', None)
+    if 'inventorySha256' in plan or original is not None:
+        if original != json.dumps(plan, sort_keys=True) or run.results:
+            raise CouldntRun('cannot resume or change a private inventory run')
+        package, commit = inventory_package(plan)
+    else:
+        package, commit = package_for(plan['tag'], plan['asset'], plan.get('privateSource'))
     # Older published plans carry only a commit. Private plans always need the digest.
     verify_digest = 'privateSource' in plan or 'sha256' in plan
     if commit != plan['commit'] or (verify_digest and (package is None or nightly.digest(package) != plan.get('sha256'))):
@@ -1236,6 +1287,8 @@ def placement(guest):
 
 
 def plan_run(args):
+    private_inventory.arguments(args)
+    pin = getattr(args, 'private_inventory', None)
     guest = getattr(args, 'guest', False)      # round.py's runs are only on real desktops
     if guest:
         from tools.lab.map_suite.machine import asset
@@ -1251,19 +1304,29 @@ def plan_run(args):
         if (not isinstance(private, dict) or not private.get('harness')
                 or driver.get('commit') != private['harness'] or driver.get('changed') != []):
             raise CouldntRun('the private run requires its exact committed harness')
-    package, commit = package_for(args.tag, name, private)
+    if pin is None:
+        package, commit = package_for(args.tag, name, private)
+    selected = choose(args.recipes, args.desktop, args.missing_since, kind)
+    if pin is not None and (len(selected) != 1 or selected[0].name != args.recipes or selected[0].destinations != ('local',)):
+        raise CouldntRun('private inventory requires one exact local recipe')
     recipes = [dict(name=r.name, interactions=r.interactions, checks=r.checks, timeout=r.timeout, breaks=bool(r.red),
                     **({'helper': True} if 'mcp' in r.needs else {}),
                     **({'monitors': 2} if {'two-monitors', 'second-monitor'} & set(r.needs) else {}))
-               for r in choose(args.recipes, args.desktop, args.missing_since, kind)]
+               for r in selected]
     if args.red:
         recipes = [failure for r in recipes for failure in failures(r)]
     if not recipes:
         raise CouldntRun('nothing to run')
-    return dict(tag=args.tag, commit=commit, desktop=args.desktop, mode=placement(guest), host=guard.machine(),
-                package=kind, asset=name, sha256=nightly.digest(package), catalog=str(catalog(args.tag, commit, getattr(args, 'catalog', None))), red=args.red,
+    plan = dict(tag=args.tag, desktop=args.desktop, mode=placement(guest), host=guard.machine(),
+                package=kind, asset=name, red=args.red,
                 parked=args.parked, started=utc(), recipes=recipes,
                 **({'privateSource': private} if private is not None else {}))
+    if pin is not None:
+        plan.update(inventorySha256=pin, catalog=str(private_inventory.CATALOG))
+        package, commit = inventory_package(plan)
+    else:
+        plan['catalog'] = str(catalog(args.tag, commit, getattr(args, 'catalog', None)))
+    return dict(plan, commit=commit, sha256=nightly.digest(package))
 
 
 def at_least_two(text):
@@ -1282,7 +1345,10 @@ def main(argv=None):
     running.add_argument('--package', choices=('appimage', 'deb', 'rpm', 'arch'),
                          help='the AppImage when left out; any other must already be installed on the machine. '
                               "In a virtual machine: the desktop's own kind, which is installed there")
-    running.add_argument('--private-source', type=json.loads, metavar='JSON', help='private lab snapshot metadata')
+    running.add_argument('--private-source', type=private_inventory.source_argument, action=private_inventory.Once,
+                         metavar='JSON', help='private lab snapshot metadata')
+    running.add_argument('--private-inventory', action=private_inventory.Once, metavar='SHA256',
+                         help='controller pin for a private comparison inventory')
     running.add_argument('--catalog', type=Path, metavar='DIR', help="the build's UI catalog, where it isn't in one of the usual places")
     running.add_argument('--guest', action='store_true', help="in a virtual machine, not on this machine's desktop")
     running.add_argument('--missing-since', type=float, metavar='DAYS')
@@ -1321,6 +1387,8 @@ def main(argv=None):
         return 0
     if bool(args.resume) == bool(args.tag and args.desktop):
         parser.error('give a TAG and --desktop, or --resume RUN')
+    if args.private_inventory is not None and (args.resume or args.list):
+        parser.error('private inventory needs a new run')
     if args.list:
         for recipe in choose(args.recipes, args.desktop, args.missing_since, args.package or 'appimage'):
             if args.red and not recipe.red:
@@ -1340,6 +1408,8 @@ def main(argv=None):
     guard.machine()
     BASE.mkdir(parents=True, exist_ok=True)
     try:
+        if args.resume:
+            private_inventory.arguments(args)
         run = Run(args.resume) if args.resume else Run.create(plan_run(args))
         run.told = told
         print(run.folder, flush=True)

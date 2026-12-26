@@ -62,7 +62,18 @@ class DriverContext(Context):
                 raise LiveEvidenceRefused('live destination '+str(self.destination)+' blocked by secret-safe evidence: '
                                           +', '.join(blockers))
             self._live_admitted = True
-        self.catalog, self.out = Catalog(catalog,profile), Path(out)
+        self.out = Path(out)
+        if 'inventorySha256' in environment:
+            from .inventory import PrivateInventory
+            if (self.destination != 'local' or not isinstance(catalog, PrivateInventory) or not catalog.trial
+                    or catalog.trial.out != self.out or catalog.trial.pin != environment['inventorySha256']
+                    or any(profile.get(k) != catalog.profile.get(k)
+                           for k in ('desktop', 'session', 'control_names', 'catalog_windows'))):
+                raise RecipeBlocked('private UI inventory does not match this driver context')
+            self.catalog = catalog
+            self.inventory_sha256 = catalog.trial.pin
+        else:
+            self.catalog = Catalog(catalog,profile)
         self.profile = dict(profile, guest=environment.get('guest'))
         # Tier 1's recipes (outcomes*) read the profile as it is, every other one with its map_checks over it.
         own = self.profile.pop('map_checks', {})
@@ -710,7 +721,10 @@ class DriverContext(Context):
         return 'the display\'s picture is too large: %d bytes compressed, %d at most' % (len(data), self.DISPLAY_BYTES)
 
     def use_catalog(self, window, reference):
-        self.catalog.reference(reference)
+        if getattr(self.catalog, 'inventory_only', False) is True:
+            self.catalog.require_state(reference)
+        else:
+            self.catalog.reference(reference)
         self._captures[window] = reference
 
     def _live_control(self, selector, window, geometry, candidates):
@@ -1897,7 +1911,9 @@ SD_CLIPBOARD
         return self.evidence.redactor.url(value)
 
     def _secret_names(self):
-        names = set()
+        # Retain the complete validated union even if a recipe narrows the
+        # candidate lists later. Continue to include newly observed rows.
+        names = set(self.catalog.sensitive_union) if getattr(self.catalog, 'inventory_only', False) is True else set()
         for inventory in self.catalog.inventories.values():
             for row in inventory.get('controls', []):
                 if ((SECRET_FIELD.search(row.get('name', '')) or row.get('sensitive'))
@@ -1943,6 +1959,9 @@ SD_CLIPBOARD
         A recipe sets ``_frames_withheld`` (a reason) while the screen can show something that
         must never reach evidence, such as a signed link; no pixels are captured then.
         """
+        # Block even desktop-drawn and withheld frames, before capture or review.
+        if reference is not None and getattr(self.catalog, 'inventory_only', False) is True:
+            self.catalog.reference(reference)
         self._check_time()
         if getattr(self, '_frames_withheld', None):
             self.review('frame withheld: '+self._frames_withheld)

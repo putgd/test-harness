@@ -1,5 +1,6 @@
 """Keyring preparation restricted to disposable local checks jobs."""
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -105,11 +106,49 @@ def checks_pod(run, target, reason):
         check_mounts(Path('/proc/self/mountinfo').read_text().splitlines())
         require(Path(MARK).read_text().strip() == pod and re.search(
             r'^search[ \t]+runs\.svc\.cluster\.local(?:\s|$)', Path('/etc/resolv.conf').read_text(), re.M), reason)
-        settings = json.loads(Path('/lab-test/settings.json').read_text())
+        if getattr(run, 'inventory_sha256', None) is None:
+            settings = json.loads(Path('/lab-test/settings.json').read_text())
+        else:
+            # Repeat the bounded, duplicate-free read of the projected ConfigMap.
+            from tools.lab.map_suite import private_inventory
+            try:
+                settings = private_inventory.settings()
+                require('inventory' in settings, reason)
+            except private_inventory.CouldntRun:
+                raise RecipeBlocked(reason) from None
         require(isinstance(settings, dict) and settings.get('profile') == run.desktop
                 and settings.get('red') is run.red and isinstance(settings.get('recipes'), str), reason)
         return settings
     except (OSError, ValueError, IndexError):
+        raise RecipeBlocked(reason) from None
+
+
+def _inventory_job(run, settings, recipe, history, reason):
+    """Recheck the job against the proof the driver already verified, before input or keyring setup."""
+    from .. import editor_input, inventory
+
+    if history:
+        name = 'history.categories'
+    else:
+        require(recipe in editor_input.RECIPES and run.desktop == editor_input.DESKTOP, reason)
+        name = recipe
+    try:
+        pin = run.inventory_sha256
+        proof = settings['inventory']['proof']
+        request = proof['request']
+        private = request['privateSource']
+        raw = json.dumps(proof, sort_keys=True, separators=(',', ':')).encode()
+        require(sha256(raw).hexdigest() == pin and re.fullmatch('[0-9a-f]{32}', settings['resultsId'])
+                and run.red is False and run.package in ('deb', 'rpm') and request['package'] == run.package
+                and request['mode'] == 'private-inventory-v1' and request['side'] == 'after'
+                and request['host'] == 'container' and request['destination'] == 'local'
+                and request['desktop'] == run.desktop and request['recipe'] == name
+                and request['red'] is False and request['synthetic'] is True
+                and request['publish'] is False and request['release'] is False
+                and private['kind'] == 'worktree' and private['comparisonTheme'] == 'dark', reason)
+        inventory.exact(settings, dict(profile=run.desktop, recipes=name, red=False, resultsId=settings['resultsId'],
+                                       privateSource=private, inventory=dict(proof=proof, sha256=pin)))
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         raise RecipeBlocked(reason) from None
 
 
@@ -120,6 +159,9 @@ def guard_job(run, target, recipe, *, history=False):
     settings = checks_job(run, target, reason)
     try:
         allowed = {'profile', 'recipes', 'red', 'privateSource', 'resultsId'}
+        if getattr(run, 'inventory_sha256', None) is not None:
+            _inventory_job(run, settings, recipe, history, reason)
+            allowed.add('inventory')
         if history:
             names = settings['recipes'].split(',')
             require(run.desktop in HISTORY_DESKTOPS and settings.keys() <= allowed | {'gpu', 'collectionSeconds'}

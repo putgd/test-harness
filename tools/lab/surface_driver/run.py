@@ -534,6 +534,9 @@ def confined(function):
 
 @confined
 def run_recipes(context, recipes, environment, out, campaign, coverage):
+    if getattr(getattr(context, 'catalog', None), 'inventory_only', False) is True:
+        from tools.lab.surface_driver.inventory_trial import check_run
+        check_run(context, recipes, environment, out, campaign, coverage)
     # Live evidence only through a context the gate admitted at construction,
     # for the same destination; refused before anything is written.
     destination = getattr(context, 'destination', 'local')
@@ -756,6 +759,11 @@ def _run_recipes(context, recipes, environment, out, campaign, coverage, termina
                     functional='failed'
                     reason=str(late) if isinstance(late,RecipeFailed) else 'driver error: '+type(late).__name__
                     failure='; '.join(filter(None,(failure,reason)))
+        # A recipe or cleanup handler may have caught the original refusal.
+        if getattr(getattr(context, 'catalog', None), 'inventory_refused', False) is True:
+            cleanup_block = 'private inventory cannot satisfy the requested catalog operation'
+            if functional == 'passed' or cause == 'outcome':
+                functional, failure, cause, issue = 'blocked', cleanup_block, 'blocked', None
         context.evidence.command('recipe-output', {'stdout': stdout.getvalue(), 'stderr': stderr.getvalue()})
         if cleanup:
             cleanup_failure = 'fixture cleanup failed: ' + '; '.join(cleanup)
@@ -900,6 +908,13 @@ def export_coverage(evidence, out, rows, campaign, destination):
 run_recipes.final_audit = finish_evidence
 
 
+class InventoryPin(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error('repeated --private-inventory')
+        setattr(namespace, self.dest, value)
+
+
 def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--desktop',required=True)
@@ -923,6 +938,7 @@ def parser():
     p.add_argument('--profiles',type=Path)
     p.add_argument('--scroll-into-view',action='store_true',help='wheel a control that its panel cuts off into view before a click; without it the click is refused')
     p.add_argument('--comparison-theme', choices=['dark'], help='pin the app theme for a private picture pair')
+    p.add_argument('--private-inventory', action=InventoryPin, metavar='SHA256', help=argparse.SUPPRESS)
     p.add_argument('--red',action='store_true',help="break the real thing where each recipe calls ctx.break_here(); it must then fail")
     return p
 
@@ -930,6 +946,9 @@ def parser():
 @confined
 def main(argv=None):
     args=parser().parse_args(argv)
+    if args.private_inventory is not None:
+        from tools.lab.surface_driver import inventory_trial
+        inventory_trial.check_output(args)
     if args.comparison_theme and (args.host != 'container' or args.placement != 'native' or args.destination != 'local'):
         raise SystemExit('picture comparisons require a local check in a lab container')
     if not re.fullmatch(r'[A-Za-z0-9_.-]+',args.campaign):
@@ -963,6 +982,13 @@ def main(argv=None):
     exit_code=2
     evidence=Evidence(args.out)
     try:
+        catalog = args.catalog
+        if args.private_inventory is not None:
+            environment['inventorySha256'] = args.private_inventory
+            recipes = discover(args.recipes)
+            validate_recipes(recipes)
+            catalog = inventory_trial.admit(args, recipes)
+            args.inventory_sha256 = catalog.trial.pin
         profile=load_profile(args.desktop,args.profiles)
         if args.host == 'container':
             profile=merge(profile,own_desktop(args.desktop,args.package,args.profiles))
@@ -972,7 +998,8 @@ def main(argv=None):
         if args.bin_dir and (Path(args.bin_dir)/'putgd-mcp-python').exists():   # the map suite brings its own
             profile.update(mcp_python='putgd-mcp-python',mcp_helper='putgd-mcp')
         profile['scroll_into_view']=args.scroll_into_view
-        recipes=discover(args.recipes);validate_recipes(recipes)
+        if args.private_inventory is None:
+            recipes=discover(args.recipes);validate_recipes(recipes)
         if args.red and (unbreakable := [r.name for r in recipes if not r.red]):
             raise RecipeBlocked('no red= function, so a red run proves nothing: '+', '.join(unbreakable))
         shell_check_requested = any(r.name in shell_checks.NEEDS or
@@ -984,6 +1011,8 @@ def main(argv=None):
             shell_checks.check_placement(args)
         target=Target(run=run,host_profile=args.host_profile,bin_dir=args.bin_dir,session_root=args.session_root,
                       app_executable='putgd-launcher' if args.package=='appimage' else 'putgd', placement=args.placement)
+        if args.private_inventory is not None:
+            inventory_trial.check_target(args, target)
         # Only the boat native-head proof invokes this CLI. Owned guests do
         # not acquire a new host-tool dependency merely by naming their boat id.
         args.boat_cli = resolve_boat_cli() if target.physical and args.placement == 'boat' else None
@@ -1043,7 +1072,7 @@ def main(argv=None):
         clipboard_report = getattr(target, 'clipboard_report', None)
         if isinstance(clipboard_report, dict):
             environment['clipboard_preservation'] = clipboard_report
-        context=DriverContext(target,environment,profile,args.catalog,args.out)
+        context=DriverContext(target,environment,profile,catalog,args.out)
         context.graphics = graphics
         if args.red:
             context.red=environment['red_run']=True
@@ -1057,6 +1086,11 @@ def main(argv=None):
         # As for the catalog: the resident must positively report a clean build.
         if observed.get('dirty') is not False:
             raise RecipeBlocked('resident does not report a clean build (dirty must be false); use an identified clean artifact')
+        if args.private_inventory is not None:
+            if json.dumps(observed, sort_keys=True) != json.dumps(catalog.manifest['build'], sort_keys=True):
+                raise RecipeBlocked('resident build metadata differs from the private inventory')
+            from tools.lab.surface_driver.fixtures.checks_keyring import check_profile
+            check_profile(context)
         settings=context.call('settings.get')
         # Scheme-less links on the configured endpoints are links too (F3).
         context.evidence.redactor.add_link_hosts(endpoint_hosts(settings))
