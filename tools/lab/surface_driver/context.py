@@ -1780,6 +1780,8 @@ SD_CLIPBOARD
                 appearance = state.get('appearance', {})
                 if appearance.get('theme') == appearance.get('scheme') == comparison['theme']:
                     comparison['frames'].append(dict(path=path, sha256=digest, theme=appearance['scheme'], source='ui.viewState'))
+        except Stopped:
+            raise
         except (RecipeBlocked, DriverFailed):
             pass
 

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import map_export
 from tools.lab.map_suite import suite, results
-from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, Stopped
 from tools.lab.surface_driver.context import DriverContext
 
 
@@ -133,6 +133,10 @@ class PrivateBuildTests(unittest.TestCase):
         first, last = ctx.frame('before'), ctx.frame('after')
         for label in ('preview', 'system', 'unknown', 'offline', 'no-session', 'no-settings'):
             self.assertIsNotNone(ctx.frame(label))
+        for replies in ([Stopped('deadline')], [dict(state='stopped'), Stopped('deadline')]):
+            ctx.call.side_effect = replies
+            with self.assertRaises(Stopped):
+                ctx.frame('interrupted')
         self.assertEqual(environment['comparison'], dict(theme='dark', steps=[], frames=[
             dict(path=first.path, sha256='1' * 64, theme='dark', source='settings'),
             dict(path=last.path, sha256='1' * 64, theme='dark', source='ui.viewState')]))
