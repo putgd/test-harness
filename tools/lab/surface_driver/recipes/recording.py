@@ -75,7 +75,9 @@ def received(ctx, operation, check):
                  + ').write_bytes(urllib.request.urlopen(' + repr(row['receipt']['directUrl']) + ',timeout=20).read())')
     check(fetched)
     kept = ctx.call('history.detail', {'id': row['id']})['local']['path']
-    ctx.expect(not ctx.shell('cmp -- ' + shlex.quote(fetched) + ' ' + shlex.quote(kept))['returncode'], 'the server holds the bytes History kept')
+    # Minimal desktop images can lack cmp. A read error blocks the check, a mismatch fails it.
+    equal = scope.python(f'import filecmp\nprint(filecmp.cmp({fetched!r}, {kept!r}, shallow=False))')
+    ctx.expect(equal.strip() == 'True', 'the server holds the bytes History kept')
     ctx.note("the file from the server was compared with the recording, frame by frame, and with History's file, byte by byte: both are right")
     return row['receipt']['directUrl']
 
