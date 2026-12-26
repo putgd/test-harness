@@ -80,10 +80,8 @@ def guard(run, target, *, history=False):
         raise RecipeBlocked('cannot verify the unused GNOME login keyring') from None
 
 
-def guard_job(run, target, recipe, *, history=False):
-    """Require the read-only job settings to identify the requested check."""
-    reason = ('expected a tokenless local History checks job' if history else
-              'expected a tokenless lab checks job for ' + recipe + ' alone')
+def checks_job(run, target, reason):
+    """Prove the local transport, pod identity, mounts and selection before touching the session."""
     require(getattr(run, 'host', None) == 'container' and run.placement == target.placement == 'native'
             and run.destination == 'local' and target.physical and getattr(target, '_verify_endpoints', None)
             and desktop_lock.in_container() and not os.path.lexists(target.run / 'qmp.sock'), reason)
@@ -105,6 +103,17 @@ def guard_job(run, target, recipe, *, history=False):
         settings = json.loads(Path('/lab-test/settings.json').read_text())
         require(isinstance(settings, dict) and settings.get('profile') == run.desktop
                 and settings.get('red') is run.red and isinstance(settings.get('recipes'), str), reason)
+        return settings
+    except (OSError, ValueError, IndexError):
+        raise RecipeBlocked(reason) from None
+
+
+def guard_job(run, target, recipe, *, history=False):
+    """Require the read-only job settings to identify the requested check."""
+    reason = ('expected a tokenless local History checks job' if history else
+              'expected a tokenless lab checks job for ' + recipe + ' alone')
+    settings = checks_job(run, target, reason)
+    try:
         allowed = {'profile', 'recipes', 'red', 'privateSource', 'resultsId'}
         if history:
             names = settings['recipes'].split(',')

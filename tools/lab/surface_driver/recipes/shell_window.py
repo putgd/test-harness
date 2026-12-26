@@ -1,6 +1,7 @@
 """put.gd's main window among other things on the desktop: the desktop's button order, a picture from the file manager, and a resident that doesn't answer.
 
-Only the picture drop can also run in a disposable Kubuntu Wayland container.
+All three run in disposable guests. In containers, layout and notices each need
+a dedicated checks pod and the picture drop uses Dolphin on Kubuntu Wayland.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from contextlib import contextmanager, nullcontext
 from tools.lab import dolphin_window
 from tools.lab.surface_driver import probe, seen
 from tools.lab.surface_driver.api import RecipeFailed, Stopped, beside_the_failure, recipe
+from tools.lab.surface_driver.fixtures import shell_checks
 from tools.lab.surface_driver.fixtures.base import Scope
 from tools.lab.surface_driver.fixtures.resident import identity
 from . import editor, history, in_turn
@@ -26,15 +28,24 @@ ONE = {'owned': True, 'visible': True, 'showing': True}
 NATIVE = 'XDG_CONFIG_HOME="$HOME/.config" XDG_RUNTIME_DIR="$PIPEWIRE_RUNTIME_DIR" gsettings '
 # What the user chose, or nothing where the desktop's own first value holds: that one depends on the desktop's name and isn't written back.
 CHOSEN = NATIVE.removesuffix('gsettings ') + '''python3 -c "
+import json
 from gi.repository import Gio
 value = Gio.Settings.new('{}').get_user_value('button-layout')
-print('' if value is None else value.get_string())"'''
+print(json.dumps(None if value is None else value.get_string()))"'''
 
 
 def _guest(ctx):
     if ctx.placement not in ('boat', 'guest') or not ctx.profile.get('guest') or ctx.target.physical:
         ctx.blocked('this check changes the desktop it runs on, so it needs a disposable guest')
     return _scope(ctx)
+
+
+def _shell_scope(ctx, name):
+    if ctx.destination != 'local':
+        ctx.blocked('this shell check only uses a local destination')
+    if ctx.host == 'container':
+        return shell_checks.isolated(ctx, name)
+    return _guest(ctx)
 
 
 @contextmanager
@@ -79,27 +90,48 @@ def _session_settings(ctx, scope):
 
 
 # KWin's letters for the buttons, as its own Window Decorations page writes them. Its file gets its own bytes back at the end.
-KWIN = 'set -eu; kwinrc="$HOME/.config/kwinrc"; '
-KWIN_READS = '; XDG_RUNTIME_DIR="$PIPEWIRE_RUNTIME_DIR" gdbus call --session --dest org.kde.KWin --object-path /KWin --method org.kde.KWin.reconfigure >/dev/null'
+KWIN_READS = 'XDG_RUNTIME_DIR="$PIPEWIRE_RUNTIME_DIR" gdbus call --session --dest org.kde.KWin --object-path /KWin --method org.kde.KWin.reconfigure >/dev/null'
 
 
-def _kwin_buttons(ctx, scope):
-    """Plasma's own setting. The answer sets it: the letters on the left and on the right."""
+def _guest_kwin_backup(ctx, scope):
+    # The guest's filesystem is only reachable through its shell.
+    kwin = 'set -eu; kwinrc="$HOME/.config/kwinrc"; '
     kept, link = shlex.quote(scope.root + '/kwinrc'), '"$XDG_CONFIG_HOME/kwinrc"'
-    _done(ctx, KWIN + 'touch "$kwinrc"; cp -p "$kwinrc" ' + kept, "the desktop's window settings are kept")
-    scope.defer("the desktop's window buttons", lambda: _done(ctx, KWIN + 'cp -p ' + kept + ' "$kwinrc"' + KWIN_READS, 'the buttons of the desktop are back', cleanup=True),
-                priority=10, guest_only=True)
-    # put.gd reads the file in this run's folder, which nothing writes: show it the desktop's.
+    _done(ctx, kwin + 'touch "$kwinrc"; cp -p "$kwinrc" ' + kept, "the desktop's window settings are kept")
+    scope.defer("the desktop's window buttons", lambda: _done(
+        ctx, kwin + 'cp -p ' + kept + ' "$kwinrc"; ' + KWIN_READS, 'the buttons of the desktop are back', cleanup=True),
+        priority=10, guest_only=True)
     scope.defer("this run's own window settings", lambda: _done(
         ctx, 'set -eu; if test -L {0}; then rm {0}; fi; if test -e {0}.own; then mv -T {0}.own {0}; fi'.format(link), 'this run has its own window settings again',
         cleanup=True), priority=20, guest_only=True)
     _done(ctx, 'set -eu; if test -e {0}; then mv -T {0} {0}.own; fi; ln -sT "$HOME/.config/kwinrc" {0}'.format(link), "put.gd reads the desktop's own window settings")
 
+
+def _kwin_buttons(ctx, scope):
+    """Plasma's own setting. The answer sets it: the letters on the left and on the right."""
+    if ctx.host == 'container':
+        shell_checks.kwin_backup(scope, lambda: _done(ctx, KWIN_READS, 'KWin reloads the original buttons', cleanup=True))
+    else:
+        _guest_kwin_backup(ctx, scope)
+
     def set_to(left, right):
         write = 'XDG_CONFIG_HOME="$HOME/.config" kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key '
-        _done(ctx, KWIN + write + 'ButtonsOnLeft ' + shlex.quote(left) + '; ' + write + 'ButtonsOnRight ' + shlex.quote(right) + KWIN_READS,
+        _done(ctx, 'set -eu; ' + write + 'ButtonsOnLeft ' + shlex.quote(left) + '; ' + write + 'ButtonsOnRight ' + shlex.quote(right) + '; ' + KWIN_READS,
               'the desktop has the buttons at ' + left + ':' + right)
     return set_to
+
+
+@contextmanager
+def _pod_settings(scope):
+    for folder, base in (('config', shell_checks.HOME / '.config'), ('runtime', shell_checks.RUNTIME)):
+        source = base / 'dconf'
+        if source.resolve() != source or (source / 'user').resolve() != source / 'user':
+            scope.ctx.blocked('indirect desktop settings')
+        if not source.exists():
+            source.mkdir(mode=0o700)
+            # GSettings owns any database or locks created there until pod retirement.
+        shell_checks.share_setting(scope, folder, 'dconf', source)
+    yield
 
 
 def _new_window(ctx):
@@ -112,6 +144,27 @@ def _new_window(ctx):
     history._wait_window(ctx, 'history')
 
 
+def _initial_buttons(ctx):
+    last = None
+
+    def ready():
+        nonlocal last
+        last = _buttons(ctx)
+        return last == [[], ['Minimize']]
+
+    try:
+        ctx.wait(ready, 'the window begins with one button on the right')
+    except Stopped:
+        raise
+    except RecipeFailed:
+        # The driver's after-frame comes after isolated() has restored the desktop.
+        with beside_the_failure(ctx, 'the window before restoring the button layout'):
+            ctx.frame('initial-buttons')
+        with beside_the_failure(ctx, 'the last observed title buttons'):
+            in_turn.found(ctx, expected_on_the_right=['Minimize'], on_the_left_and_on_the_right=last)
+        raise
+
+
 @recipe('shell.button-layout', desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def button_layout(ctx):
@@ -122,28 +175,50 @@ def button_layout(ctx):
     plasma = '-kde-' in ctx.desktop
     if not schema and not plasma:
         ctx.blocked("this check knows no setting for the window buttons of this desktop")
-    with _guest(ctx) as scope:
+    container = ctx.host == 'container'
+    with _shell_scope(ctx, shell_checks.LAYOUT) as scope:
         if plasma:
             set_to = _kwin_buttons(ctx, scope)
             settings, values = nullcontext(), (('', 'I'), ('XIA', ''), ('M', 'IAX'), ('', 'X'))
         else:
             key = ' ' + schema + ' button-layout '
             old = ctx.shell(NATIVE + 'get' + key)
-            ctx.expect(old['returncode'] == 0 and ':' in old['stdout'], 'the desktop says where its window buttons are')
+            ctx.expect(old['returncode'] == 0 and (':' in old['stdout'] or old['stdout'].strip() == "''"),
+                       'the desktop says where its window buttons are')
             chosen = ctx.shell(CHOSEN.format(schema))
             ctx.expect(chosen['returncode'] == 0, 'the desktop says whether its user chose that')
-            back = 'set' + key + shlex.quote(chosen['stdout'].strip()) if chosen['stdout'].strip() else 'reset' + key
+            original = json.loads(chosen['stdout'])
 
             def set_to(value):
                 _done(ctx, NATIVE + 'set' + key + shlex.quote(value), 'the desktop has the buttons at ' + value)
-            scope.defer("the desktop's window buttons", lambda: _done(ctx, NATIVE + back, 'the buttons of the desktop are back', cleanup=True),
-                        priority=10, guest_only=True)
-            settings, values = _session_settings(ctx, scope), ((':minimize',), ('close,minimize,maximize:',), (':minimize,maximize,close',), ('appmenu:close',))
+                if not container:
+                    return
+                # A successful write alone says nothing about the private dconf links.
+                for prefix, reader in ((NATIVE, 'the desktop'), ('gsettings ', 'the private profile')):
+                    result = ctx.shell(prefix + 'get' + key)
+                    if result['returncode'] or result['stdout'].strip() != repr(value):
+                        ctx.blocked(reader + ' did not read back the requested button layout ' + value)
+
+            def restore():
+                back = 'reset' + key if original is None else 'set' + key + shlex.quote(original)
+                _done(ctx, NATIVE + back, 'the buttons of the desktop are back', cleanup=True)
+                if not container:
+                    return
+                after = ctx.shell(CHOSEN.format(schema), cleanup=True)
+                effective = ctx.shell(NATIVE + 'get' + key, cleanup=True)
+                ctx.expect(after['returncode'] == effective['returncode'] == 0
+                           and json.loads(after['stdout']) == original and effective['stdout'] == old['stdout'],
+                           'the original button order and user choice are restored')
+
+            settings = _pod_settings(scope) if container else _session_settings(ctx, scope)
+            values = ((':minimize',), ('close,minimize,maximize:',), (':minimize,maximize,close',), ('appmenu:close',))
         with settings:
+            if not plasma:
+                scope.defer("the desktop's window buttons", restore, priority=10, guest_only=not container)
             set_to(*values[0])
             ctx.view('ui.show', {'view': 'history'})
             _new_window(ctx)
-            ctx.wait(lambda: _buttons(ctx) == [[], ['Minimize']], 'the window begins with one button on the right')
+            _initial_buttons(ctx)
             # Red: each is looked at while the desktop still has the one before.
             for value, (wanted, shows) in zip(values[1:], (
                     ([['Close window', 'Minimize', 'Maximize'], []], 'Close, Minimize and Maximize stand on the left, in this order'),
@@ -427,6 +502,16 @@ def _closes(ctx):
     return change, lambda: editor._hyprland(ctx, 'close({window="%s"})' % window, 'closewindow ' + window)
 
 
+@contextmanager
+def _guest_paused(ctx, scope):
+    resident = identity(scope)['pid']
+    try:
+        _done(ctx, 'kill -STOP %d' % resident, 'the resident stands still')
+        yield
+    finally:
+        _done(ctx, 'kill -CONT %d' % resident, 'the resident goes on', cleanup=True)
+
+
 @recipe('confirm.in-app-notices', needs=('destinations',), destinations=('local',), desktop_drawn=True, timeout=400, red=in_turn.red)
 @in_turn.check
 def in_app_notices(ctx):
@@ -437,7 +522,9 @@ def in_app_notices(ctx):
     """
     from . import destinations
     from .settings_input import field_click
-    with _guest(ctx) as scope:
+    container = ctx.host == 'container'
+    with _shell_scope(ctx, shell_checks.NOTICES) as scope:
+        ctx.note('Checks saving, closing and unfinished input. The draft restoration notice remains untested.')
         windows = ctx.profile.get('windows', {})
         ctx.profile['windows'] = {**windows, 'errorNotice': {'title': TITLE}}
         scope.defer('the window of a notice', lambda: ctx.profile.__setitem__('windows', windows))
@@ -455,16 +542,13 @@ def in_app_notices(ctx):
             history._wait_window(ctx, 'history')
             ctx.focus('history')
             time.sleep(3)       # what the window had to save is saved
-            resident, (change, close) = identity(scope)['pid'], _closes(ctx)
-            try:
-                _done(ctx, 'kill -STOP %d' % resident, 'the resident stands still')
+            change, close = _closes(ctx)
+            with shell_checks.paused(scope) if container else _guest_paused(ctx, scope):
                 if changed:
                     change()
                     time.sleep(1)
                 close()
                 time.sleep(7)
-            finally:
-                _done(ctx, 'kill -CONT %d' % resident, 'the resident goes on', cleanup=True)
 
         def answered(words):
             """Close on the notice."""
@@ -491,7 +575,7 @@ def in_app_notices(ctx):
                 field_click(ctx, 'credentialAccessKey')
             else:
                 destinations._click(ctx, 'credentialAccessKey')
-            ctx.type_text('lab' + scope.token[:10])
+            ctx.type_text('unfinished' if container else 'lab' + scope.token[:10])
             history._click_history_node(ctx, {'name': 'Capture region'})
         # The list of signed passes takes no text with put.gd's own word for a login.
         unsaved = 'the window says to save or clear the unfinished login in Destinations before a capture'

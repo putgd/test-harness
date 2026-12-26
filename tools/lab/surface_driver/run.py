@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0,str(ROOT))
 from tools.lab.surface_driver.api import REGISTRY, DriverFailed, ReceiptRow, RecipeBlocked, RecipeFailed, Stopped, PACKAGES, PLACEMENTS, DESTINATIONS, HOSTS
 from tools.lab.surface_driver.context import DriverContext
+from tools.lab.surface_driver.fixtures import shell_checks
 from tools.lab.surface_driver.recipes.scroll_pane import TRIALS as PANE_TRIALS
 from tools.lab.surface_driver.critical import armed, critical, entry
 from tools.lab.surface_driver.profiles import load_profile, merge, own_desktop
@@ -579,6 +580,8 @@ def _run_recipes(context, recipes, environment, out, campaign, coverage, termina
             if environment['destination'] not in recipe.destinations:
                 raise RecipeBlocked('recipe does not support destination '+environment['destination'])
             with redirect_stdout(stdout), redirect_stderr(stderr):
+                if recipe.name in shell_checks.NEEDS:
+                    shell_checks.before_fixtures(context)
                 context.frame('before')
                 for need in recipe.needs:
                     context.fixture(need)
@@ -853,6 +856,9 @@ def main(argv=None):
         recipes=discover(args.recipes);validate_recipes(recipes)
         if args.red and (unbreakable := [r.name for r in recipes if not r.red]):
             raise RecipeBlocked('no red= function, so a red run proves nothing: '+', '.join(unbreakable))
+        shell_check_requested = any(r.name in shell_checks.NEEDS for r in recipes)
+        if shell_check_requested:
+            shell_checks.check_placement(args)
         target=Target(run=run,host_profile=args.host_profile,bin_dir=args.bin_dir,session_root=args.session_root,
                       app_executable='putgd-launcher' if args.package=='appimage' else 'putgd', placement=args.placement)
         # Only the boat native-head proof invokes this CLI. Owned guests do
@@ -868,6 +874,8 @@ def main(argv=None):
                 raise RecipeBlocked('the browser needs one named checks job')
             checks_links.guard(args, target, args.recipes)
         if args.host == 'container':
+            if shell_check_requested:
+                shell_checks.reserve(args, target, recipes)
             from tools.lab.surface_driver.fixtures import checks_keyring
             if any(r.name == checks_keyring.RECIPE for r in recipes):
                 if args.recipes != checks_keyring.RECIPE:
