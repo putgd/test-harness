@@ -150,11 +150,12 @@ them. It also hides a race between put.gd and one of those libraries; see
 instrumented GLib. See [race-hunting.md](race-hunting.md) for the action fuzzer, report grouping and rr.
 
 The test Qt may build without Fontconfig when its development package is absent.
-Set `QT_QPA_FONTDIR` to an installed font directory in that case; the example uses
-DejaVu on Mint. A fontless offscreen run uses different fallback metrics and does
-not establish the compact layout gate. Keep the size assertions unchanged.
+Set `QT_QPA_FONTDIR` to an installed font directory in that case. Check that the
+example's DejaVu path exists in the image. A fontless offscreen run uses
+different fallback metrics and cannot establish the compact layout gate.
+Keep the size assertions unchanged.
 
-GCC 13 TSan on this host initially aborts with `unexpected memory mapping`.
+GCC 13 TSan can abort at startup with `unexpected memory mapping`.
 `setarch -R` disables address randomization only for the child process and its
 children; it changes no global setting. It is also required for instrumented
 Qt's `moc` during builds. If job policy prohibits it or local fixture sockets, stop
@@ -189,7 +190,7 @@ freedom. Investigate actual reports before attributing them to a dependency.
 Native adapters require their own real-session checks.
 
 The small reproductions and detector controls are saved under
-[`tests/sanitizer/probes`](https://github.com/putgd/put.gd-desktop/blob/nightly/tests/sanitizer/probes). They are an opt-in diagnostic
+[`tests/sanitizer/probes`](https://github.com/putgd/put.gd-desktop/tree/nightly/tests/sanitizer/probes). They are an opt-in diagnostic
 CMake project, excluded from the application test suite. Build them against the
 same test dependencies:
 

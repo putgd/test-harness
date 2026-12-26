@@ -2,18 +2,34 @@
 
 Run only in a disposable Kubernetes container. Use the
 [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) for job commands.
-The paths and commands below refer to the matching
-[product tree](https://github.com/putgd/put.gd-desktop/tree/nightly) inside the job.
-If the image lacks a prerequisite or the job is unavailable, report the check as blocked.
+Run these commands from a private copy of **test-harness** inside the job.
+It supplies `tools/lab/action_fuzz.py` and everything under `tools/lab/faults/`.
+Set `APP` to the absolute path of the matching
+[product tree](https://github.com/putgd/put.gd-desktop/tree/nightly)
+in the container. It supplies the `clang-asan` build and the receivers used below.
+Report missing prerequisites as blocked.
 
-`tools/lab/action_fuzz.py` drives a sanitizer build of the resident (`clang-asan`) through its session socket with long seeded random sequences, headlessly. It starts the resident under `dbus-run-session` with `QT_QPA_PLATFORM=offscreen`, private XDG roots and a loopback destination, so no desktop, keyring or real account is involved. Run it in a job with enough private scratch storage for payload copies.
+The driver sends seeded sequences to the resident's session socket. Each run
+uses a private D-Bus session, offscreen Qt, private XDG directories and a
+loopback receiver. Allow space for payload copies. Give each run a new private
+directory with a short path so the full socket name fits in 107 UTF-8 bytes.
 
 ```sh
-dbus-run-session -- python3 -I tools/lab/action_fuzz.py --build build/clang-asan --seed 1 --steps 500 run
-dbus-run-session -- python3 -I tools/lab/action_fuzz.py --build build/clang-asan --seed 1 --steps 60 --destination s3 crash
+set -e
+build="${APP:?Set APP to the product root}/build/clang-asan"
+fixture="$APP/tests/fixtures/http_uploader_server.py"
+out=$(mktemp -d /tmp/pgf.XXXXXX)
+dbus-run-session -- python3 -I tools/lab/action_fuzz.py --build "$build" \
+  --fixture-server "$fixture" --run-dir "$out/http" --seed 1 --steps 500 run
+dbus-run-session -- python3 -I tools/lab/action_fuzz.py --build "$build" \
+  --fixture-server "$fixture" --run-dir "$out/s3" --seed 1 --steps 60 --destination s3 crash
 ```
 
-The destination is the custom HTTP uploader on `tests/fixtures/http_uploader_server.py` (default) or put.gd's S3 provider on the offline oracle `tests/fixtures/s3_server.py` (`--destination s3`; the 65 MiB fixture crosses the multipart threshold). Session credentials are stored with `setup.storeCredentials` and again after every restart.
+Pass the product's HTTP receiver with `--fixture-server` in both cases.
+The driver otherwise looks in the harness tree. The default destination uses
+the custom HTTP uploader. For S3 the driver selects `s3_server.py` beside the
+specified file and uses a 65 MiB payload to exercise multipart uploads. It
+stores synthetic session credentials again after each restart.
 
 ## Modes
 
@@ -42,7 +58,14 @@ A finding stops the run and is kept in `<run-dir>/finding.json` with `steps.json
 - **Only the resident gets syscall faults.** The harness names the resident's executable (`PUTGD_FAULT_EXE`) and starts it through `sh -c 'PUTGD_FAULT_PID=$$; exec …'`, so the marker is the resident's own PID. The shim binds only in a process of that executable whose PID matches the marker; with no marker it never binds. The bound resident removes `LD_PRELOAD` and the rule path from its environment, so the image, editor, recording and upload helpers start without the shim. A fork, or an exec with a copy of the first environment, has a different PID or no marker, and gets no fault. Each epoch check fails the run if the shim log names any other PID. This covers the shim only: the proxy faults every connection to the destination, helpers' included.
 - **Network** (`net`): `tools/lab/faults/fault_proxy.py` sits between put.gd and the fixture server. Per connection it resets before, during or after the request, drops or cuts the reply, stalls (before or after the answer), duplicates the first chunk of the reply, throttles, or adds latency and jitter. The fixtures' own rules (lost replies, 4xx/5xx) combine with it. The custom uploader fixture runs with `PUTGD_HTTP_FIXTURE_TRUST_HOST=1`, so its file and deletion addresses stay behind the proxy.
 - **Lifting network faults**: a connection takes its plan and registers in one step, under the lock a profile change takes. Every profile change starts a new generation. Clearing the profile retires every open connection of an earlier generation whose plan is not a plain pass: it resets both sockets, wakes its stalls and waits up to 15 s for it to end. A connection that does not end in that time is a finding, so no old fault reaches the recovery check.
-- **Resources** (`res`): the open-file limit drops under the resident for a moment while an upload starts (`prlimit`), then goes back to its saved original value. The harness checks that value is back; if it is not, or the restore fails, the run stops with a harness finding. `--nofile N` and `--memory-max 600M` (a `systemd-run --user --scope`) limit it from the start.
+- **Resources** (`res`). During an upload the driver temporarily lowers the
+  resident's open-file limit with `prlimit`. It stops with a finding if it
+  cannot restore and verify the original limit. `--nofile N` sets the initial
+  limit.
+  For a memory limit such as `--memory-max 600M`, the container needs a reachable
+  systemd user manager and permission to set memory and swap limits with
+  `systemd-run --user --scope`. A private D-Bus session alone is insufficient.
+  If those controls are unavailable, mark the memory test blocked.
 
 Every `--epoch` steps, and at the end, the harness clears the transient faults (the shim's rules, the proxy profile and its faulted connections, the open-file limit) and checks that the resident recovered:
 
@@ -64,10 +87,21 @@ What a clean run does not prove:
 
 ### Running seeds
 
-`tools/lab/faults/faultrun.sh BUILD OUT FIRST LAST STEPS http|s3 fs,net,res` runs a range of seeds, each in a new run folder, `OUT/runs/f-DEST-SEED`.
+Fault injection needs GCC to build the shim. The harness script accepts
+the build, output directory, first and last seed,
+step count, destination (`http` or `s3`) and fault classes. It forwards extra
+options to the driver. For example, with `APP` set as above, run two seeds.
+
+```sh
+OUT=$(mktemp -d /tmp/pgfault.XXXXXX) &&
+  tools/lab/faults/faultrun.sh "${APP:?}/build/clang-asan" "$OUT" 1 2 60 http fs,net,res \
+    --fixture-server "$APP/tests/fixtures/http_uploader_server.py"
+```
 
 - Use a new, short, private, absolute `OUT`. A Unix socket path has at most 107 bytes. Before launching, check `OUT/runs/f-DEST-SEED/r/rt/putgd/session.sock` against 107 UTF-8 bytes for the longest seed number.
-- A finding stops that seed, and the loop goes on; the exit status is the number of findings.
+- A finding stops that seed and the loop continues. The script prints the
+  number of seeds with findings and exits 1 if any had findings. It skips
+  existing run directories, so verify that every requested seed ran.
 - Ctrl+C, or SIGTERM to `faultrun.sh` or to its process group, stops the harness through its one cleanup path, which also covers setup, and the loop stops with it. `faultrun.sh` runs each harness in a session and process group of its own (`setsid`) and forwards SIGINT and SIGTERM to that group. It then waits until every process of the group is gone, not only `dbus-run-session`, for up to `GROUP_WAIT` seconds (300 by default), and exits with 128 + the signal. It never kills the group itself. The resident and the receiver run in sessions of their own, so the signal never reaches them; the harness stops both:
   - **The resident** is signalled through a pidfd opened when it started. The process and its pidfd are published together (a signal is held until both are set). The resident is reaped only after its session is clear, so its PID and its session ID cannot be reused while the harness still acts on them. If no pidfd can be opened at launch or later (for example on EMFILE), the run stops with a harness finding. Cleanup then kills the resident's process group by its ID, which stays pinned because the resident is never reaped, and stops the receiver and the proxy. It never signals a bare PID.
   - **Helpers** are signalled through a pidfd after their environment shows the run's token. A helper that hides its environment (non-dumpable, like the OCR helper) is accepted only if it is in the resident's session while the resident is not yet reaped.

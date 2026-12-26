@@ -2,7 +2,7 @@
 
 Run only in a disposable Kubernetes container. Use the
 [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) for job commands.
-The paths and commands below refer to the matching
+Unless marked as harness tools, paths and commands refer to the matching
 [product tree](https://github.com/putgd/put.gd-desktop/tree/nightly) inside the job.
 If the image lacks a prerequisite or the job is unavailable, report the check as blocked.
 
@@ -25,24 +25,17 @@ outside a window opened by the test. Feed fixtures only synthetic data. All live
 
 ## Settings, naming and payload ownership regressions
 
-The standard CTest suite includes old configuration compatibility, filename
-templates, Unicode byte bounds, local collision preservation and actual signed S3
-collision fixtures. The Settings form's help, autosave and reload feedback, capture
-naming in the operation queue, image byte budgets and History thumbnail release
-and paging are no longer tested; they went in the second round of
-[removed tests](removed-tests.md#second-round).
+The standard CTest suite checks old configuration files, filename templates,
+Unicode byte limits, local collisions and signed S3 requests against a fixture.
+For example, `settings_contract` checks that configurations from before Copy
+image and Copy text still load. See the [second round](removed-tests.md#second-round)
+for gaps in Settings, naming, payload and History coverage.
 
-The optional schema integration uses the existing locked MCP environment. It
-starts a private offscreen production resident with an unsupported desktop
-identity, reads actual defaults through the production CLI, and checks the
-published JSON schema, custom patterns, old documents without optional fields,
-and invalid tokens/budgets. It reads no desktop or cloud content:
-
-```sh
-PUTGD_APP="$PWD/build/dev/putgd" PUTGD_CLI="$PWD/build/dev/putgd-cli" \
-  uv run --project tools/mcp --locked python -m unittest discover \
-  -s tests/integration -p test_config_schema.py -v
-```
+The [third round](removed-tests.md#third-round) removed the Python schema
+integration. A discovery run that reports zero tests proves nothing. For a
+schema change, compare the resident's defaults and the CLI output with
+`schemas/config.schema.json`. Check custom patterns, old documents that omit
+optional fields, invalid tokens and out-of-range budgets separately.
 
 `json_ref_lifetime_contract` scans `src/` and `tests/` for an `auto` variable that
 keeps the `QJsonValueRef` returned by `operator[]` on a temporary from
@@ -54,15 +47,19 @@ place. The CI `sanitizers` job loads an ASan-instrumented QtCore for that reason
 ([ci.md](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/release/ci.md#jobs)). Read through `.value(key)` or `.at(index)`, or convert in the
 same expression.
 
-Repeat the affected sanitizer contracts with
-`payload_contract|archive_contract|upload_naming_contract|settings_contract|operations_contract|gui_settings_[a-z]+|gui_history_view|collision_policy_integration`
-as the CTest `-R` expression, using the ASan/UBSan settings in [build.md](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/release/build.md)
-and the instrumented Qt environment in [thread-sanitizer.md](thread-sanitizer.md).
-To run every test under ASan/UBSan, as the nightly workflow does for each new nightly
-source, build
-the `clang-asan` preset and run `ctest --preset clang-asan-all`
-([ci.md](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/release/ci.md#every-test-under-the-sanitizers-nightly)). The `clang-asan` test
-preset alone runs only the core contracts the per-pull-request job runs. Both presets read
+Build the `clang-asan` preset with the ASan/UBSan setup in
+[build.md](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/release/build.md).
+Use the full preset to include the GUI and collision checks. Check the
+list of tests that ran.
+
+```sh
+ctest --preset clang-asan-all --no-tests=error \
+  -R '^(payload_contract|archive_contract|upload_naming_contract|settings_contract|operations_contract|gui_settings_[a-z_]+|gui_history_view|collision_policy_integration)$'
+```
+
+Omit `-R` and its argument for the broader [nightly sanitizer run](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/release/ci.md#every-test-under-the-sanitizers-nightly).
+Check the exclusions in `CMakePresets.json`. The `clang-asan` test preset
+selects only the pull request subset. Both presets read
 `tests/sanitizer/lsan.supp`, which may hold only leaks inside a third-party library, each
 with its reason.
 Keep separate JUnit/logs per attempt; a prior failure remains evidence even when
@@ -87,7 +84,7 @@ Switch to a different image and verify that its own preview and link appear.
 
 ### Settings GUI area suites
 
-Four CTest entries cover Settings. `gui_settings_general` includes capture,
+Four test binaries cover Settings. `gui_settings_general` includes capture,
 shortcut recording, retention and diagnostics. Its History preview check
 verifies that changing quality leaves the cache budget unchanged and keeps
 local copies off. `gui_settings_credentials`
@@ -99,10 +96,12 @@ The suites check that secrets stay out of the config, saved view state and
 credential hints, that edits and routes follow the right destination after a
 move or removal, that opening Settings leaves the config unchanged and that
 diagnostics upload only when requested. Shared fixtures live in
-`tests/gui/SettingsGuiFixture.h`. Run all four with
+`tests/gui/SettingsGuiFixture.h`. CTest also runs the update command layout
+case with large text as `gui_settings_updates_commands_large_text`.
+Run all five entries with
 
 ```sh
-ctest --preset dev -R '^gui_settings_'
+ctest --preset dev --no-tests=error -R '^gui_settings_'
 ```
 
 Historical evidence retains the original `gui_settings` name and runtime.
@@ -190,13 +189,17 @@ in the second round of [removed tests](removed-tests.md#second-round).
 - `dav_rules`: Nextcloud and WebDAV address and settings rules (#1872): pasted Files and share
   links reduce to the server (route suffixes only), plain HTTP only where allowed, per-segment
   URL encoding, share token redaction, sign-in pages kept on the server and strong ETags only.
-- `dav_integration`: the production provider and `putgd-webdav-worker` against real Nextcloud and
-  WebDAV servers scoped to the job. Each case skips when its server isn't named. It covers Test,
-  upload, collision, share link fetched as a visitor, a changed file refused on delete, 60 MiB
-  chunked upload and cancel, an untrusted certificate, Login Flow v2 sign-in and sign-out
-  (`PUTGD_TEST_NEXTCLOUD_SIGNIN_URL_FILE`, completed by a browser), a missing WebDAV folder and
-  Create folder, a wrong password, and with `PUTGD_TEST_NEXTCLOUD_EXPECT` a full quota, public
-  links off, an enforced link password and an enforced expiry.
+- `dav_integration` uses a loopback WebDAV server to check worker reuse,
+  account isolation and cleanup when a session ends. A separate Nextcloud
+  case checks rejection of an untrusted certificate. It skips when the job
+  supplies no test server.
+
+On isolated servers, check Test connection, uploads, collisions, opening a
+shared link as a visitor and refusal to delete a changed file. Exercise
+chunked upload and cancellation with a 60 MiB file. Check Login Flow v2 in a
+browser, sign-out, missing and newly created folders, a wrong password, a
+full quota, disabled public links and mandatory link passwords and expiry.
+Record these outcomes separately from the CTest result.
 
 ### Google Cloud Storage suites
 
@@ -215,7 +218,6 @@ The Google Cloud Storage destination (#2339) is tested in four layers:
   and security/edge-case regressions.
 - Settings GUI, catalog and MCP contracts: `gcsDestinationFormDrivesCleanlyAndHidesSecrets` in
   `gui_settings_destinations` (`tests/gui/test_settings_destinations.cpp`),
-  `addDestinationAndServiceMenusMatchSingleOrderedCatalog` in `gui_settings_destination_drafts`,
   the `settings-gcs` capture in `putgd-ui-catalog`, and MCP `drive_gcs_destination` /
   `drive_file_dialog` (`gcsKey`) schema rejection checks in `tests/integration/test_mcp.py`.
 - `gcs_live_probe` (`tests/performance/gcs_live_probe.cpp`, opt-in `EXCLUDE_FROM_ALL`, not a CTest
@@ -233,17 +235,14 @@ The Dropbox destination (#2359) is tested in four layers:
   redaction, and `namedCredentials` (refusing direct `oauthSessionJson` injection).
 - `dropbox_integration` (`tests/integration/test_dropbox_integration.cpp`, integration): the
   production `DropboxProvider` and `putgd-dropbox-worker` against the scripted offline loopback
-  fixture `tests/fixtures/dropbox_server.py`. It covers PKCE sign-in with redirect port fallback
-  (`45821`→`45822`), paginated `list_folder` / `list_folder/continue`, Unicode `Dropbox-API-Arg`
-  single-shot uploads, multi-chunk `upload_session/{start,append_v2,finish}` with `incorrect_offset`
-  recovery, `shared_link_already_exists` fallback via `list_shared_links`, share revocation,
-  atomic server-side `parent_rev` race guard, shared and private `testDestination` leaving zero
-  residue, expired-access-token refresh before `/2/auth/token/revoke`, shared-grant preservation
-  and credential-reference detachment on sign-out, concurrent refresh serialization, rotated
-  refresh-token pending-persistence retry, and re-added App folder root History resolution.
+  fixture `tests/fixtures/dropbox_server.py`. It checks single-request uploads,
+  collisions, share creation and revocation, conditional deletion, recovery
+  after an incorrect upload offset, token rotation, sign-out with shared
+  credentials and deletion through History after adding an account again.
+  Check sign-in with the first redirect port busy, folder pagination and
+  a complete multi-chunk transfer separately.
 - Settings GUI, catalog and MCP contracts: `dropboxDestinationFormDrivesCleanlyAndHidesSecrets` in
   `gui_settings_destinations` (`tests/gui/test_settings_destinations.cpp`),
-  `addDestinationAndServiceMenusMatchSingleOrderedCatalog` in `gui_settings_destination_drafts`,
   the `settings-dropbox` capture in `putgd-ui-catalog`, and MCP `drive_dropbox_destination` schema
   rejection checks in `tests/integration/test_mcp.py`.
 - `dropbox_live_probe` (`tests/performance/dropbox_live_probe.cpp`, opt-in `EXCLUDE_FROM_ALL`, not
@@ -263,16 +262,13 @@ The Google Drive destination (#2346) is tested in four layers:
   (refusing direct `oauthSessionJson` injection).
 - `gdrive_integration` (`tests/integration/test_gdrive_integration.cpp`, integration): the
   production `GDriveProvider` and `putgd-gdrive-worker` against the scripted offline loopback
-  fixture `tests/fixtures/gdrive_server.py`. It covers RFC 8252 loopback PKCE sign-in and invalid
-  callback resilience, token refresh and rotation persistence, shared-grant preservation on
-  sign-out, `"root"` handling without calling `files.get("root")`, multipart and multi-chunk
-  resumable uploads with `308` recovery probing and `DELETE` cancellation, `stat`, `reconcile`,
-  two-step sharing (`create`/`inspect`/`revoke` with simulated Drive `version` increments on
-  permission mutations), conditional deletion refusing modified files, and `testDestination` for
-  both shared and private modes.
+  fixture `tests/fixtures/gdrive_server.py`. It checks token rotation,
+  multipart uploads, collisions, reconciliation, share creation, inspection
+  and revocation, conditional deletion and recovery from failed resumable
+  upload probes. Check the browser callback, a complete resumable transfer,
+  cancellation and Test connection in shared and private modes separately.
 - Settings GUI, catalog and MCP contracts: `gdriveDestinationFormDrivesCleanlyAndHidesSecrets` in
   `gui_settings_destinations` (`tests/gui/test_settings_destinations.cpp`),
-  `addDestinationAndServiceMenusMatchSingleOrderedCatalog` in `gui_settings_destination_drafts`,
   the `settings-gdrive` capture in `putgd-ui-catalog`, and MCP `drive_gdrive_destination` /
   `drive_file_dialog` (`gdriveClient`) schema rejection checks in `tests/integration/test_mcp.py`.
 - `gdrive_live_probe` (`tests/performance/gdrive_live_probe.cpp`, opt-in `EXCLUDE_FROM_ALL`, not a
@@ -315,12 +311,11 @@ surface asks them:
   `refusalsNameADestinationThatTakesTheFile` (`upload.files` and a capture's artifact-store check
   name the destination that takes the file, in the message and `details.alternatives`).
 - `recording_service_integration` (`tests/integration/test_recording_service.cpp`):
-  `anExportOverTheLimitIsKeptAndGoesToAnotherDestination` (the exact export refused, kept and sent
-  to another destination without a second export, with the operation, route and History moved)
-  and `anotherDestinationThatCantTakeTheUploadIsRefused`.
+  `reviewDestinationUsesTheAcceptedSnapshot` keeps the destination shown
+  during preparation even when its label changes in Settings.
 - `gui_review_window_actions` (`tests/gui/test_review_window_actions.cpp`):
-  `overLimitClipIsSaidBeforeUploadWithADestinationThatTakesIt` (an estimate warns, an exact size
-  keeps Upload off, the switcher offers only destinations that take the clip).
+  `imageHostSendsVideoToItsLinkedDestination` checks that a video follows
+  the link from an image-only host to a suitable destination.
 - `gui_editor_window` (`tests/gui/test_editor_window.cpp`):
   `overLimitImageOffersADestinationThatTakesIt`.
 - `encrypted_uploads_integration` (`tests/integration/test_encrypted_uploads.cpp`), encrypted
@@ -334,22 +329,31 @@ surface asks them:
   `retryOfASplitUploadReconcilesItsDataFileFirst`.
 - `file_uploads`: `encryptedChecksFollowWhatIsKnownAboutTheSize` (unknown sizes and a folder's
   upper bound). `editor_job_integration` (`tests/integration/test_editor_job.cpp`):
-  `encryptedEditIsCheckedByItsPage`, `uploadInsteadFollowsTheEncryptToggle` and
-  `encryptToggleSaysARefusalAgain`.
+  `uploadInsteadFollowsTheEncryptToggle` checks the alternatives offered
+  when encryption is switched on or off.
 - `pages_integration` (`tests/integration/test_pages.cpp`): `albumPageMeetsTheDestinationsRules`
   (a built album page over the limit isn't sent, and its Retry is refused naming no alternative).
-- `sensitive_check_integration` (`tests/integration/test_sensitive_check.cpp`), the editor that
-  **Open in editor** opens (#2407): `openInEditorOffersOtherDestinations`,
-  `openInEditorChoiceForAFileManagerUpload` and `openInEditorChecksAnEncryptedPage`.
-- `native_tray_integration` (`tests/integration/test_native_tray.cpp`): **Make an album** and
-  **Album from images…** turned off when no destination can show an album, and on for an
-  unfinished album.
-- MCP `choose_editor_destination`, `upload_recording` `profile_id` and `drive_recording_review`
-  `destination` in `tests/integration/test_mcp.py`.
 - The catalog captures `43-review-upload-limit` and `43a-review-upload-limit-light` (a clip over
   its destination's limit with a destination that takes it, dark and light), and
   `43b-review-upload-limit-none` and `43c-review-upload-limit-none-light` (an exact export refused
   with nowhere else to go, Upload off).
+
+Check the remaining behavior separately on the desktop.
+
+- Verify that the Add destination and service menus agree on provider order.
+  With no eligible destination, **Make an album** and **Album from images…**
+  should be disabled. An unfinished album should still be available.
+- In Review, check that an estimated size gives a warning. When the export
+  exceeds the limit, Upload should be disabled for that destination. Choose
+  an eligible destination and verify that it receives the kept export without
+  a second export. Check the operation, route and History.
+- Use **Open in editor** after a sensitive text warning and from a file manager.
+  Check the alternatives and the size of the encrypted page. An ineligible
+  destination must be refused.
+- Through MCP, change the editor and recording review destinations. Upload a
+  synthetic export to a different eligible profile and check which destination
+  received it. A pass in `tests/integration/test_mcp.py` cannot prove these
+  switches work.
 
 ## Sensitive text in operation details
 
@@ -367,106 +371,73 @@ the path as written. Cleaning it first can erase the very text the test looks fo
 
 ## Scrolling capture suites
 
-A wrong stitch looks like a valid image, and the feature sends input to a live desktop, so
-these suites compare pixels and check what is injected. None of them is desktop proof. The
-design is in [scrolling capture](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/design/scroll-capture.md).
+The [product](https://github.com/putgd/put.gd-desktop/blob/nightly/cmake/TestsScroll.cmake)
+registers three kinds of checks. None establishes desktop acceptance. See
+[scrolling capture](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/design/scroll-capture.md)
+for the expected behavior.
 
-- `scroll_tracker_contract` (`tests/unit/test_scroll_tracker.cpp`, on scenes of
-  `tests/fixtures/ScrollSynthetic.*`; no display): the matching engine. A frame placed at another
-  offset than the page's own, a pinned part in the image more than once, a row lost or doubled at a
-  seam ([#1527](https://github.com/putgd/put.gd-desktop/pull/1527)); a page's last lines above
-  a blank tail under a header and a footer placed where the page is, never unmatched;
-  text whose lines are 22.5 px high and drawn on whole pixels, as Kate and Konsole do at 125%, whole
-  and in order over 300 lines ([#2832](https://github.com/putgd/put.gd-desktop/issues/2832)).
-  Its `video` group runs whole sessions over a page that opens with a drawn film: the video is named by hand
-  and with auto-scroll, also where only its lower half moves, a capture from below it is whole, and a page
-  scrolled too fast, with or without a film in up to 45% of the screen, is never called a video ([#3674](https://github.com/putgd/put.gd-desktop/issues/3674)).
-- `scroll_session_contract` (`tests/unit/test_scroll_session.cpp`, on the synthetic application in
-  `tests/fixtures/ScrollSynthetic.*`, with the helper's spool file; no display): the session loop. A
-  person's scrolling as a script (slow, fast, still, back up, to the end) gives the exact page and not
-  one injected event; auto-scroll from the top and from the middle with the way to the top gives the
-  whole page and ends by itself with no frame skipped, each wheel step a short visit of under half
-  the frame; a switch from the user to auto-scroll, a pause by the mouse and auto-scroll again give
-  one exact image with nothing injected while the user drives or has the mouse; a jump past the screen
-  is lost and found again on the way back, and Done while lost keeps the image and says it ended lost;
-  under auto-scroll, a jump into the page's end is found by the steps back with the image exact, and
-  a jump far past the image (on text, and on plain stretches) is handed back lost, found again when
-  the user scrolls back, and finished by Auto-scroll as one exact image; Done after the stream went
-  stale (the same picture again and again while the page moves) keeps the rows the page shows; a
-  blank stretch taller than the region stops auto-scroll without calling it the end of the page;
-  one frame shown far up under auto-scroll is not taken for the user scrolling (a person's scrolling
-  up still is); the tracker's expected offset stays within what a step owes when its first frames
-  show the page still; a source that stalls in the first step for 150, 1,700 or 3,500 ms ends `PageEnd`
-  with `reachedEnd`, every row of the image byte for byte the page's and the distance per notch
-  within 10% of the fixture's; a first step still moving at its time limit ends `PageEnd` with
-  every row byte for byte, and with no distance per notch or one within 10% (#1535); a blank
-  stretch under a pinned header and footer is not called the end; the
-  end of a page whose last lines sit above a blank tail under a header and a footer is reached, not
-  lost; the way to the top over a strip that takes no wheel under the first wheel point still starts the
-  image at the page's top; the cap and the idle bound end it with the image kept, and the idle bound
-  in a capture where nothing ever moved ends it like Cancel; Done keeps an exact image and Cancel discards
-  it in every state. It is in the contract lists of `cmake/TestPolicy.cmake`.
-- `scroll_service_integration` (`tests/integration/test_scroll_service.cpp`): `ScrollCaptureService`,
-  `LocalServer` and the production `putgd-cli` against a fake backend. An image finished beside a
-  Cancel is never admitted (`cancelInFlightDecides`); the driver, `activity`, `paused`, `placed` and
-  `skipped` reach an agent, `scroll.autoScroll` and its old names work, Done keeps an image that is not
-  truncated and Cancel discards (`drivenCaptureEnds`); a capture forgotten until the idle bound ends
-  cancelled with its note, nothing admitted, the Shell's ring and pointer watch gone
-  (`forgottenCaptureEndsLikeCancel`); a PNG that does not match its descriptor is never
-  admitted (`corruptOutputFails`); every end reason's promise is checked and a helper that breaks one is
-  refused (`endReasons`), including `foundAgain` counts and recovery notes appended to existing notes. Recovery preserves `endReason` and `truncated`; the notice is `scroll_found_again` unless another warning already applies.
-- `scroll_capture_service_integration` (`tests/integration/test_scroll_capture_service.cpp`) covers `mismatched`: missing
-  and 0 say nothing, 1 adds the note and the `scroll_mismatch` notice, an earlier warning keeps its notice, `foundAgain`
-  replaces it, and anything but a whole number from 0 up to the largest 32-bit one is refused. It covers `orderUnsure` the same way:
-  its note and notice replace the ones for `mismatched`, and the note is added to the one for `foundAgain`.
-  `lostBy: "video"` reaches the view and changes the note; any other value, or one without `endedLost`, is refused.
-- `scroll_capture_x11` (`tests/integration/test_scroll_capture_x11.cpp`): the real `putgd-record` on a
-  private Xvfb display against `tests/fixtures/scroll_page_fixture.cpp`. An XInput 2 listener shows that
-  while the page scrolls by itself, as under a person's wheel, not one event is injected and Done keeps
-  the exact page; that auto-scroll left alone runs to the end with every row exact and finishes
-  `end_of_content`, or `done` with `framesSkipped` above 0, accepted whatever the reason for
-  the skips (on a starved runner the tracker was seen to skip a frame it could not place among the
-  ruler's look-alike rows, #1535); either way it requires `reachedEnd` and `scrolledBy` `putgd`,
-  and it checks the image's height and samples the ruler's pattern at the cell centres of every line; on failure it prints the result (for a
-  capture that never ended, its last progress), the helper's `scroll: ended` line and every time
-  auto-scroll let go of the wheel, from a debug log it turns on; that under auto-scroll only wheel steps and pointer motion are injected, nothing after the
-  Done or Cancel reply, and, with the test's pointer warp repeated until the capture reports paused, nothing injected from then until auto-scroll is on again,
-  and the pointer is put back; the end of the control pipe stops injection at once. The user-scroll
-  capture also checks its own source rate: asked for 60, and still 60 with 48 to 62 delivered when it
-  kept up. On every build, a fallback must end at 30 frames a second, give a reason past its
-  threshold (the source sent at most 48.0 frames a second as the reason rounds it, or the loop missed
-  25 to 100% of the frames), and report more than 0 and at most 62 delivered. That is enough on a
-  sanitizer build. On any other build the times of the threads that fell behind, over the two pace
-  windows that made the source go down (`fallbackWindows`, not the whole session), must also show a
-  busy host (#2099). Those are the loop for a loop fallback, and the source's grab and copy threads
-  for a source fallback:
-  - each of them used less CPU a frame than a 60 fps interval. The loop gets twice that in
-    unoptimized code (the dev preset). The grab and copy threads run GStreamer's optimized code
-    and get one 60 fps interval in any build;
-  - when the loop caused the fallback, its CPU time plus its wait for a CPU, per frame it took, is at
-    least 60% of a 60 fps interval;
-  - one of them waited for a CPU for at least a tenth of the time. The waits come from the kernel's
-    scheduler accounting, which CI's and the lab's kernels keep; without it they read 0 and a
-    fallback fails.
+- The `scroll_tracker_contract_*` groups in `tests/unit/test_scroll_tracker.cpp`
+  generate scenes without a display. They exercise matching, repeated rows,
+  uneven line heights, sticky content and lost wheel steps. The `video` group
+  checks a capture that starts on or below a playing video. The `videofast`
+  group checks that scrolling too fast does not produce a false video warning.
+- `scroll_capture_service_integration` in `tests/integration/test_scroll_capture_service.cpp`
+  uses a fake backend. It checks progress after Stop, notification preferences,
+  invalid results and the notes and warnings for `mismatched`, `orderUnsure`,
+  `foundAgain` and `lostBy: "video"`. An order warning takes priority over
+  a mismatch. A recovery note can appear alongside the order warning.
+- When the build includes `putgd-record`, `scroll_capture_x11` in
+  `tests/integration/test_scroll_capture_x11.cpp` runs that helper against
+  `tests/fixtures/scroll_page_fixture.cpp` on a private Xvfb display. It
+  checks the image height and the ruler pattern at cell centers on every line.
+  There is no desktop compositor or window manager.
 
-  On a non-sanitizer build, a fallback on an idle host fails. There is no
-  compositor or window manager, so it does not establish Cinnamon behaviour.
-- `tests/releases/test_appimage_notices.py`: the native LGPL 2.1 copy is owned by the real AppImage
-  component spec.
-- `gnome_ui_ownership_contract`: a frame shown with `beat: true` keeps the extension's 40 ms timer
-  until the resident hides it.
-- Desktop entries and packages: `record_identity_contract` pins
-  `X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input` and the first `Exec` token of
-  `putgd-record.desktop`; `tests/unit/test_portable_appimage.py` pins the same list in AppRun's per-mount entry and
-  that the AppImage bundles `libxcb-xtest.so.0`.
+### Input and frame rate on Xvfb
 
-Whether captures come out right on synthetic page layouts, the notices held before a capture, the Settings
-controls and the MCP tools are left to desktop acceptance and the acceptance drivers since the second
-round of [removed tests](removed-tests.md#second-round).
+For user scrolling, the fixture moves itself. XInput 2 must see no injected
+events. Done must keep the page without truncation or skipped frames.
+Auto-scroll must reach the end with `scrolledBy` set to `putgd`. The test
+accepts `end_of_content`, or `done` if `framesSkipped` is positive. Both
+require `reachedEnd` and a correct ruler image. Only wheel and pointer motion
+are allowed during auto-scroll. Injection stops while paused, after Done
+or Cancel, and when the control pipe closes. Done and Cancel restore the pointer.
 
-`test_scroll_capture_driver` (`tests/fixtures/scroll_capture_driver.cpp`) is a lab tool, not a test:
-it runs one capture through the production backend and helper without a resident (`--driver
-user|putgd`, `--auto-at-ms`, `--stop-after-ms`, `--stop-file`), and `PUTGD_RECORD_DEBUG_LOG` gives
-the helper's timeline (every frame's result and hint, every wheel step, the source's frame rate;
-never pixels). `test_scroll_tracker_replay` and `tools/lab/scroll_tracker_score.py` replay recorded
-frame sequences through the tracker and score them against the browsers' own pictures.
+The user-scroll case requests 60 fps. Without fallback it must finish at 60
+and deliver 48 to 62 fps. A fallback must finish at 30, deliver more than
+zero and at most 62 fps, and report either a source rate of at most 48.0 fps
+after rounding or a loop that missed 25 to 100 percent of frames.
+
+On builds without sanitizers, the test also checks CPU time per frame in
+the two `fallbackWindows`. For a loop fallback the budget is one 60 fps
+interval, or two in an unoptimized build. For a source fallback the grab
+and copy threads each get one interval. Each available measurement must be
+below its budget. Missing measurements are logged and skipped.
+The [wait-time checks were removed](removed-tests.md#flaky-checks-removed-later).
+A fallback on an idle system can pass.
+
+### Separate checks
+
+The [old session and service tests](removed-tests.md#third-round) no longer run.
+Follow the [desktop matrix](acceptance-matrix.md#scrolling-capture-rows)
+for exact images, handoff between drivers, lost-page recovery, limits,
+cancellation, notices, Settings, CLI and MCP. Aim auto-scroll only at a
+window the job opened for this check. Verify that interrupted or cancelled
+captures leave no unintended upload and that a corrupt image is refused.
+
+Check the GNOME extension's 40 ms timer for a frame with `beat: true` until
+the frame is hidden. Check that the installed `putgd-record.desktop` launches
+the right helper and lists both `zkde_screencast_unstable_v1` and
+`org_kde_kwin_fake_input` in `X-KDE-Wayland-Interfaces`.
+`tests/unit/test_portable_appimage.py` checks AppRun's per-mount entry.
+Inspect the actual AppImage for `libxcb-xtest.so.0` and the LGPL 2.1 text
+listed in `packaging/appimage/components.json`.
+
+The product's `test_scroll_capture_driver` (`tests/fixtures/scroll_capture_driver.cpp`)
+runs one capture through the backend and helper without the resident. Choose
+`--driver user` or `--driver putgd`. Use `--auto-at-ms` for handoff and
+`--stop-after-ms` or `--stop-file` for Done. Keep the helper's timeline
+from `PUTGD_RECORD_DEBUG_LOG` private.
+
+The harness tool [`tools/lab/scroll_tracker_score.py`](../../tools/lab/scroll_tracker_score.py)
+requires a separate replay executable. The current product no longer builds
+it. Record replay as blocked when that dependency is missing.

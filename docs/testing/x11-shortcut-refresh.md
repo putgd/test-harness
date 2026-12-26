@@ -2,8 +2,6 @@
 
 Run only in a disposable Kubernetes container. Use the
 [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) for job commands.
-The paths and commands below refer to the matching
-[product tree](https://github.com/putgd/put.gd-desktop/tree/nightly) inside the job.
 If the image lacks a prerequisite or the job is unavailable, report the check as blocked.
 
 X11 hotkeys must remain active when a keyboard mapping notification leaves
@@ -19,61 +17,33 @@ final cleanup releases its retained combinations unless another accepted action
 owns them. Sorted action precedence, status errors, lock variants, mapping changes,
 and release of the active keyboard grab before region selection remain unchanged.
 
-## Reproduce with ordinary tools
+## What still needs proof
 
-Use the system dependencies and SDK setup in [build.md](https://github.com/putgd/put.gd-desktop/blob/nightly/docs/release/build.md). No new package,
-alternate compiler, production hook, or live desktop is required. Run from the
-repository root:
+The [third round of test removals](removed-tests.md#third-round) dropped the
+mapping barrier and conflict cases. The product's
+[`x11_isolated` suite](https://github.com/putgd/put.gd-desktop/blob/nightly/tests/desktop/x11/test_x11.cpp)
+still checks capture, activation and suppression of a raw shortcut when a
+fixture reports a locked session. A pass says nothing about delivery during
+a mapping refresh.
 
-```sh
-cmake --preset dev
-cmake --build --preset dev --target test_x11
-mkdir -p work/x11-shortcut-refresh
-ctest --preset dev -R '^x11_isolated$' \
-  --output-junit "$PWD/work/x11-shortcut-refresh/ctest.xml"
-```
+Use a private X server for protocol checks. Keep these requirements separate
+from [desktop hotkey acceptance](shortcut-dispatch.md#desktop-acceptance-and-diagnosis).
 
-For the deterministic regression alone:
+1. Bind a chord and change the keyboard mapping to the same symbols. Confirm
+   that the client received `MappingNotify`. To prove uninterrupted delivery,
+   the server must process the chord during the refresh, before the modifier
+   query returns. Expect one activation and a binding that stays active.
+   Presses before and after refresh alone leave that interval untested.
+2. Change the keycode and verify the new combination works and the old one
+   is free. Repeat with Caps Lock and Num Lock. Verify that region selection
+   can take the keyboard while the chord is held.
+3. Have another test client own a required combination. Check the conflict
+   status and verify that the rejected action leaves no grabs on either
+   keycode, including lock variants. Unaffected actions must still work.
+   Release the conflict and retry. Check priority for duplicate bindings,
+   transfer to another action and release on disable or removal.
 
-```sh
-dbus-run-session -- xvfb-run -a env QT_QPA_PLATFORM=xcb \
-  build/dev/test_x11 mappingRefreshKeepsUnchangedChordGrabbed \
-  -o "$PWD/work/x11-shortcut-refresh/regression.xml,junitxml" -o -,txt
-```
-
-These commands create an isolated Xvfb display and session bus. Environments that
-block local Unix sockets cannot run this check. Use only the isolated X server.
-
-## Why this test is deterministic
-
-The test binds a hotkey, changes an X server keyboard mapping to the same
-symbols, and processes the resulting real `MappingNotify`. The scoped
-`X11MappingBarrier` intercepts the modifier-map request in the test executable,
-then forwards it to the distro's real libxcb through `QLibrary`. The fixture has
-no effect outside its scope or on another thread.
-
-At that boundary, a server roundtrip on the hotkey connection confirms earlier
-requests have completed. A separate X11 client then sends one real XTEST chord
-and completes another roundtrip before the mapping request proceeds. Thus the
-server processes the chord during refresh without relying on sleep duration,
-thread scheduling, test warmup, or retries. The test checks delivery of the
-action, the refresh signal, and the bound status. It does not merely count grab
-function calls or mock keyboard events.
-
-`mappingConflictReleasesRejectedGrabsAndPreservesOtherActions` adds a native
-keycode whose base combination is already owned by another client. It checks
-the conflict result and attempts every Control-containing modifier mask on both
-the retained and added keycodes, catching incomplete rollback without assuming
-which modifier holds Num Lock. It also covers retry after conflict removal,
-unaffected action delivery, native-combination transfer to another action,
-duplicate-action precedence, disabled actions, and release on removal.
-
-The existing tests still cover actual changed-keycode delivery, Caps Lock and
-Num Lock, conflicts between clients, and handing a held hotkey chord to the
-region selector.
-
-## Evidence and limits
-
-Keep red and green receipts, executable hashes and diagnostics from the mapping
-barrier. A setup failure cannot establish a delivery failure. Xvfb proves the
-isolated protocol behavior only. Confirm delivery on each real desktop separately.
+Keep the executable hashes, event order, binding status and delivery counts for
+each attempt. Record missing synchronization or a setup failure as a gap.
+Xvfb can establish protocol behavior only. Verify delivery separately on a
+native X11 container desktop.

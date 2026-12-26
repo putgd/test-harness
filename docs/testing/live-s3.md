@@ -56,7 +56,7 @@ finish acquisition and clipboard transfers before post-capture sampling, retaini
 any owned clipboard payload in the measurement; and wait for the operation and
 S3 worker to drain before post-upload sampling. Retain the
 whole process family, stage labels, exact identities and raw samples. Use the
-[performance observers](https://github.com/putgd/put.gd-desktop/blob/nightly/tests/performance/) for sampling and the applicable
+[performance observers](https://github.com/putgd/put.gd-desktop/tree/nightly/tests/performance/) for sampling and the applicable
 [acceptance-matrix memory gates](acceptance-matrix.md#linux-update-profile-u1u16)
 for settle times, sample windows and limits; keep stage results distinct.
 A single `smaps_rollup` snapshot is a locator, not a five-minute acceptance run.

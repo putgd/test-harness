@@ -45,10 +45,15 @@ Keep raw run folders private. The exporter accepts the directories containing bo
 results.json. It stages schema 2 JSON and a generated README. Only the trusted controller publishes.
 The public map refreshes on its own schedule. Private trials do not publish automatically.
 
-Run the following contract checks in a Kubernetes job before updating the pin.
+Before updating the pin, run both [contract checks](.github/workflows/contracts.yml)
+from the root of a clean harness Git checkout in a disposable Kubernetes job.
+The bundle test reads the committed tree with Git. The keyring and notice tests
+need Pillow (`python3-pil` on Ubuntu) for the system Python.
 
 ```sh
-python3 -B -m unittest test_bundle test_suite_plan test_map_export test_private_source test_container_profiles
+set -e
+python3 -B -m unittest test_private_source test_bundle test_suite_plan test_map_export test_container_profiles test_package_lifecycle
+/usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice
 ```
 
 The MCP helper fixture and its dependency lock came from

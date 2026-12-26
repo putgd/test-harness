@@ -2,8 +2,6 @@
 
 Run only in a disposable Kubernetes container. Use the
 [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) for job commands.
-The paths and commands below refer to the matching
-[product tree](https://github.com/putgd/put.gd-desktop/tree/nightly) inside the job.
 If the image lacks a prerequisite or the job is unavailable, report the check as blocked.
 
 A confirmed desktop binding proves registration, not that a capture was accepted.
@@ -19,46 +17,33 @@ Activity fallback.
 The gate holds one error code and a monotonic clock, without a timer or payload
 cache. Logs retain rejection codes without payloads.
 
-## Regression coverage
+## Current coverage
 
-`native_shortcut_rejection_integration` launches the actual resident and CLI on
-a private D-Bus session and Xvfb desktop. A real XTEST Ctrl+1 chord reaches an
-upload action without a destination. The test checks the notification's message,
-absence of an operation, bounded repeated-press feedback, absence of a UI helper
-and normal shutdown. Its pre-fix result was zero notifications. This fixture proves transport and wiring; it is
-not compositor or visible notification acceptance.
+The [third round of test removals](removed-tests.md#third-round) dropped the
+native rejection, tray, live rebind, KDE registration and keyboard map tests.
+The product's `x11_isolated` still checks suppression of a raw shortcut in a
+simulated locked session. It cannot establish delivery after rebinding,
+[mapping refresh](x11-shortcut-refresh.md) or visible error feedback.
+`gui_settings_general` checks that cancelling or failing to record a shortcut
+releases the suspension of hotkeys. Verify dispatch on the desktop itself.
 
-`liveDigitRebindRemovesOldChordAndKeepsOtherActions` in `x11_isolated` exercises
-default -> Ctrl+1 -> Ctrl+Alt+1, old-chord removal, unchanged desktop hotkeys
-and exactly one action per press.
-
-Use the standard development presets. Before launching, create a short private
-TMPDIR and check complete resolved socket paths; the full path, including
-`putgd/session.sock`, must fit in 107 UTF-8 bytes. For example:
-
-```sh
-cmake --preset dev
-cmake --build --preset dev
-export TMPDIR=$(mktemp -d /tmp/pgsc.XXXXXX)
-python3 tools/diagnostics/check_socket_paths.py --socket \
-  "$TMPDIR/test_native_tray-XXXXXX/r/putgd/session.sock"
-ctest --preset dev -R '^(native_shortcut_rejection_integration|x11_isolated|native_tray_integration)$'
-ctest --preset dev
-```
-
-The dedicated hotkey test is guarded by its CTest-only environment flag so the
-ordinary tray suite cannot inject input on another desktop.
+Use a new short private directory. The full resolved path including
+`putgd/session.sock` must fit in 107 UTF-8 bytes.
 
 ## Desktop acceptance and diagnosis
 
-Use an isolated local-only destination and cancel selections before capturing.
-Verify the GUI autosave/rebind path, new-chord activation, old-chord removal and
-unchanged actions on each desktop. Include foreground applications and alternate keyboard
-layouts. Also verify disabling both outputs produces visible feedback without an
-operation, then enable a destination or local saving and retry. Preserve failure
-attempts separately from corrected test-driver runs. Record build manifests,
-executable hashes, revisions, operation IDs, terminal outcomes and UI/helper
-lifetimes; exclude secrets and payloads.
+Use an isolated local destination. For dispatch alone, cancel the selection
+before capturing. Change a hotkey in Settings and let it autosave. Verify the
+new chord works once per press, the old chord stops working and other actions
+stay bound. Repeat with other applications in front and with alternate layouts.
+
+Bind Ctrl+1 to the upload action, disable both outputs and close the views.
+Press Ctrl+1. Expect a visible rejection with no operation or new UI helper.
+Repeated presses must respect the two-second limit. Check the tray fallback,
+enable a destination or local saving, retry and verify normal shutdown.
+Preserve failed attempts separately from corrected driver runs. Record build
+manifests, executable hashes, revisions, operation IDs, terminal outcomes and
+helper lifetimes. Exclude secrets and payloads.
 
 Run the unchanged whole-process-family memory harness after functional acceptance,
 with views closed and no outside input. Keep independent graphical evidence.
@@ -131,18 +116,14 @@ covers KDE. The Settings status line compares the desktop's binding with the
 effective chord (`Ctrl+!` for `Ctrl+Shift+1`), so a correctly bound shifted digit
 shows no line.
 
-The `kde_shortcut_normalization` unit suite checks symbols and consumed modifiers
-across synthetic US/French layouts and Latin-1 shifted symbols such as £, § and ·,
-plus one-level `$`, keypad `(` and `<>`-key copies. `shortcut_keyboard` checks the
-recorder's unshifted-key choice on US, French and German fixture maps. `wayland_keyboard_map` checks malformed, truncated,
-unsupported and oversized maps and descriptor cleanup. `kde_shortcuts_integration`
-uses a disposable D-Bus fixture to check registration, layout changes, conflicts
-and lifecycle races, including a layout change while the initial event-subscription
-lookup is pending. Normalization failures retain specific status/error codes rather
-than being mislabeled as syntax errors; the GUI preserves the saved draft and exact
-diagnostics. These are protocol/unit checks, not Plasma acceptance. The Plasma
-acceptance of the recorder and one-level-copy changes, on Aurora Fedora 45 (US and
-German) and Debian 13, is in the
+Check US, French and German layouts, shifted punctuation and symbols that
+also appear on one-level keys. Verify conflicts and layout changes during
+registration. A normalization failure must keep its specific error code
+and the saved draft. Malformed, truncated, unsupported and oversized maps
+and descriptor cleanup need separate protocol checks. Record any gaps.
+
+Historical Plasma results for the recorder and one-level keys on Aurora Fedora 45
+(US and German) and Debian 13 appear in the
 [2026-10-23 evidence](https://github.com/putgd/put.gd-evidence/blob/874703b35562c732268c6fe0bc9b42614ffda928/records/2026-10-23-kde-shortcut-504/README.md).
 
 For native acceptance, preserve the recorded source revision and executable hash;

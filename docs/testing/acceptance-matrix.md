@@ -524,7 +524,9 @@ Each resident runs with private `XDG_CONFIG_HOME`,
   (version and commit). Check every frame for privacy.
 - **A results table:** desktops × U1–U16, with versions, methods, timings and RSS. Every cell names its build
   (version and commit), profile and run name, so later passes can cite a result instead of repeating it.
-- **The run logs** (`results/`) and the drivers (`lab/`).
+- Keep the private logs and both receipts (`$OUT/runs/*/run.json` and
+  `$OUT/runs/*/results.json`) with the harness revision that supplied the
+  [drivers](../../tools/lab/).
 
 ## Native package full-acceptance profile
 

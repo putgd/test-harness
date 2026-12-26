@@ -62,12 +62,14 @@ on `fuzz_httpimport` and on a new target before re-running these two.
 
 ## Build and run
 
-```
+```sh
+set -e
 cmake --preset clang-asan -DPUTGD_FUZZ_INSTRUMENT=ON
 cmake --build build/clang-asan --target fuzz_minisign   # or any fuzz_<name>
-mkdir -p run/minisign && cd run/minisign
-../../build/clang-asan/fuzz_minisign -dict=../../tests/fuzz/dict/minisign.dict \
-  -max_len=2048 -timeout=5 -rss_limit_mb=2048 -malloc_limit_mb=1024 \
+mkdir -p run/minisign/corpus
+cd run/minisign
+UBSAN_OPTIONS=halt_on_error=1 ../../build/clang-asan/fuzz_minisign -dict=../../tests/fuzz/dict/minisign.dict \
+  -max_total_time=300 -max_len=2048 -timeout=5 -rss_limit_mb=2048 -malloc_limit_mb=1024 \
   corpus ../../tests/fuzz/corpus/minisign
 ```
 
@@ -79,16 +81,16 @@ directory, so give each target its own directory.
 
 ## Corpora and regression tests
 
-`tests/fuzz/corpus/<target>/` holds the seed and regression inputs and
-`tests/fuzz/dict/<target>.dict` the dictionary. From the repository root,
-`ctest --preset clang-asan -R '^fuzz_'` replays each corpus once in about five seconds (`-runs=0`), under the `clang-asan` preset's sanitizers and with a 5 s
-per-input limit, so an input that crashed or hung once keeps failing the build if it
-returns.
+Find seed and regression inputs in `tests/fuzz/corpus/<target>/` and any
+dictionary in `tests/fuzz/dict/<target>.dict`. Build the full `clang-asan`
+preset before replaying all targets. From the product root, run
+`ctest --preset clang-asan --no-tests=error -R '^fuzz_'`. Check which targets
+ran. Each registered test replays its corpus once (`-runs=0`) under the
+sanitizers with a five-second limit per input.
 
-A run must stop on undefined behaviour: `PUTGD_FUZZ_INSTRUMENT` compiles with
-`-fno-sanitize-recover=undefined`, and a run started through `toolbox run` needs
-`env UBSAN_OPTIONS=halt_on_error=1 ...` because the toolbox does not pass the caller's
-environment on. Without it UBSan only prints a line and the fuzzer carries on.
+A run must stop on undefined behavior. `PUTGD_FUZZ_INSTRUMENT` compiles with
+`-fno-sanitize-recover=undefined`. Set `UBSAN_OPTIONS=halt_on_error=1` in the
+container when launching the fuzzer so a report stops the run.
 
 Keep a corpus small: merge a run back with
 `fuzz_<name> -merge=1 new_corpus tests/fuzz/corpus/<name> run/<name>/corpus`, which keeps

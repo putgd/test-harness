@@ -2,14 +2,22 @@
 
 Run only in a disposable Kubernetes container. Use the
 [lab guide](https://github.com/putgd/lab/blob/main/docs/bug-checks.md) for job commands.
-The paths and commands below refer to the matching
-[product tree](https://github.com/putgd/put.gd-desktop/tree/nightly) inside the job.
-If the image lacks a prerequisite or the job is unavailable, report the check as blocked.
+Run the Python drivers from the root of a private **test-harness** copy in the job.
+The harness supplies `tools/lab/`. Set `APP` to the absolute path of the matching
+[product tree](https://github.com/putgd/put.gd-desktop/tree/nightly) in the container.
+Use that tree for CTest, `build/`, `work/` and the sanitizer suppression file.
+
+Both `race_loop.py` and `rr_loop.py` need a running systemd user manager and
+a reachable user bus inside the container. Every run uses
+`systemd-run --user --scope` for cleanup, even without `--stress`.
+A headless job with only a private session bus cannot run these loops.
+If the job cannot start and stop user scopes or lacks another prerequisite,
+report the affected check as blocked.
 
 Two tools find what an ordinary test run does not: ThreadSanitizer with the instrumented Qt
 of [thread-sanitizer.md](thread-sanitizer.md), and `rr record --chaos`, which runs every
 thread of the recorded processes one at a time in a randomized order and replays a failing
-run exactly. Use a headless job. The drivers are in `tools/lab/`.
+run exactly.
 
 | Tool | What it does |
 | --- | --- |
@@ -85,36 +93,43 @@ What is excused, and how:
   The list proves nothing beyond that exact match: a report with the same top frames, reached
   another way, is excused too. Never add a report whose stacks hold put.gd code.
 
-The recording tests (`recording_storage_integration`, `recording_pipeline_throughput`)
-cannot be certified under ThreadSanitizer: GStreamer is not instrumented, and the one
-report that remains reads a `GstMessage` a GStreamer thread released. Tests that need a
-desktop service (labwc, an accessibility bus, KDE or Hyprland) or the Release poster helper
-fail on an image without it, with or without ThreadSanitizer; those are environment, not
-races. `gui_application`, `gui_settings_general` and `scroll_session_contract` run past
-their own 60 s and 180 s timeouts under ThreadSanitizer.
+A passing run cannot rule out races inside uninstrumented GStreamer.
+Record missing desktop services, missing helpers and timeouts separately.
+Keep the original report and diagnose it before attributing a failure to a race.
 
-Run the action fuzzer against the instrumented build. Give it a new, short, private `--out`,
-and check the socket path first: a seed's session socket is `<out>/s<seed>/r/rt/putgd/session.sock`,
-and a Unix socket path has at most 107 bytes.
+### Run action sequences under ThreadSanitizer
+
+`race_loop.py` starts the [action fuzzer](action-fuzzing.md) without a
+`--fixture-server` option. It uses the harness copy of the HTTP receiver
+(or its sibling `s3_server.py` for S3). Verify it matches the product fixture.
+The fuzzer also looks for `tests/sanitizer/tsan.supp` relative to the harness.
+Stage the product file there in the disposable copy only. Allow room for
+the run and check that the longest resolved socket path fits in 107 UTF-8
+bytes. The example allows up to five digits in a seed number.
 
 ```sh
-d=$(mktemp -d) && out="$d/tsan" &&
-python3 -c 'import os, sys; p = os.path.realpath(sys.argv[1]) + "/s99999/r/rt/putgd/session.sock"; n = len(p.encode()); print(n, p); sys.exit(n > 107)' "$out" &&
-  ACTION_FUZZ_SLOW=4 python3 -I tools/lab/race_loop.py tsan --build build/tsan-instrumented-qt \
-    --tsan-prefix work/sanitizer-diagnosis --out "$out" \
-    --first-seed 1 --steps 120 --hours 3 --stress 2
+set -e
+cmp tests/fixtures/http_uploader_server.py "${APP:?Set APP to the product root}/tests/fixtures/http_uploader_server.py"
+mkdir -p tests/sanitizer
+cp "$APP/tests/sanitizer/tsan.supp" tests/sanitizer/
+systemd-run --user --scope --quiet --collect -- true
+d=$(mktemp -d /tmp/pgr.XXXXXX)
+out="$d/tsan"
+python3 -c 'import os, sys; sys.exit(len(os.fsencode(os.path.realpath(sys.argv[1]))) > 107)' "$out/s99999/r/rt/putgd/session.sock"
+ACTION_FUZZ_SLOW=4 python3 -I tools/lab/race_loop.py tsan \
+  --build "$APP/build/tsan-instrumented-qt" --tsan-prefix "$APP/work/sanitizer-diagnosis" \
+  --out "$out" --first-seed 1 --steps 120 --hours 3 --stress 2
 ```
 
-`ACTION_FUZZ_SLOW` multiplies every wait of the driver. Each step runs only if the one before
-it succeeded: no launch without a private folder and a socket path that fits.
-
-`--stress N` starts N busy loops, in a systemd user scope of their own, to shake the schedules. A seed
-that finds a report stops there and keeps `finding.json`, `steps.jsonl` and the reports in
-`san/`; a clean seed keeps only its small records. Group the reports of one run with
+`ACTION_FUZZ_SLOW` scales driver waits. `--stress N` starts N busy loops,
+each in its own user scope. A seed that finds a report stops there and
+keeps `finding.json`, `steps.jsonl` and the reports in `san/`. A clean seed
+keeps only its small records. Use the actual failing seed's report folder
+or the CTest log directory. For example, if seed 17 produced reports, run
 
 ```sh
-report_dir="$out/s17/san"   # a folder of tsan.<pid> files: a seed's san/, or a CTest run's log_path folder
-python3 -I tools/lab/tsan_summary.py "$report_dir"
+report_dir="$out/s17/san"
+ls "$report_dir"/tsan.* && python3 -I tools/lab/tsan_summary.py "$report_dir"
 ```
 
 It lists reports with a put.gd frame first, then other reports, then the excused known ones.
