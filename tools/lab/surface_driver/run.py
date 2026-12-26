@@ -988,6 +988,7 @@ def main(argv=None):
             recipes = discover(args.recipes)
             validate_recipes(recipes)
             catalog = inventory_trial.admit(args, recipes)
+            args.inventory_sha256 = catalog.trial.pin
         profile=load_profile(args.desktop,args.profiles)
         if args.host == 'container':
             profile=merge(profile,own_desktop(args.desktop,args.package,args.profiles))

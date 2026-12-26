@@ -71,6 +71,7 @@ class DriverContext(Context):
                            for k in ('desktop', 'session', 'control_names', 'catalog_windows'))):
                 raise RecipeBlocked('private UI inventory does not match this driver context')
             self.catalog = catalog
+            self.inventory_sha256 = catalog.trial.pin
         else:
             self.catalog = Catalog(catalog,profile)
         self.profile = dict(profile, guest=environment.get('guest'))
