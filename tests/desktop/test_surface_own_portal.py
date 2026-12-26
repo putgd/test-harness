@@ -52,11 +52,19 @@ class OwnPortal(unittest.TestCase):
         self.tool('systemd-run', SYSTEMD_RUN.replace('HERE', str(self.here)))
         self.tool('systemctl', SYSTEMCTL.replace('HERE', str(self.here)))
         self.login('wayland')
-        self.argv = [str(self.program), '-c', 'read x < %s; :' % (self.here / 'wait')]
+        self.argv = [str(self.program), '-c', ': > ready; read x < wait; :']
         self.environment = {'PATH': os.environ['PATH'], 'MARK': 'of the desktop'}
         self.first = subprocess.Popen(self.argv, env=self.environment, cwd=self.here)
         self.addCleanup(self.first.wait)
         self.addCleanup(self.end)
+        # Popen can return while /proc already names the executable but its
+        # command line and environment are still empty. Wait for the shell
+        # itself before taking the baseline used to check restoration.
+        deadline = time.monotonic() + 5
+        while not (self.here / 'ready').exists():
+            self.assertIsNone(self.first.poll(), 'the fixture exited before it was ready')
+            self.assertLess(time.monotonic(), deadline, 'the fixture never signalled readiness')
+            time.sleep(.005)
 
     def tool(self, name, text):
         (self.here / name).write_text(text)
