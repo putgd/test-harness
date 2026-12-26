@@ -4,6 +4,7 @@ Use a disposable Linux container without credentials. This is not desktop accept
 """
 import argparse
 from collections import Counter
+from functools import partial
 import hashlib
 import io
 import json
@@ -37,24 +38,32 @@ def suites(root):
                   for path in folder.glob('test_*.py') if path.is_file())
 
 
-def git(repo, *args, data=None):
+def git(repo, *args, data=None, private=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_ALLOW_PROTOCOL='', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
                GIT_CEILING_DIRECTORIES=str(repo.resolve().parent))
+    # The input repositories may need the caller's safe.directory entries.
+    if private:
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        args = ('-c', 'core.autocrlf=false', '-c', 'core.filemode=true', *args)
     return subprocess.check_output(['git', '-C', repo, *args], input=data, env=env)
 
 
 def snapshot(root):
     """Give the bundle and classifier tests a real HEAD, without copying .git or credentials."""
+    if git(ROOT, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'):
+        raise ValueError('commit tracked harness changes before running contracts')
     head = git(ROOT, 'rev-parse', '--verify', 'HEAD').decode().strip()
-    with tarfile.open(fileobj=io.BytesIO(git(ROOT, 'archive', head))) as archive:
+    data = git(ROOT, '-c', 'core.autocrlf=false', 'archive', '--format=tar', head)
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         archive.extractall(root, filter='data')
-    git(root, 'init', '-q')
-    git(root, 'add', '-f', '.')
-    if git(root, 'write-tree') != git(ROOT, 'rev-parse', head + '^{tree}'):
+    local = partial(git, root, private=True)
+    local('init', '-q', '--template=')
+    local('add', '-f', '.')
+    if local('write-tree') != git(ROOT, 'rev-parse', head + '^{tree}'):
         raise ValueError('harness archive differs from its Git tree')
-    git(root, 'hash-object', '-w', '-t', 'commit', '--stdin', data=git(ROOT, 'cat-file', 'commit', head))
-    git(root, 'update-ref', 'HEAD', head)
+    local('hash-object', '-w', '-t', 'commit', '--stdin', data=git(ROOT, 'cat-file', 'commit', head))
+    local('update-ref', 'HEAD', head)
     return head
 
 
@@ -84,7 +93,11 @@ def fixtures(repo, commit, root):
         data = blobs.read(int(header[2]))
         if blobs.read(1) != b'\n':
             raise ValueError('incomplete desktop blob: ' + name)
-        path = root / name
+        path = root
+        for part in Path(name).parts:
+            path /= part
+            if path.is_symlink():
+                raise ValueError('symlink in harness fixture path: ' + name)
         if path.exists():
             if path.read_bytes() != data:
                 raise ValueError('harness and desktop fixtures disagree: ' + name)
@@ -105,7 +118,8 @@ class Cases:
 
     def pytest_runtest_logreport(self, report):
         if report.failed or report.skipped or report.when == 'call':
-            if self.results.get(report.nodeid) != 'failed':
+            # A passing parent call can follow a skipped or failed subtest.
+            if report.failed or self.results.get(report.nodeid) not in ('failed', 'skipped'):
                 self.results[report.nodeid] = report.outcome
 
 
@@ -122,6 +136,7 @@ def run(root, suite, output, collect):
     base = output / Path(suite).with_suffix('')
     base.parent.mkdir(parents=True, exist_ok=True)
     results = base.with_suffix('.json')
+    results.unlink(missing_ok=True)
     # The broken-pipe contract redirects a file descriptor. Keep each suite
     # separate and let pytest capture Python streams instead of descriptors.
     command = [sys.executable, '-B', '-c', 'from contracts import one; one()', str(results),
@@ -129,9 +144,10 @@ def run(root, suite, output, collect):
                '--junitxml=' + str(base.with_suffix('.xml')), suite]
     if collect:
         command.append('--collect-only')
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTEST_DISABLE_PLUGIN_AUTOLOAD='1')
-    for name in ('PYTHONPATH', 'PYTEST_ADDOPTS', 'PYTEST_PLUGINS', 'PUTGD_TESTS_WITHOUT_DESKTOP'):
-        env.pop(name, None)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('GIT_', 'PUTGD_'))
+           and k not in ('PYTHONPATH', 'PYTHONSAFEPATH', 'PYTHONSTARTUP', 'PYTEST_ADDOPTS', 'PYTEST_PLUGINS')}
+    env.update(PYTHONDONTWRITEBYTECODE='1', PYTEST_DISABLE_PLUGIN_AUTOLOAD='1')
     started = time.monotonic()
     with base.with_suffix('.log').open('w') as log:
         code = subprocess.run(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
@@ -148,12 +164,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--desktop', type=Path, help='local desktop Git repository')
     parser.add_argument('--desktop-commit', help='full desktop commit for source assertions')
-    parser.add_argument('--lab-json', type=Path, default=ROOT.parent / 'lab/lab.json')
+    parser.add_argument('--lab-json', type=Path, help='local lab inventory file')
+    parser.add_argument('--lab-sha256', help='expected SHA-256 of --lab-json')
     parser.add_argument('--output', type=Path, required=True, help='new private report directory')
     parser.add_argument('--collect-only', action='store_true')
     args = parser.parse_args()
     if bool(args.desktop) != bool(args.desktop_commit):
         parser.error('supply --desktop and --desktop-commit together')
+    if (args.lab_json is None) != (args.lab_sha256 is None):
+        parser.error('supply --lab-json and --lab-sha256 together')
+    if args.lab_json is not None:
+        if not args.lab_json.is_file():
+            parser.error('missing lab inventory: ' + str(args.lab_json))
+        data = args.lab_json.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != args.lab_sha256.lower():
+            parser.error('lab inventory does not match --lab-sha256')
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True)
     report = dict(collectOnly=args.collect_only, desktop=args.desktop_commit, gaps=[], suites=[])
@@ -167,14 +193,15 @@ def main():
             report['fixtures'] = fixtures(args.desktop, args.desktop_commit, root)
         elif not args.collect_only:
             report['gaps'].append('no pinned desktop source for product assertions')
-        if args.lab_json.is_file():
-            data = args.lab_json.read_bytes()
+        if args.lab_json is not None:
             lab = root.parent / 'lab'
             lab.mkdir()
-            (lab / 'lab.json').write_bytes(data)
-            report['labSha256'] = hashlib.sha256(data).hexdigest()
+            inventory = lab / 'lab.json'
+            inventory.write_bytes(data)
+            inventory.chmod(0o400)
+            report['labSha256'] = digest
         elif not args.collect_only:
-            report['gaps'].append('missing lab inventory: ' + str(args.lab_json))
+            report['gaps'].append('no pinned lab inventory')
         for suite in found:
             report['suites'].append(run(root, suite, output, args.collect_only))
     # Floors at the migration, including the runner's own tests. Discovery is open-ended.
