@@ -317,7 +317,11 @@ def pick_from_tray(ctx, label):
 def open_by(ctx, scope, way, action='text'):
     """Start copying from a region the way a person does."""
     if way == 'hotkey':
-        ctx.keys(CHORD)
+        page = ctx.text.page
+        if getattr(page, 'witness', None):
+            page.witness.key(CHORD)
+        else:
+            ctx.keys(CHORD)
     elif way == 'tray':
         pick_from_tray(ctx, 'Copy text from region' if action == 'text' else 'Copy image from region')
     else:
@@ -341,6 +345,8 @@ def open_by(ctx, scope, way, action='text'):
 
 def click_page(ctx, page, rect):
     """Make the page the active window. The click also closes any menu someone left open, which would keep our keys."""
+    if getattr(page, 'witness', None):
+        return page.witness.click((rect[0] + rect[2] // 2, rect[1] - 2 * EDGE))
     for wait in (1, 0):
         try:
             ctx.focus(page.role, raise_window=ctx.profile.get('session') != 'wayland')
@@ -455,7 +461,10 @@ def tray_reachable(ctx, page_rect, paste):
         ctx.click_drawn(right['x'] + right['width'] // 2, right['y'] + right['height'] - 60, 0, lambda image: True, button=None)
         time.sleep(.3)
         return place
-    ctx.focus(paste.role, raise_window=ctx.profile.get('session') != 'wayland')
+    if getattr(paste, 'witness', None):
+        paste.witness.prepare()
+    else:
+        ctx.focus(paste.role, raise_window=ctx.profile.get('session') != 'wayland')
     if ctx.target.capture_image(0).convert('RGB').crop(area).tobytes() != shown:
         ctx.blocked('a window covers what is to be copied on this desktop')
     return page_rect

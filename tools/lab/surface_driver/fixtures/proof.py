@@ -1,10 +1,12 @@
 """A page of known content on screen, and a separate application to paste into (proof_windows.py)."""
 import json
 from pathlib import Path
+import re
 import shlex
 import time
 
 from ..api import RecipeBlocked, RecipeFailed
+from . import labwc_proof
 from .base import Fixture, require_owned_session
 
 ROLES = {'page': 'proof-page', 'paste': 'proof-paste'}
@@ -23,9 +25,15 @@ def _window(scope, mode):
     if ctx.shell("python3 -c 'import gi; gi.require_version(\"Gtk\",\"3.0\"); from gi.repository import Gtk'")['returncode']:
         raise RecipeBlocked('the target has no GTK 3 for Python, which the proof windows need')
     # labwc names a window's program but not its process: the driver compares this variable, as for Firefox's profiles.
-    scope.launch(['python3', script, mode, fifo, folder], name='proof-' + mode,
-                 environment={'GTK_USE_PORTAL': '0', 'MOZ_APP_REMOTINGNAME': 'putgd-proof-' + mode})
-    ctx.profile['windows'] = {**ctx.profile.get('windows', {}), ROLES[mode]: {'title': TITLES[mode]}}
+    environment = {'GTK_USE_PORTAL': '0', 'MOZ_APP_REMOTINGNAME': 'putgd-proof-' + mode}
+    argv = ['python3', script, mode, fifo, folder]
+    direct = labwc_proof.enabled(ctx)
+    if direct:
+        argv = ['/usr/bin/python3', '-I', script, mode, fifo, folder, 'labwc']
+        environment.update(GDK_BACKEND='wayland', WAYLAND_DISPLAY=ctx.target.buffer_witness.display)
+    identity = scope.launch(argv, name='proof-' + mode, environment=environment)
+    if not direct:
+        ctx.profile['windows'] = {**ctx.profile.get('windows', {}), ROLES[mode]: {'title': TITLES[mode]}}
 
     def rows(state=None):
         found = []
@@ -41,15 +49,20 @@ def _window(scope, mode):
                      + repr((json.dumps(command) + '\n').encode()) + ');os.close(fd)')
 
     try:
-        ctx.wait(lambda: rows('ready'), 'proof ' + mode + ' window running', timeout=10)
+        ready = ctx.wait(lambda: rows('ready'), 'proof ' + mode + ' window running', timeout=10)
     except Exception as error:
         raise RecipeBlocked('the proof ' + mode + ' window did not start') from error
-    return folder, rows, send
+    if direct:
+        title = ready[0].get('title') if len(ready) == 1 else None
+        if not isinstance(title, str) or not re.fullmatch(TITLES[mode][1:-1] + ' [0-9a-f]{24}', title):
+            raise RecipeBlocked('missing or ambiguous GTK fixture identity')
+    witness = labwc_proof.Window(ctx, identity, argv, log, ready[0], send, rows) if direct else None
+    return folder, rows, send, witness
 
 
 def page(scope):
     """``show(lines=...)`` or ``show(png=...)`` returns the content's place on screen once it is drawn."""
-    folder, rows, send = _window(scope, 'page')
+    folder, rows, send, witness = _window(scope, 'page')
     shown = [0]
 
     def show(*, lines=None, png=None, font=None, top=False):
@@ -66,6 +79,8 @@ def page(scope):
                                'the page to be drawn over the whole first monitor', timeout=10)
         x, y, w, h = drawn['rect']
         left, top, width, height = drawn['monitor']
+        if witness and (left or top or drawn['scale'] != 1 or (width, height) != scope.ctx.target.capture_image(0).size):
+            raise RecipeBlocked('the GTK page does not cover the unscaled output')
         if x < left or y < top or w <= 0 or h <= 0 or x + w > left + width or y + h > top + height:
             raise RecipeBlocked('the page content does not fit on the first monitor')
         return drawn['rect']
@@ -105,27 +120,38 @@ def page(scope):
             raise RecipeBlocked('the page is too small for its content since another window opened')
         return [left + x, top + y, w, h]
 
-    return Fixture(show=show, beside_panel=beside_panel, now=now, up=lambda: send(do='raise'), quit=lambda: send(do='quit'), role=ROLES['page'])
+    return Fixture(show=show, beside_panel=beside_panel, now=now, up=lambda: send(do='raise'), quit=lambda: send(do='quit'),
+                   role=ROLES['page'], witness=witness)
 
 
 def paste_target(scope):
     """``paste()`` presses Ctrl+V in the window and returns exactly what it received."""
-    folder, rows, send = _window(scope, 'paste')
+    folder, rows, send, witness = _window(scope, 'paste')
     ctx = scope.ctx
 
     def paste(kind='txt'):
         before = len(rows('pasted'))
         send(do='clear')
         send(do='raise')
-        # NixOS's Hyprland lets no program bring its own window forward, but does it when asked itself (2026-12-23).
-        asked = ctx.profile.get('session') != 'wayland' or (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl'
-        box = ctx.focus(ROLES['paste'], raise_window=asked) and ctx.geometry(ROLES['paste'])
-        ctx.click_at(round(box['x'] + box['width'] / 2), round(box['y'] + box['height'] / 2))
-        ctx.keys('Ctrl+V')
+        if witness:
+            witness.click()
+            mark = witness.key('Ctrl+V')
+        else:
+            # NixOS's Hyprland lets no program bring its own window forward, but does it when asked itself (2026-12-23).
+            asked = ctx.profile.get('session') != 'wayland' or (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl'
+            box = ctx.focus(ROLES['paste'], raise_window=asked) and ctx.geometry(ROLES['paste'])
+            ctx.click_at(round(box['x'] + box['width'] / 2), round(box['y'] + box['height'] / 2))
+            ctx.keys('Ctrl+V')
         got = ctx.wait(lambda: (r[before] if len(r := rows('pasted')) > before else None),
                        'the paste to arrive in the other application', timeout=10)
+        if witness:
+            witness.owner()
+            if got.get('mark') != mark or got.get('count') != before + 1:
+                raise RecipeBlocked('the GTK paste did not come from the current input')
         if got['kind'] != kind:
             return None
+        if witness and got.get('path') != folder + '/pasted-%d.%s' % (before + 1, kind):
+            raise RecipeBlocked('the GTK paste is outside its expected file')
         import base64
         # Straight over the target's own transport: what was pasted never enters command evidence.
         reply = ctx.target.execute('base64 -w0 -- ' + shlex.quote(got['path']), timeout=20)
@@ -134,4 +160,4 @@ def paste_target(scope):
         data = base64.b64decode(reply['stdout'].strip())
         return data.decode('utf-8') if kind == 'txt' else data
 
-    return Fixture(paste=paste, up=lambda: send(do='raise'), quit=lambda: send(do='quit'), role=ROLES['paste'])
+    return Fixture(paste=paste, up=lambda: send(do='raise'), quit=lambda: send(do='quit'), role=ROLES['paste'], witness=witness)
