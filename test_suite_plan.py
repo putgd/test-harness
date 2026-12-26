@@ -101,6 +101,11 @@ class SuitePlanTests(unittest.TestCase):
         self.assertEqual([action], self.recipes[name]['interactions'])
         self.assertEqual([], self.recipes[name]['checks'])
         self.assertEqual({MINT}, {d for d in planner.desktops() if name in planner._pool(d)})
+        for package in ('deb', 'appimage'):
+            with self.subTest(package=package):
+                self.assertTrue(planner.suite.parked(name, MINT, 'physical', package))
+                self.assertTrue(planner.suite.parked(name, MINT, 'guest', package))
+                self.assertIsNone(planner.suite.parked(name, MINT, 'container', package))
         self.assertNotIn('outcomes.survives_exit', self.local)
         claims = automated.claims()
         self.assertEqual({action}, claims[name])

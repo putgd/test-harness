@@ -9,6 +9,7 @@ from .resident import identity
 
 
 def private_bus(scope):
+    scope.initialize()
     # No service directories or systemd activation. Only this resident and the
     # observer connect. Even a later client cannot acquire the watcher name.
     path = checked_socket(scope.root + '/bus')

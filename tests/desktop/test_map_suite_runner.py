@@ -141,6 +141,19 @@ class MintReadiness(unittest.TestCase):
             self.assertEqual(bool(self.probes), session == self.session)
         self.assertEqual(self.keys, 0)
 
+    def test_focus_probe_exhausting_the_budget_reports_the_same_deadline(self):
+        def unfocused(command, *, timeout, **kwargs):
+            self.advance(min(6, timeout))
+            if timeout < 6:
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.CompletedProcess(command, 0, '')
+
+        self.command.side_effect = unfocused
+        with self.assertRaisesRegex(CouldntRun, 'keyboard focus within 20 seconds'):
+            suite.mint_keyboard()
+        self.assertEqual(self.seconds, 20)
+        self.assertEqual(self.command.call_count, 4)
+
     def test_no_probe_on_ambiguous_or_crashing_shell(self):
         for rows in ([self.shell, dict(self.shell, pid=32)], [dict(self.shell, dumping=True)]):
             self.shells.return_value = {'instances': rows}

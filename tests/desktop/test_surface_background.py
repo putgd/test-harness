@@ -93,6 +93,19 @@ class BackgroundTests(unittest.TestCase):
             with self.assertRaises(RecipeBlocked):
                 background.observe(scope, owner, 'private')
 
+    def test_fresh_scope_owns_the_directory_even_if_writing_the_bus_config_fails(self):
+        self.ctx.review, self.ctx._deadline = Mock(), 0
+        scope = Scope(self.ctx)
+        scope.python = Mock()
+        scope.write = Mock(side_effect=RecipeBlocked('config write failed'))
+        with self.assertRaisesRegex(RecipeBlocked, 'config write failed'):
+            background.private_bus(scope)
+        self.assertTrue(scope.initialized)
+        scope.python.assert_called_once()
+        scope.python.reset_mock()
+        self.assertEqual(scope.close(), [])
+        scope.python.assert_called_once()
+
     def test_private_bus_stops_after_restore_even_on_failure(self):
         ctx = self.ctx
         ctx.review, ctx._deadline = Mock(), 0

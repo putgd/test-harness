@@ -840,11 +840,12 @@ def mint_shell():
 def mint_keyboard():
     """The login marker can outlive Cinnamon. Require focus on the same live shell through the keyboard check."""
     deadline = time.monotonic() + 20
+    expired = 'Mint did not get a stable Cinnamon session with keyboard focus within 20 seconds'
 
     def remaining():
         left = deadline - time.monotonic()
         if left <= 0:
-            raise CouldntRun('Mint did not get a stable Cinnamon session with keyboard focus within 20 seconds')
+            raise CouldntRun(expired)
         return left
 
     # lab-test.service supplies the bus and display independently of the shell.
@@ -855,8 +856,11 @@ def mint_keyboard():
         remaining()
         if before := mint_shell():
             # Never repeat notification cleanup or a key press when waiting for focus.
-            answer = subprocess.run([PYTHON, '-c', closing + CAPS_LOCK_LOOK], capture_output=True,
-                                    text=True, timeout=remaining())
+            try:
+                answer = subprocess.run([PYTHON, '-c', closing + CAPS_LOCK_LOOK], capture_output=True,
+                                        text=True, timeout=remaining())
+            except subprocess.TimeoutExpired:
+                raise CouldntRun(expired) from None
             closing = ''
             state = answer.stdout.strip()
             if answer.returncode or state not in ('', 'plain', 'caps'):
