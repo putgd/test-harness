@@ -76,7 +76,7 @@ class WhereThePageIs(unittest.TestCase):
             return box
         rows = [dict(state='drawn', serial=1, rect=list(rect), window=size, monitor=[0, 0, 1920, 1080]) for rect, size in drawn]
         ctx = SimpleNamespace(profile={'compositor': {'kind': kind}}, wait=wait, geometry=geometry)
-        with mock.patch.object(proof, '_window', return_value=('/r', lambda state=None: rows, lambda **_: None)):
+        with mock.patch.object(proof, '_window', return_value=('/r', lambda state=None: rows, lambda **_: None, None)):
             page = proof.page(SimpleNamespace(ctx=ctx, write=mock.Mock()))
             page.show(png=b'')
             return page.now(list(wanted))

@@ -10,10 +10,25 @@ import json
 import os
 import sys
 
-import gi
+LABWC = __name__ == '__main__' and sys.argv[4:] == ['labwc']
+if LABWC:
+    # Give GTK a direct connection to the same display the driver observes.
+    # Keep its identity, not another reference to the socket.
+    import socket
+    import struct
+    connection = socket.socket(socket.AF_UNIX)
+    connection.connect(os.environ['WAYLAND_DISPLAY'])
+    peer = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    link = dict(pid=os.getpid(), peer=peer[0], fd=connection.fileno(), inode=os.fstat(connection.fileno()).st_ino)
+    os.environ['WAYLAND_SOCKET'] = str(connection.detach())
+
+import gi  # noqa: E402
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
+if LABWC:
+    from gi.repository import GLib
+    GLib.set_prgname('putgd-proof-' + sys.argv[1])
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 PAGE_TITLE = 'putgd synthetic fixture'
@@ -138,7 +153,12 @@ class Paste:
         self.view.connect('key-press-event', self.key)
         # Budgie says where no window is: the driver finds this one by its pixels, and an empty page has none.
         both = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        both.pack_start(Gtk.Label(label='Paste into the page below this line'), False, False, 6)
+        if LABWC:
+            self.area = Gtk.DrawingArea()
+            self.area.set_size_request(80, 32)
+            both.pack_start(self.area, False, False, 0)
+        else:
+            both.pack_start(Gtk.Label(label='Paste into the page below this line'), False, False, 6)
         both.pack_start(self.view, True, True, 0)
         self.window.add(both)
         self.window.connect('focus-in-event', lambda *_: say(state='focused'))
@@ -159,7 +179,7 @@ class Paste:
         if not paste or clipboard.wait_is_text_available() or not clipboard.wait_is_image_available():
             return False
         picture = clipboard.wait_for_image()
-        self.save('png', lambda path: picture.savev(path, 'png', [], []))
+        self.save('png', lambda path: picture.savev(path, 'png', [], []), self.mark if LABWC else None)
         buffer = self.view.get_buffer()
         buffer.insert_pixbuf(buffer.get_end_iter(), picture)
         return True
@@ -167,6 +187,7 @@ class Paste:
     def pasted(self, _view):
         # GTK fills the buffer after this signal; read it once the paste is in.
         before = self.text()
+        mark = self.mark if LABWC else None
         tries = [0]
 
         def check():
@@ -174,7 +195,7 @@ class Paste:
             now = self.text()
             if now == before and tries[0] < 40:
                 return True
-            self.save('txt', lambda path: open(path, 'x', encoding='utf-8').write(now))
+            self.save('txt', lambda path: open(path, 'x', encoding='utf-8').write(now), mark)
             return False
         GLib.timeout_add(50, check)
 
@@ -182,17 +203,75 @@ class Paste:
         buffer = self.view.get_buffer()
         return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
 
-    def save(self, kind, write):
+    def save(self, kind, write, mark=None):
         self.count += 1
         path = os.path.join(self.folder, 'pasted-%d.%s' % (self.count, kind))
         write(path)
-        say(state='pasted', kind=kind, path=path, count=self.count)
+        say(state='pasted', kind=kind, path=path, count=self.count, **({'mark': mark} if LABWC else {}))
+
+
+class Spot:
+    """A fresh click target above the text. Leave the actual paste to Gtk.TextView."""
+
+    def __init__(self, client):
+        self.client = client
+        self.point = client.mark = None
+        client.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+        client.area.connect_after('draw', self.draw)
+        client.area.connect('button-press-event', self.press)
+        client.area.connect('motion-notify-event', lambda area, _event: area.queue_draw())
+        client.window.connect('notify::is-active', lambda *_: client.area.queue_draw())
+
+    def show(self, command):
+        self.client.mark = command['mark']
+        self.point = command['point']
+        self.client.area.queue_draw()
+
+    def press(self, area, event):
+        if self.point and event.button == 1 and self.near(event.x, event.y):
+            if isinstance(self.client, Paste):
+                self.client.view.grab_focus()
+            say(state='pressed', mark=self.client.mark)
+            return True
+        return False
+
+    def near(self, x, y):
+        return abs(x - self.point[0]) <= 2 and abs(y - self.point[1]) <= 2
+
+    def draw(self, area, cr):
+        client = self.client
+        if not client.mark:
+            return False
+        if self.point is None:
+            self.point = [area.get_allocated_width() // 2, area.get_allocated_height() // 2]
+        x, y = self.point
+        colors = bytes.fromhex(client.mark)
+        for i in range(16):
+            cr.set_source_rgb(*(value / 255 for value in colors[i * 3:i * 3 + 3]))
+            cr.rectangle(x - 16 + i % 8 * 4, y - 4 + i // 8 * 4, 4, 4)
+            cr.fill()
+        display = area.get_display()
+        pointer = display.get_default_seat().get_pointer()
+        under, px, py = pointer.get_window_at_position() if pointer else (None, 0, 0)
+        paste = isinstance(client, Paste)
+        say(state='mark', mark=client.mark,
+            active=client.window.is_active() and area.get_mapped() and area.get_scale_factor() == 1
+            and display.get_n_monitors() == 1 and (not paste or client.view.has_focus()),
+            empty=not paste or not client.text(),
+            pointer=under is not None and under.get_toplevel() == client.window.get_window() and self.near(px, py))
+        return False
 
 
 def main():
     mode, fifo, folder = sys.argv[1:4]
     GLib.set_prgname('putgd-proof-' + mode)
     window = Page() if mode == 'page' else Paste(folder)
+    if LABWC:
+        if 'Wayland' not in type(Gdk.Display.get_default()).__name__ or GLib.getenv('WAYLAND_SOCKET') is not None:
+            raise RuntimeError('the proof window needs its own native Wayland connection')
+        link['title'] = window.window.get_title() + ' ' + os.urandom(12).hex()
+        window.window.set_title(link['title'])
+        spot = Spot(window)
     descriptor = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
     pending = [b'']
 
@@ -207,11 +286,14 @@ def main():
             if command['do'] == 'quit':
                 Gtk.main_quit()
                 return False
-            window.do(command)
+            if LABWC and command['do'] == 'mark':
+                spot.show(command)
+            else:
+                window.do(command)
         return True
     GLib.io_add_watch(descriptor, GLib.IO_IN, read)
     window.window.connect('destroy', Gtk.main_quit)
-    say(state='ready')
+    say(state='ready', **(link if LABWC else {}))
     Gtk.main()
 
 
