@@ -102,6 +102,17 @@ def load_profile(desktop, directory=None):
     return value
 
 
+def allow_missing_object_names(ctx):
+    """Ubuntu 24.04 GNOME X11 can omit object names with the distribution’s Qt."""
+    if ctx.profile.get('desktop') != 'ubuntu-gnome-x11' or ctx.package != 'deb':
+        return False
+    if ctx.profile.get('at_spi', {}).get('object_names') is True:
+        return False
+    target = ctx.environment.get('target', {})
+    release = target.get('os', {})
+    return target.get('session_type') == 'x11' and release.get('ID') == 'ubuntu' and release.get('VERSION_ID') == '24.04'
+
+
 def own_desktop(desktop, package, directory=None):
     """What a desktop that belongs to one run has on top of its profile: the window witness, which no lab machine's own GNOME has."""
     value = {}

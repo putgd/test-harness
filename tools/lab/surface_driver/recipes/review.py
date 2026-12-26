@@ -20,6 +20,7 @@ from pathlib import PurePosixPath
 from tools.lab.surface_driver.api import RecipeFailed, beside_the_failure
 from tools.lab.surface_driver.clips import RATE, Picture
 from tools.lab.surface_driver.fixtures.recordings import grade, on_disk, recording, take
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from tools.lab.surface_driver.recipes import in_turn
 from tools.lab.surface_driver.recipes.dialogs import choose_review_copy
 from tools.lab.surface_driver.recipes.recording import CUT, _cli, _copy, _record, _witness, edit_now, judge, received, still, uncut, undone
@@ -1475,11 +1476,41 @@ def _rows(ctx):
     return ctx.accessible({**here, 'objectName': 'reviewPanelRow'})
 
 
+def _panel_matches(ctx, rid, cover, opened):
+    if not allow_missing_object_names(ctx):
+        return len(_rows(ctx)) == int(opened)
+
+    # A Qt bridge without object names still exposes the EditRow as a filler
+    # under "Edits panel". The inspector and timeline also name the cover.
+    panel = _state(ctx, rid)['panel']
+    if panel['overlayOpen'] is not opened:
+        return False
+    nodes = ctx.accessible({'owned': True, 'pid': ctx.geometry('review')['pid'], 'visible': True, 'showing': True})
+    # An empty tree cannot prove that the list closed. Its toggle stays in the transport.
+    toggles = [n for n in nodes if n['name'] == 'Edits' and n['role'] in ('check box', 'toggle button', 'push button', 'button')]
+    if len(toggles) != 1:
+        return False
+    named = [n for n in nodes if n['objectName'] == 'reviewPanelRow']
+    spoken = [n for n in nodes if n['role'] == 'filler' and ', ' in n['name']
+              and any(a['name'] == 'Edits panel' for a in n['ancestors'])]
+    if not opened:
+        return not named and not spoken and not any(n['name'] == 'Edits panel' for n in nodes)
+    if len(spoken) != 1 or (any(n['objectName'] for n in nodes) and named != spoken):
+        return False
+    rows = panel['rows']
+    if len(rows) != 1 or rows[0]['kind'] != 'cover' or rows[0]['id'] != cover['id']:
+        return False
+    if not spoken[0]['name'].startswith(rows[0]['name'] + ', ') or ' to ' not in spoken[0]['name']:
+        return False
+    ctx.note('Edits matched the cover by spoken row and ' + ('object name' if named else 'panel ancestry without object names'))
+    return True
+
+
 @recipe('review.mask-options', needs=('recording',), timeout=CAPTURE_BUDGET, red=_in_turn)
 def edits_panel(ctx):
     """The Edits button opens and closes the list, also in a small window."""
     rid = _open(ctx)
-    _add(ctx, rid)
+    cover = _add(ctx, rid)
     ctx.keys('Esc')
     wide = _state(ctx, rid)['size']
     if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl':
@@ -1488,11 +1519,11 @@ def edits_panel(ctx):
         wide = [min(most, side, *(room[at] for room in rooms)) for at, (most, side) in enumerate(zip((1600, 900), wide))]
     for name, size in (('small', [1100, 700]), ('wide', wide)):
         _sized(ctx, rid, size, 'the window has its ' + name + ' size')
-        ctx.expect(not _rows(ctx), 'the list is closed')
+        ctx.expect(_panel_matches(ctx, rid, cover, False), 'the list is closed')
         toggle = lambda: _press_button(ctx, 'editsToggle')
-        _each(ctx, toggle, lambda: ctx.wait(lambda: len(_rows(ctx)) == 1, 'Edits opens the list, and it holds the one cover'))
+        _each(ctx, toggle, lambda: ctx.wait(lambda: _panel_matches(ctx, rid, cover, True), 'Edits opens the list, and it holds the one cover'))
         _frame(ctx, name + '-open', None)
-        _each(ctx, toggle, lambda: ctx.wait(lambda: not _rows(ctx), 'Edits closes the list'))
+        _each(ctx, toggle, lambda: ctx.wait(lambda: _panel_matches(ctx, rid, cover, False), 'Edits closes the list'))
     _tell(ctx)
 
 

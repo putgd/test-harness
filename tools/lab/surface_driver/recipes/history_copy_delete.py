@@ -1,12 +1,14 @@
 """History copies a picture and deletes an upload: the release check, and Copy image by itself."""
 from __future__ import annotations
 
+import glob
 import json
 import re
 import shlex
 import time
 
 from tools.lab.surface_driver.api import recipe
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import history, in_turn, settings
 from .breaks import other_clipboard, python, write_clipboard
 
@@ -215,6 +217,35 @@ def copy_and_delete(ctx):
     in_turn.end(ctx)
 
 
+def _deletion_button(ctx, action, item):
+    """Wait for the offer and return the selector to check again at click time."""
+    control = action.lower() + 'HistoryDeletion'
+    offered = action + ' deletion is offered'
+    if not allow_missing_object_names(ctx):
+        ctx.wait(lambda: history._nodes(ctx, objectName=control), offered)
+        return {'name': action + ' deletion*', 'role': 'push button'}
+
+    # Qt can omit object names. The inspector announces the exact file in both
+    # buttons, including Cancel while the first file in the pair is pending.
+    name = action + ' deletion of ' + item['name']
+
+    def ready():
+        nodes = history._nodes(ctx)
+        matches = [n for n in nodes if n['role'] in ('button', 'push button') and n['name'] == name]
+        if len(matches) != 1 or not matches[0]['enabled']:
+            return
+        named = [n for n in nodes if n['objectName'] == control]
+        if any(n['objectName'] for n in nodes) and named != matches:
+            return
+        deletion = history._state(ctx).get('deletion', {})
+        if deletion.get('historyId') == item['id'] and deletion.get('can' + action) is True:
+            return {'name': glob.escape(name), 'role': 'push button', 'objectName': matches[0]['objectName']}
+
+    query = ctx.wait(ready, offered)
+    ctx.note(action + ' deletion matched by file and ' + ('object name' if query['objectName'] else 'role without object names'))
+    return query
+
+
 @recipe('history.retry-deletion', needs=('history_delete',), destinations=('local',), timeout=480, red=in_turn.red)
 @in_turn.check
 def retry_deletion(ctx):
@@ -229,7 +260,7 @@ def retry_deletion(ctx):
     server.control(failDeletes=True)
     _delete(ctx)
     ctx.wait(lambda: detail()['remoteStatus'] in ('failed', 'unknown'), 'History says the file was not deleted', timeout=60)
-    ctx.wait(lambda: history._nodes(ctx, objectName='retryHistoryDeletion'), 'Retry deletion is offered')
+    retry = _deletion_button(ctx, 'Retry', before)
     ctx.expect(history._object(ctx, before) == 'same', 'the server still has the file')
     ctx.frame('refused', window='history')
     server.control()
@@ -240,7 +271,7 @@ def retry_deletion(ctx):
         finally:
             in_turn.found(ctx, after='Retry deletion', the_file_on_the_server=history._object(ctx, before), History_says=detail()['remoteStatus'])
         ctx.wait(lambda: detail()['remoteStatus'] in ('removed', 'already_missing'), 'History says the file is gone', timeout=30)
-    in_turn.act(ctx, lambda: history._click_history_node(ctx, {'name': 'Retry deletion*', 'role': 'push button'}), retried,
+    in_turn.act(ctx, lambda: history._click_history_node(ctx, retry), retried,
                 shows='after Retry deletion the server has no such file')
     ctx.frame('deleted', window='history')
 
@@ -254,8 +285,8 @@ def retry_deletion(ctx):
         rows = {'first' if item['name'].startswith('first') else 'second': item['id'] for item in history._result(ctx.call('history.list', {'limit': 50}))['records']
                 if item.get('operationId') == operation}
         ctx.expect(set(rows) == {'first', 'second'}, 'History has both files')
-        links = {name: history._result(ctx.call('history.detail', {'id': identity}))['receipt']['directUrl'] for name, identity in rows.items()}
-        there = lambda: {name: _fetch(ctx, link)['status'] == 200 for name, link in links.items()}
+        details = {name: history._result(ctx.call('history.detail', {'id': identity})) for name, identity in rows.items()}
+        there = lambda: {name: _fetch(ctx, item['receipt']['directUrl'])['status'] == 200 for name, item in details.items()}
         ctx.expect(there() == {'first': True, 'second': True}, 'the server has both files')
         history._open(ctx)
         ctx.view('ui.history', {'action': 'select', 'ids': [rows['second']]})
@@ -264,9 +295,9 @@ def retry_deletion(ctx):
         server.control(stallDeletes=True)
         try:
             job = history._result(ctx.call('delete.confirm', {'ids': ids, 'acknowledgement': ready['acknowledgement']}))['deleteOperationId']
-            ctx.wait(lambda: history._nodes(ctx, objectName='cancelHistoryDeletion'), 'Cancel deletion is offered')
+            cancel = _deletion_button(ctx, 'Cancel', details['second'])
             if press[0]:
-                history._click_history_node(ctx, {'name': 'Cancel deletion*', 'role': 'push button'})
+                history._click_history_node(ctx, cancel)
                 time.sleep(1)
             ctx.frame('two-deletions-%d' % n, window='history')
         finally:
