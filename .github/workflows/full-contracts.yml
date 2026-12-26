@@ -31,6 +31,7 @@ jobs:
           curl --fail --silent --show-error --max-time 60 \
             "https://raw.githubusercontent.com/putgd/lab/$LAB/lab.json" -o lab.json
           echo "$LAB_SHA256  lab.json" | sha256sum --check
+          printf '%s %s %s\n' "$GITHUB_SHA" "$DESKTOP" "$LAB_SHA256" > revisions
 
       - name: Prepare a disposable Kubernetes cluster on the hosted runner
         shell: bash
@@ -52,7 +53,7 @@ jobs:
       - name: Run every Python contract without network or credentials
         shell: bash
         run: |
-          kubectl create -f - <<POD
+          kubectl create -f - <<'POD'
           apiVersion: v1
           kind: Pod
           metadata:
@@ -73,6 +74,7 @@ jobs:
                 command: ["/usr/sbin/ip", "link", "set", "eth0", "down"]
                 securityContext:
                   runAsUser: 0
+                  readOnlyRootFilesystem: true
                   allowPrivilegeEscalation: false
                   capabilities: {drop: [ALL], add: [NET_ADMIN]}
                 resources: &limits
@@ -102,10 +104,11 @@ jobs:
                   - |
                     umask 077
                     mkdir /tmp/home
-                    test "\$(ip -o link show up | cut -d: -f2)" = " lo"
+                    read -r GITHUB_SHA DESKTOP LAB_SHA256 < /inputs/revisions
+                    test "$(ip -o link show up | cut -d: -f2)" = " lo"
                     git clone -q --no-local /inputs/harness.git /tmp/h
                     cd /tmp/h
-                    test "\$(git rev-parse HEAD)" = "$GITHUB_SHA"
+                    test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
                     # The retention tests create a 0755 sibling. The runner makes its report roots 0700.
                     umask 022
                     python3 -B contracts.py --collect-only --output /tmp/inventory
@@ -129,9 +132,41 @@ jobs:
               - name: scratch
                 emptyDir: {sizeLimit: 4Gi}
           POD
-          # Never copy pod logs, JUnit or fixture data into the public job.
-          kubectl wait --timeout=26m --for=jsonpath='{.status.containerStatuses[0].state.terminated}' pod/contracts
-          test "$(kubectl get pod contracts -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}')" = 0
+          # A failed init or eviction may leave the main container without an exit code.
+          # Read only lifecycle fields. Never stream logs, messages or reports into CI.
+          python3 -I - <<'PY'
+          import json
+          import subprocess
+          import time
+
+          def container(statuses, name):
+              state = next((c.get('state', {}) for c in statuses if c['name'] == name), {})
+              end = state.get('terminated', {})
+              reason = end.get('reason') or state.get('waiting', {}).get('reason')
+              return reason, end.get('exitCode')
+
+          blocked = {'ErrImageNeverPull', 'ErrImagePull', 'InvalidImageName', 'ImagePullBackOff',
+                     'CreateContainerConfigError', 'CreateContainerError', 'RunContainerError'}
+          started = time.monotonic()
+          while True:
+              data = subprocess.check_output(
+                  ['kubectl', 'get', 'pod', 'contracts', '-o', 'json', '--request-timeout=10s'],
+                  timeout=15)
+              status = json.loads(data).get('status', {})
+              phase = status.get('phase', 'Pending')
+              init = container(status.get('initContainerStatuses', []), 'loopback-only')
+              main = container(status.get('containerStatuses', []), 'contracts')
+              if phase == 'Succeeded' and init[1] == 0 and main[1] == 0:
+                  break
+
+              elapsed = time.monotonic() - started
+              if (phase in ('Failed', 'Succeeded') or init[1] not in (None, 0)
+                      or main[1] not in (None, 0) or init[0] in blocked or main[0] in blocked
+                      or (phase == 'Pending' and elapsed >= 120) or elapsed >= 26 * 60):
+                  raise SystemExit(json.dumps(dict(phase=phase, reason=status.get('reason'),
+                                                   init=init, contracts=main, seconds=int(elapsed))))
+              time.sleep(5)
+          PY
 
       - name: Remove the cluster and its private reports
         if: always()
