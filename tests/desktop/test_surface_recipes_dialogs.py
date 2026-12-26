@@ -3,11 +3,15 @@ import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
-from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver import probe
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver.context import DriverContext
+from tools.lab.surface_driver.profiles import load_profile
 from tools.lab.surface_driver.recipes import dialogs
 
 
@@ -169,6 +173,134 @@ def test_fedoras_file_window_has_no_role_of_its_own(chooser, roles, found):
     else:
         with pytest.raises(RecipeFailed, match='accessible and drawn'):
             dialogs._ready(ctx, lambda: state, 'portal', 'save')
+
+
+def test_kubuntu_resolves_the_controls_that_open_the_two_choosers():
+    profile = load_profile('kubuntu-kde-x11')
+    assert profile['windows']['captureOutputMenu'] == dict(owner='history', popup=True)
+    assert profile['live_controls']['settingsSection4'] == dict(name='Save & share', role='list item')
+
+
+@pytest.fixture
+def portal_x11(tmp_path, monkeypatch):
+    """A desktop chooser above the private editor. The first poll still sees the parent active."""
+    x = SimpleNamespace(active='10', focus='20', stack='0xa, 0x14', pid=8, parent='0xa', owner=7,
+                        ids='20', cover=False, drawn=1, mapped=True, service='gtk')
+    state = dict(open=True, backend='portal', title='Save a copy — put.gd', mode='save', parentWindow='x11:a')
+
+    def search(args, **kwargs):
+        assert args[:4] == ['xdotool', 'search', '--onlyvisible', '--name']
+        return SimpleNamespace(stdout='20 21' if x.cover and args[-1] == '.' else x.ids, stderr='')
+
+    def run(*args):
+        if '21' in args:  # A second native client with the same title and PID.
+            args = tuple('20' if value == '21' else value for value in args)
+        return {('xprop', '-root', '_NET_ACTIVE_WINDOW'): hex(int(x.active)),
+                ('xprop', '-root', '_NET_CLIENT_LIST_STACKING'): x.stack,
+                ('xdotool', 'getwindowpid', '10'): str(x.owner),
+                ('xdotool', 'getwindowpid', '20'): str(x.pid),
+                ('xdotool', 'getwindowname', '20'): state['title'],
+                ('xprop', '-id', '20', '_NET_WM_STATE'): '',
+                ('xprop', '-id', '20', '_NET_FRAME_EXTENTS'): '',
+                ('xprop', '-id', '20', 'WM_TRANSIENT_FOR'): 'WM_TRANSIENT_FOR(WINDOW): window id # ' + x.parent}[args]
+
+    def accessible(query, *, toplevel, detail):
+        assert toplevel and not detail
+        assert query == dict(owned=False, pid=8, name=state['title'], visible=True, showing=True)
+        return [dict(role='dialog', rect=[0, 0, 0, 0])] + [dict(role='dialog', rect=[5, 5, 90, 90])] * x.drawn
+
+    monkeypatch.setenv('XDG_SESSION_TYPE', 'x11')
+    monkeypatch.setattr(probe.subprocess, 'run', search)
+    monkeypatch.setattr(probe, 'run', run)
+    monkeypatch.setattr(probe, 'sender_pid', lambda name: 8 if name == 'org.freedesktop.impl.portal.desktop.' + x.service else None)
+    monkeypatch.setattr(probe, 'owned', lambda pid: pid == 7)
+    monkeypatch.setattr(probe, 'accessible', accessible)
+    monkeypatch.setattr(probe, 'xwininfo', lambda wid: dict(x=5, y=5, width=90, height=90, viewable=x.mapped, override_redirect=False))
+    monkeypatch.setattr(probe, 'x11_focus_owner', lambda: x.focus)
+    monkeypatch.setattr(probe, 'x11_ancestors', lambda wid: [wid])
+
+    def context(desktop='ubuntu-budgie-x11', recipe='dialogs.editor_save_copy_portal'):
+        env = dict(desktop=desktop, host='container', placement='native', destination='local', package='deb')
+        ctx = DriverContext(Mock(physical=None), env, load_profile(desktop), tmp_path, tmp_path)
+        ctx.begin(SimpleNamespace(name=recipe, timeout=60))
+        ctx.frame = Mock()
+        ctx._probe = lambda name, query: getattr(probe, name)(query)
+        ctx._try_clear_screen = Mock(side_effect=AssertionError('must leave other windows alone'))
+        return ctx
+    return x, state, context
+
+
+@pytest.mark.parametrize('service', ['gtk', 'kde'])
+def test_wait_for_the_native_chooser_and_guard_the_same_window_on_every_key(portal_x11, service):
+    x, state, context = portal_x11
+    x.service = service
+    if service == 'kde':
+        state.update(title='Choose output folder — put.gd', mode='folder')
+        ctx = context('kubuntu-kde-x11', 'dialogs.portal_portal')
+    else:
+        ctx = context()
+
+    def wait(look, what, **kwargs):
+        if what == 'chooser prepared':
+            return look()
+        assert not look()
+        x.active = '20'
+        return look()
+    ctx.wait = wait
+    dialogs._ready(ctx, lambda: state, 'portal', state['mode'])
+    assert ctx.profile['windows']['portalFileDialog']['x11_portal']['pin'] == [8, '20']
+    ctx.keys('Ctrl+A')
+    ctx.target.key.assert_called_once()
+    ctx.target.key.reset_mock()
+    x.focus = '10'
+    with pytest.raises(DriverFailed, match='obscured'):
+        ctx.keys('Escape')
+    x.focus, x.ids = '20', '21'
+    with pytest.raises(RuntimeError, match='window changed'):
+        ctx.keys('Return')
+    x.ids, x.pid = '20', 9
+    with pytest.raises(RuntimeError, match='window changed'):
+        ctx.keys('Return')
+    ctx.target.key.assert_not_called()
+    ctx.target.pointer.assert_not_called()
+
+
+@pytest.mark.parametrize('change', [dict(drawn=0), dict(drawn=2), dict(mapped=False), dict(stack='0xa'), dict(ids='20 21'),
+                                    dict(cover=True, stack='0xa, 0x14, 0x15'),
+                                    dict(focus='10'), dict(focus='0'), dict(active='10')])
+def test_no_input_without_one_drawn_active_focused_chooser(portal_x11, change):
+    x, state, context = portal_x11
+    x.active = '20'
+    vars(x).update(change)
+    ctx = context()
+    wait = ctx.wait
+    ctx.wait = lambda look, what, **kwargs: wait(look, what, timeout=0)
+    with pytest.raises(RecipeFailed, match='accessible and drawn'):
+        dialogs._ready(ctx, lambda: state, 'portal', 'save')
+    assert ctx._current_window is None
+    ctx.target.key.assert_not_called()
+
+
+@pytest.mark.parametrize('change', [dict(parent='0xb'), dict(parent=''), dict(owner=9), dict(pid=9)])
+def test_a_matching_title_cannot_authorize_another_parent_or_backend(portal_x11, change):
+    x, state, context = portal_x11
+    x.active = '20'
+    vars(x).update(change)
+    ctx = context()
+    with pytest.raises(RuntimeError, match='does not belong'):
+        dialogs._ready(ctx, lambda: state, 'portal', 'save')
+    assert ctx._current_window is None
+
+
+@pytest.mark.parametrize('change', [dict(parentWindow='x11:b'), dict(open=False), dict(operationId='another')])
+def test_a_changed_request_stops_before_native_focus(portal_x11, change):
+    x, state, context = portal_x11
+    x.active = '20'
+    ctx = context()
+    inspect = Mock(side_effect=[state, dict(state, **change)])
+    with pytest.raises(RecipeBlocked, match='request changed'):
+        dialogs._ready(ctx, inspect, 'portal', 'save')
+    assert ctx._current_window is None
 
 
 class Folio:
