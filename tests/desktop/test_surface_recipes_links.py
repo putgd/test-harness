@@ -2,6 +2,7 @@
 """Lightweight contracts; these do not establish graphical acceptance."""
 import contextlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -209,6 +210,22 @@ def _real_setup(home, configs, originals, private_data=None):
             patch.object(Path, 'read_text', read)]
 
 
+class FirefoxPageFocus(unittest.TestCase):
+    def test_unrestricted_marionette_uses_real_desktop_focus(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(home)))
+        for item in _real_setup(home, [home / '.config', home / 'isolated/config'], [b'a', b'b']):
+            self.enterContext(item)
+        self.enterContext(patch.object(browser, '_terminate'))
+
+        state = browser._prepare({})
+        try:
+            preferences = (Path(state['directory']) / 'user.js').read_text()
+            self.assertIn('user_pref("focusmanager.testmode", false);', preferences)
+        finally:
+            browser._restore(state)
+
+
 class StartedByTheClick(unittest.TestCase):
     """The real Debian and Kubuntu desktops, 2026-12-23: no browser was chosen there, so the link of a banner opened in the first program that takes http."""
 
@@ -366,11 +383,14 @@ class RecipeContracts(unittest.TestCase):
                 links.history_open_link(ctx)
         self.assertFalse(ctx.events)
 
-    def test_on_nixos_the_row_is_clicked_only_when_history_is_in_front_of_the_browser(self):
-        """The page of the first way lay over History, and the click on the row was refused (2026-12-23)."""
-        for desktop, raised in (('nixos-hyprland-wayland', True), ('omarchy-hyprland-wayland', False), ('fedora-gnome-wayland', False)):
+    def test_the_row_is_clicked_only_after_raising_covered_history(self):
+        for desktop, kind, raised in (('nixos-hyprland-wayland', 'hyprctl', True),
+                                      ('fedora-budgie-wayland', 'toplevel-pixels', True),
+                                      ('omarchy-hyprland-wayland', 'hyprctl', False),
+                                      ('fedora-gnome-wayland', 'gnome-lab-witness', False)):
             ctx = FakeContext()
-            ctx.environment = {'desktop': desktop}
+            ctx.environment, ctx.red = {'desktop': desktop}, False
+            ctx.profile = {'compositor': {'kind': kind}}
             ctx.focus = lambda window, raise_window=False: ctx.events.append(('focus', window, raise_window))
             ctx.note = lambda text: None
             with self.subTest(desktop=desktop), patch.multiple(
@@ -378,8 +398,11 @@ class RecipeContracts(unittest.TestCase):
                     patch.object(links.in_turn, 'look', side_effect=lambda ctx, breaks, seen, *rest, **more: seen()), patch.object(links.in_turn, 'end'), \
                     patch.multiple(links.history, _wait_menu=Mock(), _click_history_node=lambda ctx, node: ctx.events.append(('row', node['name']))):
                 links.history_open_link.__wrapped__(ctx)
+                self.assertEqual(links.default_browser.return_value.__enter__.call_count, 3)
                 before = ctx.events[:[event[0] for event in ctx.events].index('row')]
                 self.assertEqual(before[-1] == ('focus', 'history', True), raised)
+                detail_click = ctx.events.index(('click', 'openHistoryLink', 'history'))
+                self.assertEqual(ctx.events[detail_click - 1] == ('focus', 'history', True), kind == 'toplevel-pixels')
 
 
 class PasteIntoFirefox(unittest.TestCase):

@@ -117,9 +117,8 @@ class default_browser:
     (``restore_abandoned``).
     """
 
-    def __init__(self, ctx, browser='firefox', comes_forward=False, on_click=False, stand_in=None, restrict_to=None):
-        """COMES_FORWARD: the check hides Firefox, and what it opens must bring the window back (see _prepare's preferences).
-        ON_CLICK: it isn't started here. The first link starts it, in an ordinary window, and nothing reads its page.
+    def __init__(self, ctx, browser='firefox', on_click=False, stand_in=None, restrict_to=None):
+        """ON_CLICK: it isn't started here. The first link starts it, in an ordinary window, and nothing reads its page.
         STAND_IN: {'https://site/': 'http://127.0.0.1:port/folder/'}, for links whose site put.gd itself fixes. This Firefox asks our
         server for them, with the rest of the address as it was, and it finds no other computer at all.
         RESTRICT_TO limits the named container jobs to a single origin and treats STAND_IN keys as exact addresses."""
@@ -130,7 +129,7 @@ class default_browser:
         if restrict_to and (on_click or getattr(ctx, 'host', None) != 'container' or ctx.destination != 'local'):
             raise ValueError('restricted navigation needs a running local container Firefox')
         self.restrict_to = restrict_to
-        self.ctx, self.comes_forward, self.on_click, self.stand_in = ctx, comes_forward, on_click, stand_in
+        self.ctx, self.on_click, self.stand_in = ctx, on_click, stand_in
 
     def __enter__(self):
         ctx = self.ctx
@@ -142,11 +141,10 @@ class default_browser:
             options.pop('profile_root', None)
         options.pop('live_downloads', None)
         options.pop('restrict_to', None)
+        options.pop('on_click', None)
         if self.restrict_to:
             # No profile-supplied redirects, command, or delayed Firefox startup.
             options = {'restrict_to': self.restrict_to, 'timeouts': options.get('timeouts')}
-        if self.comes_forward:
-            options['comes_forward'] = True
         if self.on_click:
             options['on_click'] = True
         if self.stand_in:
@@ -1069,10 +1067,9 @@ def _prepare(options):
                             'browser.helperApps.neverAsk.saveToDisk': 'image/png,application/octet-stream,application/zip',
                             'browser.cache.disk.enable': False, 'browser.cache.memory.enable': False,
                             'network.http.use-cache': False})
-        if options.get('comes_forward') or state['restricted']:
-            # Under remote control Firefox only pretends to raise its windows (focusmanager.testmode is one of Marionette's own
-            # settings), so a hidden one stayed hidden whatever was clicked, and its page still said that it had the focus
-            # (Fedora and Kubuntu, 2026-12-23). A value in user.js goes before that setting.
+        # Marionette's simulated focus can report that a covered page
+        # has focus. The disposable profile must use real desktop focus.
+        if not options.get('on_click'):
             preferences['focusmanager.testmode'] = False
         if options.get('restrict_to'):
             _restrict(preferences, directory / 'stand-in', options['restrict_to'], options.get('stand_in', {}))

@@ -164,7 +164,7 @@ class Destination(unittest.TestCase):
 
     def test_open_uses_all_three_entry_points_and_checks_the_mcp_reply(self):
         ctx = self.ctx
-        ctx.environment, ctx.red = dict(desktop='kubuntu-kde-wayland'), False
+        ctx.environment, ctx.red, ctx.profile = dict(desktop='kubuntu-kde-wayland'), False, {}
         upload = Fixture(name='a.png', link=self.link, history_id='row')
         ctx.fixture.side_effect = {'upload': upload, 'loopback-s3': self.server}.__getitem__
         ctx.click, ctx.keys, ctx.view, ctx.note = Mock(), Mock(), Mock(), Mock()
@@ -179,7 +179,7 @@ class Destination(unittest.TestCase):
                 patch.object(links.in_turn, 'end'), patch.object(links.in_turn, 'look', side_effect=lambda c, omit, see, *a, **kw: see()), \
                 patch.object(links, 'open_and_verify', side_effect=lambda c, trigger, expect, what: trigger()) as opened:
             links.history_open_link(ctx)
-            firefox.assert_called_once_with(ctx, 'firefox', comes_forward=True, restrict_to=self.base)
+            firefox.assert_called_once_with(ctx, 'firefox', restrict_to=self.base)
             self.assertEqual(ctx.click.call_args_list, [call('openHistoryLink', window='history'),
                                                       call('text:Open in browser', window='historyRowMenu')])
             ctx.keys.assert_called_once_with('Shift+F10')
@@ -245,7 +245,7 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
             firefox.assert_not_called()
             expect, _ = links._release_browser(self.ctx)
             destination = self.base + '/github.com/' + update_browser.notes(version)
-            firefox.assert_called_once_with(self.ctx, 'firefox', comes_forward=True, restrict_to=self.base, stand_in={source: destination})
+            firefox.assert_called_once_with(self.ctx, 'firefox', restrict_to=self.base, stand_in={source: destination})
             self.assertEqual(expect['url_digest'], checks.digest(destination))
             self.assertIn(version, expect['text'])
 
@@ -278,7 +278,7 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
                     links.notification_open(ctx)
                 action.assert_not_called()
             links.notification_open(ctx)
-            firefox.assert_called_with(ctx, 'firefox', comes_forward=True, restrict_to=self.base)
+            firefox.assert_called_with(ctx, 'firefox', restrict_to=self.base)
             notice.assert_called_with(ctx, 'Upload complete', exclude={9}, timeout=30)
             action.assert_called_once_with(ctx, {'id': 10}, 'default')
             self.assertEqual(page.call_args.args[2]['url_digest'], checks.digest(self.link))
@@ -350,7 +350,6 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
 
         def remote(ctx, action, values, **kwargs):
             if action == 'prepare':
-                self.assertIs(values.get('comes_forward'), True)
                 self.assertTrue(values.get('restrict_to'))
                 attempts.append(ctx.broken)
                 ctx.focused, ctx.loaded = True, False
@@ -420,9 +419,10 @@ class FirefoxPicture(unittest.TestCase):
         self.ctx._layout = Mock(return_value=[self.history, self.viewer])
         self.ctx.frame = Mock(side_effect=self.save)
         self.ctx.host = 'container'
+        self.ctx.profile = {}
         self.ctx.wait = lambda observe, what, timeout: observe()
         self.expected = dict(kind='s3', name='a.png', preview=True, url_digest=checks.digest('a'), synthetic_image=True)
-        active = dict(manager=NS(on_click=False, restrict_to='http://127.0.0.1:34567'), state=dict(pid=42), timeouts=browser._TIMEOUTS)
+        active = dict(manager=NS(on_click=False, restrict_to='http://127.0.0.1:34567'), state=dict(pid=42, directory='/private/kiosk'), timeouts=browser._TIMEOUTS)
         self.enterContext(patch.dict(browser._ACTIVE, {id(self.ctx): active}))
         self.remote = self.enterContext(patch.object(browser, '_remote', side_effect=self.answer))
         self.enterContext(patch.object(browser, '_failure_frame'))
@@ -475,6 +475,32 @@ class FirefoxPicture(unittest.TestCase):
         with patch.dict(self.history, pid=42), self.assertRaises(RecipeBlocked):
             self.show()
         self.ctx.frame.assert_not_called()
+
+    def test_labwc_needs_the_same_focused_private_kiosk_and_its_picture(self):
+        self.ctx.profile = {'compositor': {'kind': 'toplevel-pixels'}}
+        kiosk = dict(id='test-toplevel', wm_class='kiosk', pid=None,
+                     focus=True, minimized=False, fullscreen=True)
+        history = dict(id='history', wm_class='putgd-ui', pid=None,
+                       focus=False, minimized=False, fullscreen=False)
+        rows = dict(windows=[history, kiosk])
+        self.ctx._probe = Mock(return_value=rows)
+        for change in (dict(focus=False), dict(fullscreen=False), dict(minimized=True)):
+            with self.subTest(change=change), patch.dict(kiosk, change), self.assertRaises(RecipeFailed):
+                self.show()
+        with patch.dict(kiosk, wm_class='unrelated'), self.assertRaises(RecipeBlocked):
+            self.show()
+        with self.assertRaisesRegex(RecipeBlocked, 'HTML link on labwc'):
+            checks.browser_frame(self.ctx, 42, [1280, 720, 1], picture=False)
+        self.ctx.frame.assert_not_called()
+
+        self.ctx._probe.side_effect = [rows, dict(windows=[history, dict(kiosk, id='replaced')])]
+        self.assertRaisesRegex(RecipeFailed, 'stayed in front', self.show)
+        self.ctx._probe.side_effect = None
+        self.assertEqual(self.show()['frames'][0]['path'], 'kept.png')
+        self.ctx._layout.assert_not_called()
+
+        self.screen.paste((0, 0, 0), (320, 200, 960, 520))
+        self.assertRaisesRegex(RecipeFailed, 'uploaded picture', self.show)
 
     def test_a_later_omitted_action_cannot_reuse_the_saved_picture(self):
         self.show()
@@ -621,7 +647,7 @@ class AboutTrial(unittest.TestCase):
                 ctx.fixture.assert_not_called()
                 about.website_page(ctx)
                 prepare.assert_called_once_with(ctx, checks.ABOUT)
-                firefox.assert_called_once_with(ctx, 'firefox', comes_forward=True, restrict_to=about.ADDRESS)
+                firefox.assert_called_once_with(ctx, 'firefox', restrict_to=about.ADDRESS)
                 self.assertEqual(verify.call_args.args[2]['url_digest'], checks.digest('https://put.gd/'))
                 if red:
                     ctx.click.assert_not_called()

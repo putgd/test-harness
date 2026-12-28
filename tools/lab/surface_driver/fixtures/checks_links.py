@@ -117,6 +117,20 @@ def _exposed(ctx, pid, logical, pixels, picture):
     return viewer['id'], tuple(viewer['rect'])
 
 
+def _labwc_kiosk(ctx, compositor):
+    """Identify the private fullscreen window through labwc's toplevel protocols."""
+    from ..browser import private_window
+
+    rows = ctx._probe('compositor_windows', {'compositor': compositor})['windows']
+    private = [w for w in rows if private_window(ctx, w)]
+    require(len(private) == 1 and private[0].get('id'),
+            'labwc must identify one private Firefox window')
+    active = [w for w in rows if w.get('focus') is True]
+    ctx.expect(active == private and private[0].get('minimized') is False and private[0].get('fullscreen') is True,
+               'the private Firefox is the focused fullscreen window on labwc')
+    return private[0]['id']
+
+
 def browser_frame(ctx, pid, viewport, *, picture):
     """Keep and check one frame of the matched kiosk, bracketed by native observations."""
     from tools.lab import lab
@@ -130,11 +144,18 @@ def browser_frame(ctx, pid, viewport, *, picture):
     width, height, scale = viewport
     logical = width, height
     pixels = round(width * scale), round(height * scale)
-    before = _exposed(ctx, pid, logical, pixels, picture)
+    compositor = ctx.profile.get('compositor') or {}
+    # labwc reports activation and fullscreen without geometry or stacking.
+    # Only the PNG checks can independently prove the content is exposed
+    # using the exact size and location of the picture's four quadrants.
+    if compositor.get('kind') == 'toplevel-pixels':
+        require(picture, 'checking an HTML link on labwc needs a desktop witness for the page pixels')
+        observe = lambda: _labwc_kiosk(ctx, compositor)
+    else:
+        observe = lambda: _exposed(ctx, pid, logical, pixels, picture)
+    before = observe()
     frame = ctx.frame('browser-content', window=None)
-    ctx.expect(_exposed(ctx, pid, logical, pixels, picture) == before,
-               'the same Firefox window stayed in front across the capture')
-    ctx.note('The desktop showed the same focused private Firefox with its content uncovered before and after capture.')
+    ctx.expect(observe() == before, 'the same Firefox window stayed in front across the capture')
     Image, _, _ = image_modules()
     with Image.open(ctx.out / frame.path) as saved:
         ctx.expect(saved.size == pixels, 'the saved display matches the Firefox viewport')
