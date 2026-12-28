@@ -12,7 +12,7 @@ from . import in_turn, tray
 
 GONE = 'the shortcut for an area closes the menu first: the picture shows what lay behind it'
 KEPT = 'the shortcut for the desktop leaves the menu open: it is in the picture'
-# Cinnamon gives no program a way to close its open tray menu (#3884): there put.gd says what to do, and that has to work.
+# Cinnamon and Budgie/labwc own their popups (#3884, #3922).
 ASKS = "the menu stays open, and put.gd's message on the screen asks to close it and try again"
 AGAIN = 'with the menu closed, the same shortcut selects an area: the picture shows what lies there'
 MESSAGE = 'Close it, then try again.'
@@ -53,7 +53,7 @@ def needs_shortcut(ctx, action):
 
 def stays_open(ctx):
     """No program can close the tray menu on this desktop."""
-    return 'cinnamon' in ctx.desktop
+    return 'cinnamon' in ctx.desktop or ctx.desktop == 'fedora-budgie-wayland'
 
 
 def _begin(ctx):
@@ -202,7 +202,8 @@ def closes_tray_menu(ctx):
             known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
             previous = {o['id'] for o in tray._recent(ctx)}
             _press(ctx, 'region')
-            ctx._operation = tray._new_operation(ctx, previous, 'region')['id']
+            operation = tray._new_operation(ctx, previous, 'region')
+            ctx._operation = operation['id']
 
             def message():
                 return next((n for n in ctx.notifications() if n.get('id') not in known and MESSAGE in n.get('body', '')), None)
@@ -211,6 +212,10 @@ def closes_tray_menu(ctx):
             in_turn.picture(ctx, 'put-gd-asks', seen.screen(ctx))
             in_turn.found(ctx, message=notice['body'], menu_open=is_open(before, box))
             ctx.expect(is_open(before, box), ASKS)
+            if ctx.desktop == 'fedora-budgie-wayland':
+                failed = tray._settled(ctx, operation)
+                ctx.expect(failed['state'] == 'failed' and failed['error']['code'] == 'region_input_held',
+                           'the blocked selection ended with its input-focus error')
 
     def works_again():
         saved, behind, _ = picture('region', menu=not pressed['closed'], says=AGAIN)
