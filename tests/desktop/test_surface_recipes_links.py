@@ -389,7 +389,7 @@ class RecipeContracts(unittest.TestCase):
                                       ('omarchy-hyprland-wayland', 'hyprctl', False),
                                       ('fedora-gnome-wayland', 'gnome-lab-witness', False)):
             ctx = FakeContext()
-            ctx.environment = {'desktop': desktop}
+            ctx.environment, ctx.red = {'desktop': desktop}, False
             ctx.profile = {'compositor': {'kind': kind}}
             ctx.focus = lambda window, raise_window=False: ctx.events.append(('focus', window, raise_window))
             ctx.note = lambda text: None
