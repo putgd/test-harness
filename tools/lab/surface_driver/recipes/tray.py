@@ -4701,6 +4701,21 @@ def _over_grabbed_menu(ctx):
                 ctx.call('operation.cancel', {'id': operation['id']})
         ctx._fixture_manager.scope.defer('the selector', cancelled, priority=600)
         ctx.break_here()
+        if ctx.desktop == 'fedora-budgie-wayland':
+            failed = _settled(ctx, operation)
+            ctx.expect(failed['state'] == 'failed' and failed['error']['code'] == 'region_input_held',
+                       'the popup held focus, and put.gd stopped waiting for a selection')
+            notice = ctx.wait(lambda: next((n for n in ctx.notifications()
+                                            if n.get('body') == failed['error']['message']), None),
+                              'the banner explains how to retry', timeout=10)
+            _drawn_notice(ctx, notice)
+            _frame(ctx, 'blocked-selector')
+            ctx.keys('Esc')
+            ctx.wait(lambda: not menu.rows(), 'Escape closes the other program’s menu')
+            previous = {o['id'] for o in _recent(ctx)}
+            ctx.keys(CHORDS['region'])
+            operation = _new_operation(ctx, previous, 'region')
+            ctx._tray = operation['id'], [], False
         ctx.wait(lambda: _recent_state(ctx, operation['id']) not in TERMINAL and _selector(ctx),
                  'the selector is on the screen', timeout=8)
         _frame(ctx, 'after')
