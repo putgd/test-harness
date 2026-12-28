@@ -4245,6 +4245,16 @@ def _ocr_notice(ctx, notice, area):
     return ' '.join(notice['summary'].split()) in text
 
 
+BUDGIE_MENU_GUIDANCE = 'Close the open menu, then try again.'
+
+
+def _budgie_menu_guidance_drawn(ctx):
+    # Budgie's accessibility label contains the entire body even if the banner clips it.
+    area = {'anchor': 'top-right', 'width': 410, 'height': 200}
+    ctx.wait(lambda: 'close the open menu, then try again' in _ocr_area(ctx, area).casefold(),
+             'the complete close-and-retry instruction is visible', timeout=8)
+
+
 def _ocr_area(ctx, area, wanted=()):
     """What stands in the screen's notification area (head 0), as one line."""
     import base64
@@ -4709,6 +4719,7 @@ def _over_grabbed_menu(ctx):
                                             if n.get('body') == failed['error']['message']), None),
                               'the banner explains how to retry', timeout=10)
             _drawn_notice(ctx, notice)
+            _budgie_menu_guidance_drawn(ctx)
             _frame(ctx, 'blocked-selector')
             ctx.keys('Esc')
             ctx.wait(lambda: not menu.rows(), 'Escape closes the other program’s menu')

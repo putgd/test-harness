@@ -204,11 +204,14 @@ def closes_tray_menu(ctx):
             _press(ctx, 'region')
             operation = tray._new_operation(ctx, previous, 'region')
             ctx._operation = operation['id']
+            words = tray.BUDGIE_MENU_GUIDANCE if ctx.desktop == 'fedora-budgie-wayland' else MESSAGE
 
             def message():
-                return next((n for n in ctx.notifications() if n.get('id') not in known and MESSAGE in n.get('body', '')), None)
+                return next((n for n in ctx.notifications() if n.get('id') not in known and words in n.get('body', '')), None)
             notice = ctx.wait(message, ASKS, timeout=10)
             tray._drawn_notice(ctx, notice)
+            if ctx.desktop == 'fedora-budgie-wayland':
+                tray._budgie_menu_guidance_drawn(ctx)
             in_turn.picture(ctx, 'put-gd-asks', seen.screen(ctx))
             in_turn.found(ctx, message=notice['body'], menu_open=is_open(before, box))
             ctx.expect(is_open(before, box), ASKS)
