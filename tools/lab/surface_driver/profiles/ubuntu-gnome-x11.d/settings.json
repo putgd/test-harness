@@ -1,4 +1,7 @@
 {
+  "settings": {
+    "clipboard_write_command": "xclip -selection clipboard"
+  },
   "settings_aliases": {
     "settings_pages.sensitive_kinds": {
       "sensitiveTextKind_card": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",

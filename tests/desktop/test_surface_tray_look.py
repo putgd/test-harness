@@ -2107,6 +2107,12 @@ class TheBarOfNixOS(unittest.TestCase):
         bar.paste((250, 180, 40), (1860, 8, 1865, 12))
         self.assertEqual(neighbours_colour(bar, (0, 0, 1920, 28), box), (250, 180, 40))
 
+    def test_coloured_status_pill_does_not_override_neutral_bar_icons(self):
+        bar, box = Image.new("RGB", (1920, 28), (19, 19, 19)), (1758, 9, 1770, 24)
+        bar.paste((218, 72, 22), (1780, 3, 1835, 25))    # GNOME screen-sharing pill beside put.gd's icon
+        bar.paste((214, 214, 210), (1860, 8, 1874, 22))  # neutral white volume icon
+        self.assertEqual(neighbours_colour(bar, (0, 0, 1920, 28), box), (214, 214, 210))
+
 
 class RecordHotkey(unittest.TestCase):
     def test_the_pattern_stands_still_only_where_a_window_is_found_by_its_pixels(self):

@@ -281,8 +281,12 @@ def _icon_rows(ctx, selector):
             found = buttons
     if not there(found) and not tier1:
         # In some weeks put.gd's title is a greeting while it is idle ("put.gd - Happy Holidays!"), and a desktop may give that as the name.
-        for title in ({item.get('title') for item in ctx.tray()} | {'put.gd'}) - {selector.get('name'), None, ''}:
-            for role in ('label', 'button'):
+        roles = ('menu',) if selector.get('role') == 'menu' else ('label', 'button')
+        candidates = ({item.get('title') for item in ctx.tray()} | {'put.gd'})
+        if selector.get('role') == 'menu':
+            candidates |= {item.get('id') for item in ctx.tray()} | {'putgd'}
+        for title in candidates - {selector.get('name'), None, ''}:
+            for role in roles:
                 named = {**selector, 'name': title, 'role': role, **({'objectName': ''} if role == 'button' else {})}
                 if there(others := ctx.accessible(named)):
                     selector.update(named)
@@ -1367,6 +1371,9 @@ def _shows_window(ctx, saved, action, role='settings', *, shortcut_box=None):
     if action == 'window' and ctx.profile.get('notification_server') in ('mako', 'quickshell', 'budgie-daemon'):
         ctx._try_clear_screen()      # Here the window reaches put.gd's own banner, which lay over its corner (Budgie: #3417)
         time.sleep(1)
+    if action == 'desktop' and _gnome_shell(ctx):
+        # GNOME draws its "Saved locally" banner at top-center, over the top of Settings. Clear it before taking the comparison screen.
+        no_banner(ctx)
     box = ctx.geometry(role)
     if shortcut_box is not None and any(not box.get(k) or box[k] != shortcut_box.get(k) for k in ('pid', 'window_id')):
         ctx.blocked('the window under the banner is not the one that had the shortcut')

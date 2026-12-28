@@ -11,7 +11,7 @@ from tools.lab import desktop_lock
 from ..api import RecipeBlocked
 
 RECIPE = 'keyring.locked_keyring'
-HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland')
+HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland')
 HOME = Path('/home/lab')
 BUS = 'unix:path=/run/user/1000/bus'
 MARK = '/etc/putgd/version-count-off'
