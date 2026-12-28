@@ -1537,10 +1537,18 @@ def _colour_pixels(image, colour):
     return ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()[0]
 
 
+def _must_be_capturing(s, reason):
+    """If put.gd ended early or lost track, report that as a product failure instead of blocking."""
+    view = s.look()
+    if view.get("state") in ENDED or view.get("activity") == "lost":
+        s.expect(False, "the capture stayed on the page", f"{reason}; it is {s.describe(view)}")
+    s.ctx.blocked(reason)
+
+
 def _turn_to(s, to):
     """Scroll by hand to TO px and read where the page stands and put.gd's reported height."""
-    s.hand(["to", 700, 480], ["scroll", to, BURSTS])
-    time.sleep(.6)
+    s.hand(["to", 700, 480], ["scroll", to, BURSTS], lost_is_fine=True)
+    time.sleep(.3)
     return s.state()["y"], s.look().get("height")
 
 
@@ -1548,6 +1556,9 @@ def _finish_here(s, name, *, bottom, shown=None):
     """Finish with Done and verify the saved image ends on the row at the region's lower edge."""
     s.picture(name + " before Done")
     s.finish("done")
+    at_done = s.state()["y"]
+    if at_done != bottom:
+        s.ctx.blocked(f"the page moved between reading {bottom} px and Done ({at_done} px)")
     view = s.view
     want = round(bottom) + s.spec["height"]
     wrong = []
@@ -1562,14 +1573,13 @@ def _finish_here(s, name, *, bottom, shown=None):
         wrong.append("no saved picture")
     if shown is not None and shown != want:
         wrong.append(f"put.gd said {shown} px before Done instead of {want}")
-    s.ctx.note("scroll end " + json.dumps(dict(case=name, pageAtDone=s.state()["y"], wanted=want, saved=saved_height,
+    s.ctx.note("scroll end " + json.dumps(dict(case=name, pageAtDone=at_done, wanted=want, saved=saved_height,
         shownBeforeDone=shown, wrong=wrong,
         **{k: view.get(k) for k in ("endReason", "framesPlaced", "framesSkipped", "foundAgain", "mismatched", "orderUnsure", "scrolledBy")})))
     s.expect(not wrong, f"{name}: the saved picture ends where the page stood at Done", "; ".join(wrong))
-    s.over()
 
 
-@recipe(needs=("scroll",), checks=("scroll.done-back-up",), timeout=120)
+@recipe(needs=("scroll",), checks=("scroll.done-back-up",), timeout=180)
 def done_back_up(ctx):
     """Scroll past a point, back up by hand, and finish with Done (#3995)."""
     s = ctx.fixture("scroll")
@@ -1577,14 +1587,14 @@ def done_back_up(ctx):
     s.begin("user")
     far, _ = _turn_to(s, 1500)
     if far < 1500:
-        ctx.blocked(f"the page only reached {far} px before backing up")
+        _must_be_capturing(s, f"the page only reached {far} px before backing up")
     y, shown = _turn_to(s, 620)
     if not 0 < y < far - 300:
-        ctx.blocked(f"the page did not back up from {far} px (now at {y} px)")
+        _must_be_capturing(s, f"the page did not back up from {far} px (now at {y} px)")
     _finish_here(s, "too far and back up", bottom=y, shown=shown)
 
 
-@recipe(needs=("scroll",), checks=("scroll.done-after-auto",), timeout=120)
+@recipe(needs=("scroll",), checks=("scroll.done-after-auto",), timeout=180)
 def done_after_auto(ctx):
     """Take over from auto-scroll by moving the mouse, back up, and finish with Done (#3995)."""
     s = ctx.fixture("scroll")
@@ -1593,13 +1603,13 @@ def done_after_auto(ctx):
     s.moves_past(1500)
     s.hand(["nudge", 90, 40])
     s.until(lambda v: v.get("activity") == "paused", 5, "moving the mouse pauses auto-scroll")
-    time.sleep(1)
+    time.sleep(.4)
     far = s.state()["y"]
     if far < 1500:
-        ctx.blocked(f"auto-scroll only reached {far} px before pausing")
+        _must_be_capturing(s, f"auto-scroll only reached {far} px before pausing")
     y, shown = _turn_to(s, 700)
     if not 0 < y < far - 300:
-        ctx.blocked(f"the page did not back up from {far} px (now at {y} px)")
+        _must_be_capturing(s, f"the page did not back up from {far} px (now at {y} px)")
     _finish_here(s, "taken over from auto-scroll", bottom=y, shown=shown)
 
 
@@ -1623,7 +1633,7 @@ def _late_picture_reference(s):
     last = 0
     for y in (0, 760, 1440, 2180, LATE_MAX):
         state = s.page("top", y=y)
-        time.sleep(.35)
+        time.sleep(.25)
         part = s.on_screen()
         if (state["y"] != y or state["max"] != LATE_MAX or state["dpr"] != 1
                 or (y and ImageChops.difference(body.crop((0, y, width, last)), part.crop((0, 0, width, last - y))).getbbox())):
@@ -1668,51 +1678,52 @@ def _judge_late_picture(s, label, body, view, state, *, expected_y):
         wrong.append("no saved picture")
     s.ctx.note("late picture " + json.dumps(report))
     s.expect(not wrong, f"late picture ({label}) matches the loaded page pixel for pixel", "; ".join(wrong))
-    s.over()
 
 
-@recipe(needs=("scroll",), checks=("scroll.late-picture-mid-scroll",), timeout=120)
+@recipe(needs=("scroll",), checks=("scroll.late-picture-mid-scroll",), timeout=180)
 def late_picture_mid_scroll(ctx):
     """A picture that replaces a grey placeholder while scrolling by hand in Firefox appears whole (#3944)."""
     s = _open_custom(ctx, "late_picture.html", LATE_VIEW, LATE_MAX)
     body = _late_picture_reference(s)
     state = s.page("reset", limit=265)
-    time.sleep(.8)
+    time.sleep(.3)
     if state["y"] or state["decoded"] or not state["focus"]:
         ctx.blocked("expected unloaded picture at the top of the page")
     s.hand(["to", 960, 536])
     s.begin("user")
     time.sleep(.32)
     s.hand(["scroll", 430, [3, 2]], ["wheel", 1], ["scroll", "end", [4, 2, 5, 3]], lost_is_fine=True)
-    view = s.finish("done")
     state = s.state()
-    if not state.get("decoded") or state.get("yAt") is None or not state.get("wheels") or state.get("y") != LATE_MAX:
-        ctx.blocked(f"mid-scroll picture did not load during scrolling (y={state.get('y')}, decoded={state.get('decoded')}, yAt={state.get('yAt')}, wheels={state.get('wheels')})")
-    _judge_late_picture(s, "mid-scroll", body, view, state, expected_y=LATE_MAX)
+    box_height = LATE_BOX[3] - LATE_BOX[1]
+    if (not state.get("decoded") or state.get("yAt") is None
+            or not -box_height < state["yAt"] <= 265 or not state.get("wheels") or state.get("y") != LATE_MAX):
+        _must_be_capturing(s, f"mid-scroll picture did not load while visible during scrolling (y={state.get('y')}, decoded={state.get('decoded')}, yAt={state.get('yAt')}, wheels={state.get('wheels')})")
+    view = s.finish("done")
+    _judge_late_picture(s, "mid-scroll", body, view, s.state(), expected_y=LATE_MAX)
 
 
-@recipe(needs=("scroll",), checks=("scroll.late-picture-at-rest",), timeout=120)
+@recipe(needs=("scroll",), checks=("scroll.late-picture-at-rest",), timeout=180)
 def late_picture_at_rest(ctx):
     """A picture that replaces a grey placeholder while at rest before Done in Firefox appears whole (#3944)."""
     s = _open_custom(ctx, "late_picture.html", LATE_VIEW, LATE_MAX)
     body = _late_picture_reference(s)
     state = s.page("reset", limit=-5000)
-    time.sleep(.8)
+    time.sleep(.3)
     if state["y"] or state["decoded"] or not state["focus"]:
         ctx.blocked("expected unloaded picture at the top of the page")
     s.hand(["to", 960, 536])
     s.begin("user")
     time.sleep(.32)
     s.hand(["scroll", 1100, [3, 2, 1]], lost_is_fine=True)
-    time.sleep(.8)
+    time.sleep(.5)
     paused = s.state()
     if paused["decoded"] or not LATE_BOX[3] - LATE_VIEW[3] <= paused["y"] <= LATE_BOX[1]:
-        ctx.blocked(f"unloaded placeholder was not wholly in view at rest (y={paused.get('y')}, decoded={paused.get('decoded')})")
+        _must_be_capturing(s, f"unloaded placeholder was not wholly in view at rest (y={paused.get('y')}, decoded={paused.get('decoded')})")
     s.page("load")
-    time.sleep(.8)
+    time.sleep(.6)
     loaded = s.state()
     if not loaded["decoded"] or loaded["y"] != paused["y"] or loaded["wheels"] != paused["wheels"]:
-        ctx.blocked("picture did not load at rest")
+        _must_be_capturing(s, "picture did not load at rest")
     view = s.finish("done")
     state = s.state()
     if state["y"] != paused["y"] or state["wheels"] != paused["wheels"]:
@@ -1728,7 +1739,7 @@ def _chat_reference(s):
     bottom, first = 0, None
     for y in (0, 800, 1600, 2400, CHAT_MAX):
         state = s.page("top", y=y, live=False, frame=0)
-        time.sleep(.35)
+        time.sleep(.25)
         part = s.on_screen()
         if y == 0:
             first = part
@@ -1763,7 +1774,7 @@ def _chat_frame(s, body, frame):
     s.ctx.blocked(f"chat sidebar frame {frame} was obscured while scoring")
 
 
-@recipe(needs=("scroll",), checks=("scroll.chat-sidebar",), timeout=120)
+@recipe(needs=("scroll",), checks=("scroll.chat-sidebar",), timeout=180)
 def chat_sidebar(ctx):
     """A scrolling article beside a changing chat sidebar keeps the article intact and one clean chat snapshot (#3759)."""
     from PIL import ImageChops
@@ -1773,12 +1784,13 @@ def chat_sidebar(ctx):
     time.sleep(.2)
     s.hand(["to", 720, 480])
     s.begin("user")
-    s.hand(["scroll", 900, [2, 3, 1]], ["wheel", 1], ["scroll", "end", [3, 2, 4]])
-    time.sleep(.4)
-    view = s.finish("done")
+    s.hand(["scroll", 900, [2, 3, 1]], ["wheel", 1], ["scroll", "end", [3, 2, 4]], lost_is_fine=True)
+    time.sleep(.3)
     state = s.state()
     if state.get("y") != CHAT_MAX or not state.get("wheels") or state.get("frame", 0) < 1:
-        ctx.blocked(f"chat sidebar did not advance during scrolling (y={state.get('y')}, wheels={state.get('wheels')}, frame={state.get('frame')})")
+        _must_be_capturing(s, f"chat sidebar did not advance during scrolling (y={state.get('y')}, wheels={state.get('wheels')}, frame={state.get('frame')})")
+    view = s.finish("done")
+    state = s.state()
     wrong = []
     if view.get("state") != "done" or view.get("endReason") != "done":
         wrong.append("it ended " + s.describe())
@@ -1802,8 +1814,9 @@ def chat_sidebar(ctx):
             saved_chat = saved.crop((CHAT_SPLIT, 0, width, height))
             best = (_nonzero_pixels(diff.crop((CHAT_SPLIT, 0, width, height))), 0)
             s._no_banners()
-            for frame in range(1, state["frame"] + 1):
-                if best[0] == 0:
+            deadline = time.monotonic() + 15
+            for frame in range(1, min(state["frame"], 30) + 1):
+                if best[0] == 0 or time.monotonic() >= deadline:
                     break
                 rendered = _chat_frame(s, body, frame)
                 best = min(best, (_nonzero_pixels(ImageChops.difference(rendered, saved_chat)), frame))
@@ -1816,4 +1829,3 @@ def chat_sidebar(ctx):
     ctx.note("chat sidebar " + json.dumps(dict(metrics=metrics, y=state.get("y"), frame=state.get("frame"), wheels=state.get("wheels"),
         **{k: view.get(k) for k in ("state", "endReason", "framesPlaced", "framesSkipped", "mismatched", "foundAgain", "orderUnsure", "truncated")})))
     s.expect(not wrong, "article intact and one complete chat snapshot", "; ".join(wrong))
-    s.over()

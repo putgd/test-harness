@@ -1290,7 +1290,6 @@ class DailyScrollCases(unittest.TestCase):
         with patch.object(scroll.time, "sleep"):
             scroll.done_back_up(ctx)
         s.read.assert_called_once_with(s.saved.return_value, height=1340)
-        s.over.assert_called_once()
 
         # Nightly before #3995 kept the farthest height instead of the position at Done.
         ctx, s, _ = self._ctx_and_scroll()
@@ -1302,16 +1301,33 @@ class DailyScrollCases(unittest.TestCase):
         with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeFailed, "2240 px tall instead of 1340"):
             scroll.done_back_up(ctx)
 
-    def test_done_back_up_blocks_when_page_did_not_back_up(self):
+    def test_done_back_up_blocks_only_while_capturing_and_fails_when_capture_ended_or_lost(self):
         ctx, s, _ = self._ctx_and_scroll()
         s.state.side_effect = [{"y": 1520}, {"y": 1500}]
-        s.look.side_effect = [{"height": 2240}, {"height": 2220}]
+        s.look.side_effect = [{"state": "capturing", "activity": "following", "height": 2240},
+                              {"state": "capturing", "activity": "following", "height": 2220},
+                              {"state": "capturing", "activity": "following", "height": 2220}]
         with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeBlocked, "did not back up"):
             scroll.done_back_up(ctx)
+
+        for view in ({"state": "done", "endReason": "lost_track"},
+                     {"state": "capturing", "activity": "lost", "endReason": None}):
+            ctx, s, _ = self._ctx_and_scroll()
+            s.state.return_value = {"y": 400}
+            s.look.return_value = view
+            with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeFailed, "stayed on the page"):
+                scroll.done_back_up(ctx)
+
+    def test_finish_here_blocks_when_page_drifts_before_done(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        s.state.return_value = {"y": 660}
+        with self.assertRaisesRegex(RecipeBlocked, "moved between reading 620 px and Done .660 px"):
+            scroll._finish_here(s, "drift", bottom=620, shown=1340)
 
     def test_done_after_auto_blocks_when_auto_scroll_did_not_pass_threshold(self):
         ctx, s, _ = self._ctx_and_scroll()
         s.state.return_value = {"y": 400}
+        s.look.return_value = {"state": "capturing", "activity": "paused"}
         with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeBlocked, "only reached 400"):
             scroll.done_after_auto(ctx)
 
@@ -1325,13 +1341,23 @@ class DailyScrollCases(unittest.TestCase):
         s.view = view
         s.saved.return_value = body.copy()
         scroll._judge_late_picture(s, "mid-scroll", body, view, state, expected_y=scroll.LATE_MAX)
-        s.over.assert_called_once()
 
         grey = body.copy()
         grey.paste(scroll.LATE_PLACEHOLDER, (200, 1500, 300, 1600))
         s.saved.return_value = grey
         with self.assertRaisesRegex(RecipeFailed, "10000 wrong pixels in late picture .10000 placeholder"):
             scroll._judge_late_picture(s, "mid-scroll", body, view, state, expected_y=scroll.LATE_MAX)
+
+    def test_late_picture_mid_scroll_blocks_if_picture_loaded_offscreen(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        body = Image.new("RGB", (scroll.LATE_VIEW[2], scroll.LATE_HEIGHT), (255, 255, 255))
+        s.open.return_value = {"dpr": 1, "focus": True, "max": scroll.LATE_MAX, "size": [1920, 1080]}
+        s.page.return_value = {"y": 0, "decoded": False, "focus": True}
+        s.state.return_value = {"y": scroll.LATE_MAX, "decoded": True, "yAt": -600, "wheels": 12}
+        s.look.return_value = {"state": "capturing", "activity": "following"}
+        with patch.object(scroll, "_late_picture_reference", return_value=body), \
+                patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeBlocked, "while visible"):
+            scroll.late_picture_mid_scroll(ctx)
 
     def test_chat_sidebar_matches_any_rendered_frame_and_rejects_lower_rail_bleed(self):
         ctx, s, _ = self._ctx_and_scroll()
@@ -1351,7 +1377,6 @@ class DailyScrollCases(unittest.TestCase):
                 patch.object(scroll, "_chat_frame", side_effect=[body.crop((scroll.CHAT_SPLIT, 0, width, height)), frame2]), \
                 patch.object(scroll.time, "sleep"):
             scroll.chat_sidebar(ctx)
-        s.over.assert_called_once()
 
         smeared = saved.copy()
         smeared.paste(scroll.CHAT_BADGE, (scroll.CHAT_SPLIT + 13, 1200, scroll.CHAT_SPLIT + 29, 1216))
