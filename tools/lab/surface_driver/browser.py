@@ -141,6 +141,7 @@ class default_browser:
             options.pop('profile_root', None)
         options.pop('live_downloads', None)
         options.pop('restrict_to', None)
+        options.pop('on_click', None)
         if self.restrict_to:
             # No profile-supplied redirects, command, or delayed Firefox startup.
             options = {'restrict_to': self.restrict_to, 'timeouts': options.get('timeouts')}

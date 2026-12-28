@@ -8,7 +8,6 @@ All desktop-specific selectors belong in profile fragments.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
 import re
 import time
 
@@ -58,6 +57,9 @@ def _history(ctx, upload, details=True):
         ctx.view('ui.history', {'action': 'openDetails'})
     else:
         ctx.view('ui.history', {'action': 'closeDetails'})
+    if (ctx.profile.get('compositor') or {}).get('kind') == 'toplevel-pixels':
+        # labwc cannot place History from the display when Firefox covers it.
+        ctx.focus('history', raise_window=True)
 
 
 def _desktop_forward(ctx):
@@ -111,20 +113,6 @@ def _paste(ctx, behind=False):
         with input_release(ctx.review, label='a key chord'):
             ctx.target.key(qcodes(chord))
         time.sleep(.3)
-
-
-@contextmanager
-def _browser_turns(ctx, browser):
-    """Keep the guest session. In containers enter a fresh transaction for each attempt.
-
-    Omitting a click can leave History in front or the kiosk minimized. Each
-    repair must start from its own focused blank, without helping the dispatch.
-    """
-    if getattr(ctx, 'host', None) == 'container':
-        yield browser
-    else:
-        with browser:
-            yield nullcontext()
 
 
 def _uploaded_page(ctx, trigger, expected, what=PAGE):
@@ -264,41 +252,39 @@ def history_link_field(ctx):
         ctx.note('The selectable link and its content are checked. This public loopback link has no expiry.')
     copying = [True]
     link = _value(upload, 'link')
-    with _browser_turns(ctx, browser) as turn:
-        def copy():
-            write_clipboard(ctx, 'about:blank')
-            _history(ctx, upload)
-            # The read-only field itself is selectable with actual keyboard input.
-            ctx.click('historyLink', window='history')
-            if copying:
-                ctx.keys('Ctrl+A', 'Ctrl+C')
 
-        def same():
-            try:
-                ctx.wait(lambda: ctx.clipboard_text() == link, 'the clipboard has exactly the link of this upload')
-            finally:
-                in_turn.found(ctx, the_clipboard_has='the link' if ctx.clipboard_text() == link else 'the text from before')
+    def copy():
+        write_clipboard(ctx, 'about:blank')
+        _history(ctx, upload)
+        # The read-only field itself is selectable with actual keyboard input.
+        ctx.click('historyLink', window='history')
+        if copying:
+            ctx.keys('Ctrl+A', 'Ctrl+C')
 
-        def select_link():
-            copy()
-            if copying:
-                same()
+    def same():
+        try:
+            ctx.wait(lambda: ctx.clipboard_text() == link, 'the clipboard has exactly the link of this upload')
+        finally:
+            in_turn.found(ctx, the_clipboard_has='the link' if ctx.clipboard_text() == link else 'the text from before')
 
-        def opens():
-            def paste():
-                # The restricted blank must have real focus before we raise History.
-                if container:
-                    select_link()
-                _paste(ctx, behind=True)
+    def select_link():
+        copy()
+        if copying:
+            same()
 
-            with turn:
-                if not container:
-                    select_link()
-                _uploaded_page(ctx, paste, expected)
-        # Red, both times: the field is clicked, but nobody copies what is in it.
-        again = lambda: copying.append(True)
-        in_turn.look(ctx, copying.clear, lambda: (copy(), same()), again, shows='the clipboard has exactly the link of this upload')
-        in_turn.look(ctx, copying.clear, opens, again, shows=PAGE, kept='browser-content')
+    def opens():
+        def paste():
+            # Firefox starts focused before the copy takes us to History.
+            select_link()
+            _paste(ctx, behind=True)
+
+        with browser:
+            _uploaded_page(ctx, paste, expected)
+
+    # Red, both times: the field is clicked, but nobody copies what is in it.
+    again = lambda: copying.append(True)
+    in_turn.look(ctx, copying.clear, lambda: (copy(), same()), again, shows='the clipboard has exactly the link of this upload')
+    in_turn.look(ctx, copying.clear, opens, again, shows=PAGE, kept='browser-content')
     in_turn.end(ctx)
 
 
@@ -306,11 +292,15 @@ def history_link_field(ctx):
 def history_copy_link(ctx):
     _guest(ctx)
     upload = _upload_fixture(ctx, 'upload')
-    with default_browser(ctx, 'firefox'):
+
+    def copy_and_paste():
         _history(ctx, upload)
         ctx.click('copyHistoryLink', window='history')
         ctx.wait(lambda: ctx.clipboard_text() == _value(upload, 'link'), 'History Copy reaches desktop clipboard')
-        open_and_verify(ctx, lambda: _paste(ctx, behind=True), _expect(ctx, upload))
+        _paste(ctx, behind=True)
+
+    with default_browser(ctx, 'firefox'):
+        open_and_verify(ctx, copy_and_paste, _expect(ctx, upload))
 
 
 @recipe('history.open-link', destinations=_DESTINATIONS,
@@ -321,45 +311,43 @@ def history_open_link(ctx):
     upload, expected, browser = _history_browser(ctx, 'links.history_open_link')
     container = getattr(ctx, 'host', None) == 'container'
     opening = [True]
-    with _browser_turns(ctx, browser) as turn:
-        def details():
-            _history(ctx, upload)
-            if opening:
-                ctx.click('openHistoryLink', window='history')
 
-        def row_menu():
-            _history(ctx, upload, details=False)
-            compositor = ctx.profile.get('compositor') or {}
-            if ctx.environment['desktop'].startswith('nixos-hyprland') or compositor.get('kind') == 'toplevel-pixels':
-                # Go back to History before looking for its row. labwc can't
-                # place the row from the display while Firefox covers it.
-                ctx.focus('history', raise_window=True)
-            history._click_history_node(ctx, {'name': 'History items and upload activity'})     # waits until the details are closed
-            ctx.view('ui.history', {'action': 'select', 'ids': [_value(upload, 'history_id')]})
-            if opening:
-                ctx.keys('Shift+F10')
-                history._wait_menu(ctx, 'Open in browser')
-                ctx.click('text:Open in browser', window='historyRowMenu')
+    def details():
+        _history(ctx, upload)
+        if opening:
+            ctx.click('openHistoryLink', window='history')
 
-        def agent():
-            if opening:
-                reply = ctx.mcp('open_history_link', {'id': _value(upload, 'history_id')})
-                if container:
-                    from .agents import _answer
-                    ctx.expect(_answer(ctx, reply).get('opened') is True, 'MCP reports opening the link')
-        # Red, each time: everything but the last step, the one that opens the link.
-        for way, opens in (('Open in the details', details), ('Open in browser in the menu of the row', row_menu), ('open_history_link', agent)):
-            shows = way + ' shows this upload in private Firefox' if container else PAGE
+    def row_menu():
+        _history(ctx, upload, details=False)
+        if ctx.environment['desktop'].startswith('nixos-hyprland'):
+            ctx.focus('history', raise_window=True)
+        history._click_history_node(ctx, {'name': 'History items and upload activity'})     # waits until the details are closed
+        ctx.view('ui.history', {'action': 'select', 'ids': [_value(upload, 'history_id')]})
+        if opening:
+            ctx.keys('Shift+F10')
+            history._wait_menu(ctx, 'Open in browser')
+            ctx.click('text:Open in browser', window='historyRowMenu')
 
-            def see():
-                with turn:
-                    _uploaded_page(ctx, opens, expected, shows)
+    def agent():
+        if opening:
+            reply = ctx.mcp('open_history_link', {'id': _value(upload, 'history_id')})
+            if container:
+                from .agents import _answer
+                ctx.expect(_answer(ctx, reply).get('opened') is True, 'MCP reports opening the link')
 
-            # On a miss in_turn saves its own missed-N frame. Never cite the
-            # previous repair's browser-content as proof of the next omission.
-            kept = None if container and ctx.red else 'browser-content'
-            in_turn.look(ctx, opening.clear, see, lambda: opening.append(True), shows=shows, kept=kept)
-            ctx.note(way + ' shows the page of this upload')
+    # Red, each time: everything but the last step, the one that opens the link.
+    for way, opens in (('Open in the details', details), ('Open in browser in the menu of the row', row_menu), ('open_history_link', agent)):
+        shows = way + ' shows this upload in private Firefox' if container else PAGE
+
+        def see():
+            with browser:
+                _uploaded_page(ctx, opens, expected, shows)
+
+        # On a miss in_turn saves its own missed-N frame. Never cite the
+        # previous repair's browser-content as proof of the next omission.
+        kept = None if ctx.red else 'browser-content'
+        in_turn.look(ctx, opening.clear, see, lambda: opening.append(True), shows=shows, kept=kept)
+        ctx.note(way + ' shows the page of this upload')
     in_turn.end(ctx)
 
 
@@ -400,22 +388,22 @@ def shell_version_link(ctx):
     """The version in put.gd's menu opens the page of that release."""
     expected, browser = _release_browser(ctx)
     opening = [True]
-    with _browser_turns(ctx, browser) as turn:
-        def trigger():
-            ctx.view('ui.show', {'view': 'history'})
-            ctx.click('applicationMenu', window='history')
-            version = {'owned': True, 'pid': ctx.geometry('history')['pid'], 'name': 'put.gd version *', 'role': 'menu item'}
-            ctx.wait(lambda: ctx.accessible(version), 'the menu shows the version')
-            if opening:
-                ctx.click('text-glob:put.gd version *', window='applicationMenuPopup')
-            else:
-                ctx.keys('Escape')
-        # Red: the menu is opened, and closed again without a click on the version.
-        shows = 'the version opens its exact release address through loopback' if getattr(ctx, 'host', None) == 'container' else PAGE
 
-        def see():
-            with turn:
-                open_and_verify(ctx, trigger, expected, shows)
+    def trigger():
+        ctx.view('ui.show', {'view': 'history'})
+        ctx.click('applicationMenu', window='history')
+        version = {'owned': True, 'pid': ctx.geometry('history')['pid'], 'name': 'put.gd version *', 'role': 'menu item'}
+        ctx.wait(lambda: ctx.accessible(version), 'the menu shows the version')
+        if opening:
+            ctx.click('text-glob:put.gd version *', window='applicationMenuPopup')
+        else:
+            ctx.keys('Escape')
+    # Red: the menu is opened, and closed again without a click on the version.
+    shows = 'the version opens its exact release address through loopback' if getattr(ctx, 'host', None) == 'container' else PAGE
 
-        in_turn.look(ctx, opening.clear, see, lambda: opening.append(True), shows=shows, kept='browser-content')
+    def see():
+        with browser:
+            open_and_verify(ctx, trigger, expected, shows)
+
+    in_turn.look(ctx, opening.clear, see, lambda: opening.append(True), shows=shows, kept='browser-content')
     in_turn.end(ctx)

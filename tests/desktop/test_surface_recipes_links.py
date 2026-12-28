@@ -2,6 +2,7 @@
 """Lightweight contracts; these do not establish graphical acceptance."""
 import contextlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -397,8 +398,11 @@ class RecipeContracts(unittest.TestCase):
                     patch.object(links.in_turn, 'look', side_effect=lambda ctx, breaks, seen, *rest, **more: seen()), patch.object(links.in_turn, 'end'), \
                     patch.multiple(links.history, _wait_menu=Mock(), _click_history_node=lambda ctx, node: ctx.events.append(('row', node['name']))):
                 links.history_open_link.__wrapped__(ctx)
+                self.assertEqual(links.default_browser.return_value.__enter__.call_count, 3)
                 before = ctx.events[:[event[0] for event in ctx.events].index('row')]
                 self.assertEqual(before[-1] == ('focus', 'history', True), raised)
+                detail_click = ctx.events.index(('click', 'openHistoryLink', 'history'))
+                self.assertEqual(ctx.events[detail_click - 1] == ('focus', 'history', True), kind == 'toplevel-pixels')
 
 
 class PasteIntoFirefox(unittest.TestCase):

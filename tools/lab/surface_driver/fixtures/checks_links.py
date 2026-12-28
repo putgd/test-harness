@@ -122,11 +122,11 @@ def _labwc_kiosk(ctx, compositor):
     from ..browser import private_window
 
     rows = ctx._probe('compositor_windows', {'compositor': compositor})['windows']
-    private = [w for w in rows if private_window(ctx, w) and w.get('minimized') is False]
+    private = [w for w in rows if private_window(ctx, w)]
     require(len(private) == 1 and private[0].get('id'),
-            'labwc must identify one visible private Firefox window')
+            'labwc must identify one private Firefox window')
     active = [w for w in rows if w.get('focus') is True]
-    ctx.expect(active == private and private[0].get('fullscreen') is True,
+    ctx.expect(active == private and private[0].get('minimized') is False and private[0].get('fullscreen') is True,
                'the private Firefox is the focused fullscreen window on labwc')
     return private[0]['id']
 

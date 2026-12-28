@@ -164,7 +164,7 @@ class Destination(unittest.TestCase):
 
     def test_open_uses_all_three_entry_points_and_checks_the_mcp_reply(self):
         ctx = self.ctx
-        ctx.environment, ctx.red = dict(desktop='kubuntu-kde-wayland'), False
+        ctx.environment, ctx.red, ctx.profile = dict(desktop='kubuntu-kde-wayland'), False, {}
         upload = Fixture(name='a.png', link=self.link, history_id='row')
         ctx.fixture.side_effect = {'upload': upload, 'loopback-s3': self.server}.__getitem__
         ctx.click, ctx.keys, ctx.view, ctx.note = Mock(), Mock(), Mock(), Mock()
@@ -484,11 +484,13 @@ class FirefoxPicture(unittest.TestCase):
                        focus=False, minimized=False, fullscreen=False)
         rows = dict(windows=[history, kiosk])
         self.ctx._probe = Mock(return_value=rows)
-        for change in (dict(focus=False), dict(fullscreen=False)):
+        for change in (dict(focus=False), dict(fullscreen=False), dict(minimized=True)):
             with self.subTest(change=change), patch.dict(kiosk, change), self.assertRaises(RecipeFailed):
                 self.show()
         with patch.dict(kiosk, wm_class='unrelated'), self.assertRaises(RecipeBlocked):
             self.show()
+        with self.assertRaisesRegex(RecipeBlocked, 'HTML link on labwc'):
+            checks.browser_frame(self.ctx, 42, [1280, 720, 1], picture=False)
         self.ctx.frame.assert_not_called()
 
         self.ctx._probe.side_effect = [rows, dict(windows=[history, dict(kiosk, id='replaced')])]
