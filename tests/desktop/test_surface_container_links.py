@@ -419,9 +419,10 @@ class FirefoxPicture(unittest.TestCase):
         self.ctx._layout = Mock(return_value=[self.history, self.viewer])
         self.ctx.frame = Mock(side_effect=self.save)
         self.ctx.host = 'container'
+        self.ctx.profile = {}
         self.ctx.wait = lambda observe, what, timeout: observe()
         self.expected = dict(kind='s3', name='a.png', preview=True, url_digest=checks.digest('a'), synthetic_image=True)
-        active = dict(manager=NS(on_click=False, restrict_to='http://127.0.0.1:34567'), state=dict(pid=42), timeouts=browser._TIMEOUTS)
+        active = dict(manager=NS(on_click=False, restrict_to='http://127.0.0.1:34567'), state=dict(pid=42, directory='/private/kiosk'), timeouts=browser._TIMEOUTS)
         self.enterContext(patch.dict(browser._ACTIVE, {id(self.ctx): active}))
         self.remote = self.enterContext(patch.object(browser, '_remote', side_effect=self.answer))
         self.enterContext(patch.object(browser, '_failure_frame'))
@@ -474,6 +475,30 @@ class FirefoxPicture(unittest.TestCase):
         with patch.dict(self.history, pid=42), self.assertRaises(RecipeBlocked):
             self.show()
         self.ctx.frame.assert_not_called()
+
+    def test_labwc_needs_the_same_focused_private_kiosk_and_its_picture(self):
+        self.ctx.profile = {'compositor': {'kind': 'toplevel-pixels'}}
+        kiosk = dict(id='test-toplevel', wm_class='kiosk', pid=None,
+                     focus=True, minimized=False, fullscreen=True)
+        history = dict(id='history', wm_class='putgd-ui', pid=None,
+                       focus=False, minimized=False, fullscreen=False)
+        rows = dict(windows=[history, kiosk])
+        self.ctx._probe = Mock(return_value=rows)
+        for change in (dict(focus=False), dict(fullscreen=False)):
+            with self.subTest(change=change), patch.dict(kiosk, change), self.assertRaises(RecipeFailed):
+                self.show()
+        with patch.dict(kiosk, wm_class='unrelated'), self.assertRaises(RecipeBlocked):
+            self.show()
+        self.ctx.frame.assert_not_called()
+
+        self.ctx._probe.side_effect = [rows, dict(windows=[history, dict(kiosk, id='replaced')])]
+        self.assertRaisesRegex(RecipeFailed, 'stayed in front', self.show)
+        self.ctx._probe.side_effect = None
+        self.assertEqual(self.show()['frames'][0]['path'], 'kept.png')
+        self.ctx._layout.assert_not_called()
+
+        self.screen.paste((0, 0, 0), (320, 200, 960, 520))
+        self.assertRaisesRegex(RecipeFailed, 'uploaded picture', self.show)
 
     def test_a_later_omitted_action_cannot_reuse_the_saved_picture(self):
         self.show()
