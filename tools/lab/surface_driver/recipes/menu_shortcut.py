@@ -154,13 +154,15 @@ def closes_tray_menu(ctx):
             tray._dismiss_menu(ctx, keys=False)
             time.sleep(1)
 
-    def picture(action, menu=True, says=None):
+    def picture(action, menu=True, says=None, closed_scene=None):
         """What the shortcut for ACTION saved of the place of the menu, that place without the menu, and with it. SAYS are the words
         for a selection that doesn't start."""
-        before, opened, box = opened_menu()
+        before, opened, box = closed_scene if closed_scene is not None else opened_menu()
         behind, over = before.crop(box), opened.crop(box)
         with tidy(before, box):
-            if not menu:
+            if closed_scene is not None:
+                ctx.expect(not is_open(before, box), 'the menu is closed before retry')
+            elif not menu:
                 close(before, box)
             else:
                 tray._menu_frame(ctx, 'menu-open')
@@ -194,8 +196,11 @@ def closes_tray_menu(ctx):
         in_turn.found(ctx, shortcut=pressed['action'], like_the_screen_without_the_menu=round(alike, 3))
         ctx.expect(alike >= seen.SHARE, GONE)
 
+    retry_scene = None
+
     def asked():
-        before, _, box = opened_menu()
+        nonlocal retry_scene
+        before, opened, box = opened_menu()
         with tidy(before, box):
             if not pressed['menu']:
                 close(before, box)
@@ -219,9 +224,13 @@ def closes_tray_menu(ctx):
                 failed = tray._settled(ctx, operation)
                 ctx.expect(failed['state'] == 'failed' and failed['error']['code'] == 'region_input_held',
                            'the blocked selection ended with its input-focus error')
+                retry_scene = before, opened, box
 
     def works_again():
-        saved, behind, _ = picture('region', menu=not pressed['closed'], says=AGAIN)
+        closed_scene = retry_scene if pressed['closed'] else None
+        if closed_scene is not None:
+            quiet_screen(ctx)
+        saved, behind, _ = picture('region', menu=not pressed['closed'], says=AGAIN, closed_scene=closed_scene)
         in_turn.picture(ctx, 'after-the-menu-is-closed', saved)
         alike = seen.alike(*shared(saved, behind))
         in_turn.found(ctx, shortcut='region', menu_closed_by_hand=pressed['closed'], like_the_screen_without_the_menu=round(alike, 3))
