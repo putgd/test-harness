@@ -179,7 +179,7 @@ class Destination(unittest.TestCase):
                 patch.object(links.in_turn, 'end'), patch.object(links.in_turn, 'look', side_effect=lambda c, omit, see, *a, **kw: see()), \
                 patch.object(links, 'open_and_verify', side_effect=lambda c, trigger, expect, what: trigger()) as opened:
             links.history_open_link(ctx)
-            firefox.assert_called_once_with(ctx, 'firefox', comes_forward=True, restrict_to=self.base)
+            firefox.assert_called_once_with(ctx, 'firefox', restrict_to=self.base)
             self.assertEqual(ctx.click.call_args_list, [call('openHistoryLink', window='history'),
                                                       call('text:Open in browser', window='historyRowMenu')])
             ctx.keys.assert_called_once_with('Shift+F10')
@@ -245,7 +245,7 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
             firefox.assert_not_called()
             expect, _ = links._release_browser(self.ctx)
             destination = self.base + '/github.com/' + update_browser.notes(version)
-            firefox.assert_called_once_with(self.ctx, 'firefox', comes_forward=True, restrict_to=self.base, stand_in={source: destination})
+            firefox.assert_called_once_with(self.ctx, 'firefox', restrict_to=self.base, stand_in={source: destination})
             self.assertEqual(expect['url_digest'], checks.digest(destination))
             self.assertIn(version, expect['text'])
 
@@ -278,7 +278,7 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
                     links.notification_open(ctx)
                 action.assert_not_called()
             links.notification_open(ctx)
-            firefox.assert_called_with(ctx, 'firefox', comes_forward=True, restrict_to=self.base)
+            firefox.assert_called_with(ctx, 'firefox', restrict_to=self.base)
             notice.assert_called_with(ctx, 'Upload complete', exclude={9}, timeout=30)
             action.assert_called_once_with(ctx, {'id': 10}, 'default')
             self.assertEqual(page.call_args.args[2]['url_digest'], checks.digest(self.link))
@@ -350,7 +350,6 @@ console.log(JSON.stringify([{}, {left:30}, {status:0}, {complete:false}, {focus:
 
         def remote(ctx, action, values, **kwargs):
             if action == 'prepare':
-                self.assertIs(values.get('comes_forward'), True)
                 self.assertTrue(values.get('restrict_to'))
                 attempts.append(ctx.broken)
                 ctx.focused, ctx.loaded = True, False
@@ -621,7 +620,7 @@ class AboutTrial(unittest.TestCase):
                 ctx.fixture.assert_not_called()
                 about.website_page(ctx)
                 prepare.assert_called_once_with(ctx, checks.ABOUT)
-                firefox.assert_called_once_with(ctx, 'firefox', comes_forward=True, restrict_to=about.ADDRESS)
+                firefox.assert_called_once_with(ctx, 'firefox', restrict_to=about.ADDRESS)
                 self.assertEqual(verify.call_args.args[2]['url_digest'], checks.digest('https://put.gd/'))
                 if red:
                     ctx.click.assert_not_called()

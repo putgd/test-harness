@@ -9,7 +9,6 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
-from tools.lab.surface_driver import browser  # noqa: E402
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed  # noqa: E402
 from tools.lab.surface_driver.recipes import outcomes, review, tray  # noqa: E402
 
@@ -86,17 +85,6 @@ class ReviewComesBack(unittest.TestCase):
                     tray._record_toggle(ctx)
                 else:
                     self.assertRaises(RecipeBlocked, tray._record_toggle, ctx)
-
-
-class HiddenFirefox(unittest.TestCase):
-    def test_only_the_check_that_hides_firefox_lets_it_raise_its_window(self):
-        # Marionette's focusmanager.testmode only pretends to raise a window (Fedora, Kubuntu and Ubuntu).
-        for options, wanted in (({}, None), ({'comes_forward': True}, True)):
-            ctx = SimpleNamespace(profile={}, placement='guest', destination='s3', note=mock.Mock(), review=mock.Mock())
-            with mock.patch.object(browser, '_remote', side_effect=RuntimeError('far enough')) as remote, self.assertRaises(RuntimeError):
-                browser.default_browser(ctx, 'firefox', **options).__enter__()
-            self.assertEqual(remote.call_args_list[0].args[1], 'prepare')
-            self.assertEqual(remote.call_args_list[0].args[2].get('comes_forward'), wanted)
 
 
 class Minimized(unittest.TestCase):

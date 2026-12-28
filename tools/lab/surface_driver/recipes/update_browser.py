@@ -53,7 +53,7 @@ def _pages(ctx, feed, *versions):
     for version, address, says in ((version, *kind) for version in versions for kind in (
             (notes(version), 'The release notes of put.gd '), (download(version), 'In place of the AppImage of put.gd '))):
         _write_page(ctx, feed, version, address, says)
-    return default_browser(ctx, 'firefox', comes_forward=True, stand_in={GITHUB: feed.url + 'github.com/'})
+    return default_browser(ctx, 'firefox', stand_in={GITHUB: feed.url + 'github.com/'})
 
 
 def page(version, address):

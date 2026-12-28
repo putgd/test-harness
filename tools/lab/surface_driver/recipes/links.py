@@ -153,7 +153,7 @@ def _container_notification(ctx, names):
 
     def opens():
         tray._earlier_banners_away(ctx)
-        with default_browser(ctx, 'firefox', comes_forward=True, restrict_to=server.endpoint):
+        with default_browser(ctx, 'firefox', restrict_to=server.endpoint):
             expected = dict(kind='s3', name='pending.png', preview=True)
 
             def trigger():
@@ -198,7 +198,7 @@ def notification_open(ctx):
         tray.banner_opens_browser(ctx, names)
         in_turn.end(ctx)
         return
-    with default_browser(ctx, 'firefox', comes_forward=True):
+    with default_browser(ctx, 'firefox'):
         clicking, known = [True], set()
 
         def opens():
@@ -248,7 +248,7 @@ def _history_browser(ctx, recipe_name):
         server = checks_links.publication(ctx)
         upload = _upload_fixture(ctx, 'upload')
         expected = checks_links.image(server, upload.link, upload.name)
-        return upload, expected, default_browser(ctx, 'firefox', restrict_to=server.endpoint, comes_forward=True)
+        return upload, expected, default_browser(ctx, 'firefox', restrict_to=server.endpoint)
     _guest(ctx)
     upload = _upload_fixture(ctx, 'upload')
     return upload, _expect(ctx, upload), default_browser(ctx, 'firefox')
@@ -388,7 +388,7 @@ def _release_browser(ctx):
     expected.update(text='The release notes of put.gd ' + version, url_digest=checks_links.digest(destination))
     update_browser._write_page(ctx, feed, version, address, 'The release notes of put.gd ')
     ctx.note('Version link dispatch to a synthetic release page only. Browser failure and Copy release link were not exercised.')
-    return expected, default_browser(ctx, 'firefox', comes_forward=True, restrict_to=origin, stand_in={source: destination})
+    return expected, default_browser(ctx, 'firefox', restrict_to=origin, stand_in={source: destination})
 
 
 @recipe('shell.version-link', destinations=('local',), desktop_drawn=True, timeout=300, red=in_turn.red)

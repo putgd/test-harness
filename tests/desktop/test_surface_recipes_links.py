@@ -209,6 +209,22 @@ def _real_setup(home, configs, originals, private_data=None):
             patch.object(Path, 'read_text', read)]
 
 
+class FirefoxPageFocus(unittest.TestCase):
+    def test_unrestricted_marionette_uses_real_desktop_focus(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(home)))
+        for item in _real_setup(home, [home / '.config', home / 'isolated/config'], [b'a', b'b']):
+            self.enterContext(item)
+        self.enterContext(patch.object(browser, '_terminate'))
+
+        state = browser._prepare({})
+        try:
+            preferences = (Path(state['directory']) / 'user.js').read_text()
+            self.assertIn('user_pref("focusmanager.testmode", false);', preferences)
+        finally:
+            browser._restore(state)
+
+
 class StartedByTheClick(unittest.TestCase):
     """The real Debian and Kubuntu desktops, 2026-12-23: no browser was chosen there, so the link of a banner opened in the first program that takes http."""
 
