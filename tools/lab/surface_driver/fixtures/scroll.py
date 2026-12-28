@@ -412,7 +412,7 @@ p=Path(FOLDER)/NAME;t=p.with_suffix('.part')
 t.write_text(TEXT);t.replace(p)
 '''.replace("FOLDER", repr(self.folder)).replace("NAME", repr(name)).replace("TEXT", repr(json.dumps(value))))
 
-    def _kwin_software_cursor(self):
+    def kwin_software_cursor(self):
         """True on KWin older than 6.5 without a hardware cursor plane (software cursor is baked into region streams, #2831)."""
         cached = getattr(self, "_kwin_sw_cursor", None)
         if cached is not None:
@@ -421,8 +421,8 @@ t.write_text(TEXT);t.replace(p)
             self._kwin_sw_cursor = False
             return False
         info = self.scope.python(
-            "from gi.repository import Gio\n"
             "try:\n"
+            "  from gi.repository import Gio\n"
             "  print(Gio.bus_get_sync(Gio.BusType.SESSION).call_sync("
             "'org.kde.KWin','/KWin','org.kde.KWin','supportInformation',None,None,0,5000,None).unpack()[0])\n"
             "except Exception:\n"
@@ -460,7 +460,7 @@ t.write_text(TEXT);t.replace(p)
         """Let the person do STEPS while the capture is watched. Stops early when the outcome is decided."""
         self.plans += 1
         steps = [step for step in steps if step[0] not in self.numb]
-        if self.id and any(step[0] == "scroll" for step in steps) and self._kwin_software_cursor():
+        if self.id and any(step[0] in ("scroll", "wheel", "touchpad", "arrows", "key") for step in steps) and self.kwin_software_cursor():
             s = self.spec
             left, top, right, bottom = s["left"], s["top"], s["left"] + s["width"], s["top"] + s["height"]
             in_sel = lambda x, y: left - 40 <= x <= right + 40 and top - 40 <= y <= bottom + 40

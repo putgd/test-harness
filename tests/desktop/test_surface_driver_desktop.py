@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -150,6 +151,25 @@ class X11AppSelectors(unittest.TestCase):
                 self.assertNotIn('restore_maximized_keys', profile.get('editor', {}))
                 self.assertFalse({'prepare_script', 'foreground_script', 'input_state_script',
                                   'viewport_insets', 'clipboard_write_command'} & profile['settings'].keys())
+
+    def test_enter_text_pastes_on_x11_without_profile_clipboard_writer(self):
+        from tools.lab.surface_driver.recipes import settings_input
+        profile = load_profile('ubuntu-gnome-x11')
+        self.assertNotIn('clipboard_write_command', profile['settings'])
+        pasted, keys, typed = [], [], []
+        ctx = SimpleNamespace(
+            profile=profile,
+            wait=lambda fn, what: self.assertTrue(fn()),
+            clipboard_matches=lambda text: pasted == [text],
+            keys=lambda *k: keys.extend(k),
+            type_text=typed.append,
+        )
+        long_path = '/home/lab/work/map-suite/s/example/Synthetic image.png'
+        with patch.object(settings_input, 'write_clipboard', side_effect=lambda c, t: pasted.append(t)):
+            settings_input.enter_text(ctx, long_path)
+        self.assertEqual(pasted, [long_path])
+        self.assertEqual(keys, ['Ctrl+A', 'Ctrl+V'])
+        self.assertEqual(typed, [])
 
     def test_local_fragments_override_shared_selectors(self):
         with tempfile.TemporaryDirectory() as folder:
