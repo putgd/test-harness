@@ -329,8 +329,11 @@ def history_open_link(ctx):
 
         def row_menu():
             _history(ctx, upload, details=False)
-            if ctx.environment['desktop'].startswith('nixos-hyprland'):
-                ctx.focus('history', raise_window=True)     # NixOS leaves it behind the page of the first way, so a person goes back to it first
+            compositor = ctx.profile.get('compositor') or {}
+            if ctx.environment['desktop'].startswith('nixos-hyprland') or compositor.get('kind') == 'toplevel-pixels':
+                # Go back to History before looking for its row. labwc can't
+                # place the row from the display while Firefox covers it.
+                ctx.focus('history', raise_window=True)
             history._click_history_node(ctx, {'name': 'History items and upload activity'})     # waits until the details are closed
             ctx.view('ui.history', {'action': 'select', 'ids': [_value(upload, 'history_id')]})
             if opening:

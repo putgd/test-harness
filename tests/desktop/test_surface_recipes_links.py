@@ -382,11 +382,14 @@ class RecipeContracts(unittest.TestCase):
                 links.history_open_link(ctx)
         self.assertFalse(ctx.events)
 
-    def test_on_nixos_the_row_is_clicked_only_when_history_is_in_front_of_the_browser(self):
-        """The page of the first way lay over History, and the click on the row was refused (2026-12-23)."""
-        for desktop, raised in (('nixos-hyprland-wayland', True), ('omarchy-hyprland-wayland', False), ('fedora-gnome-wayland', False)):
+    def test_the_row_is_clicked_only_after_raising_covered_history(self):
+        for desktop, kind, raised in (('nixos-hyprland-wayland', 'hyprctl', True),
+                                      ('fedora-budgie-wayland', 'toplevel-pixels', True),
+                                      ('omarchy-hyprland-wayland', 'hyprctl', False),
+                                      ('fedora-gnome-wayland', 'gnome-lab-witness', False)):
             ctx = FakeContext()
             ctx.environment = {'desktop': desktop}
+            ctx.profile = {'compositor': {'kind': kind}}
             ctx.focus = lambda window, raise_window=False: ctx.events.append(('focus', window, raise_window))
             ctx.note = lambda text: None
             with self.subTest(desktop=desktop), patch.multiple(
