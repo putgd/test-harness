@@ -1,0 +1,53 @@
+<!doctype html><meta charset=utf-8><style>
+html,body{margin:0;background:#c219a0}
+main{position:absolute;left:120px;top:90px;width:1620px;height:892px;overflow:hidden}
+section{height:100%;overflow:auto;scrollbar-width:none;overflow-anchor:none}
+section::-webkit-scrollbar{display:none}
+canvas{display:block}
+#rail{position:absolute;right:0;top:0}
+</style><main><section><canvas width="1620" height="3880" id="article"></canvas></section><canvas width="364" height="892" id="rail"></canvas></main>
+<script>
+const main=document.querySelector('main'), body=document.querySelector('section'), g=article.getContext('2d'), a=rail.getContext('2d');
+function box(c,color,x,y,w,h){c.fillStyle=color;c.fillRect(x,y,w,h)}
+function text(c,color,x,y,t,font='18px sans-serif'){c.font=font;c.fillStyle=color;c.fillText(t,x,y)}
+box(g,'#101014',0,0,1620,3880);
+const names=['Cedar','Fern','Pine','Willow','Alder','Juniper','Ash','Elm','Oak','Holly','Maple'];
+const words=['Finding the coast','Before sunrise','Along the ridge','The forest track','The last ferry','From the lighthouse','On the return trip'];
+for(let i=0;i<97;i++){
+ const y=40*i;
+ const line=Array.from({length:10},(_,k)=>names[((i+157)*(k+51)*1709%2137)%11]).join('   ');
+ text(g,'#9595a0',32,y+27,String(i+1).padStart(3,'0'));
+ text(g,'#eeeef2',112,y+28,words[i%7]+'    '+line,i%5?'18px sans-serif':'bold 22px sans-serif');
+ for(let b=0;b<8;b++)box(g,(i>>b)&1?'#bba9fc':'#59595f',1080+16*b,y+9,12,22);
+}
+let frame=0, seen=0, point=null, wheels=0, clicks=0, sending=false, timer, still=true, same=0, place=0;
+function look(){if(body.scrollTop===place)same++;else{same=0;place=body.scrollTop}still=same>2;if(!still)requestAnimationFrame(look)}
+function moving(){same=0;if(still){still=false;requestAnimationFrame(look)}}
+function draw(){
+ box(a,'#1b1b21',0,0,364,892);box(a,'#2b2b31',0,0,364,56);
+ text(a,'#eeeef2',126,34,'Trail chat','bold 18px sans-serif');
+ for(let j=0;j<20;j++){
+  const i=j+frame, y=76+j*36;
+  box(a,['#9147ff','#ee7451','#5299dd','#50cd88'][i%4],13,y,16,16);
+  text(a,'#fff',16,y+13,'+','bold 13px sans-serif');
+  text(a,['#b89aff','#ffa694','#62bbfc'][i%3],36,y+14,names[i%11],'bold 16px sans-serif');
+  text(a,'#eeeef2',115,y+14,words[i%7]+' '+(i+1),'16px sans-serif');
+ }
+ box(a,'#37373f',14,816,336,54);text(a,'#dddddf',28,850,'Write a message');
+}
+body.addEventListener('scroll',moving,{passive:true});
+body.addEventListener('wheel',()=>{wheels++;moving()},{passive:true});
+addEventListener('mousemove',e=>{point=[e.clientX,e.clientY]},{passive:true});
+addEventListener('mousedown',()=>{clicks++},true);
+async function tell(){
+ if(sending)return;sending=true;
+ try{await fetch('/state',{method:'POST',body:JSON.stringify({ready:true,size:[innerWidth,innerHeight],dpr:devicePixelRatio,focus:document.hasFocus(),seen,y:body.scrollTop,frame,max:body.scrollHeight-body.clientHeight,point,wheels,clicks,still})})}finally{sending=false}
+}
+new EventSource('/commands').onmessage=e=>{
+ const c=JSON.parse(e.data);if(c.id<=seen)return;
+ if(c.do==='top'){clearInterval(timer);body.scrollTop=c.y;place=body.scrollTop;same=3;still=true;frame=c.frame||0;if(c.resetWheels)wheels=0;draw();if(c.live)timer=setInterval(()=>{frame++;draw()},1000)}
+ if(c.do==='blank'){main.style.opacity=c.on?0:''}
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{seen=c.id;tell()}));
+};
+draw();setInterval(tell,100);
+</script>

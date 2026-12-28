@@ -1259,5 +1259,128 @@ class StoppedItself(unittest.TestCase):
         self.assertIsNone(self.issue("2026-12-23T01:40:31.149 scroll: auto-scroll handed the wheel back (pointer_unavailable)", self.STEP, self.PAUSED))
 
 
+class DailyScrollCases(unittest.TestCase):
+    """The five daily scrolling regressions (#3995, #3944, #3759) fail on bad pixels and block when prerequisites are unmet."""
+
+    def _ctx_and_scroll(self):
+        notes = []
+
+        def expect(right, what, seen="", known=None):
+            if not right:
+                raise RecipeFailed(f"{what} ({seen})" if seen else what)
+
+        def blocked(reason, issue=None):
+            raise RecipeBlocked(reason, issue)
+
+        s = MagicMock()
+        s.spec = {"left": 200, "top": 120, "width": 1000, "height": 720}
+        s.expect.side_effect = expect
+        s.describe.side_effect = lambda view=None: str((view or s.view).get("endReason"))
+        ctx = SimpleNamespace(fixture=lambda name: s, expect=expect, blocked=blocked, note=notes.append)
+        s.ctx = ctx
+        return ctx, s, notes
+
+    def test_done_back_up_passes_at_done_height_and_fails_on_longer_picture(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        s.state.side_effect = [{"y": 1520}, {"y": 620}, {"y": 620}]
+        s.look.side_effect = [{"height": 2240}, {"height": 1340}]
+        s.view = {"state": "done", "endReason": "done", "truncated": False, "result": {"sha256": "a"}}
+        s.saved.return_value = Image.new("RGB", (1000, 1340))
+        s.read.return_value = SimpleNamespace(problems=[])
+        with patch.object(scroll.time, "sleep"):
+            scroll.done_back_up(ctx)
+        s.read.assert_called_once_with(s.saved.return_value, height=1340)
+        s.over.assert_called_once()
+
+        # Nightly before #3995 kept the farthest height instead of the position at Done.
+        ctx, s, _ = self._ctx_and_scroll()
+        s.state.side_effect = [{"y": 1520}, {"y": 620}, {"y": 620}]
+        s.look.side_effect = [{"height": 2240}, {"height": 2240}]
+        s.view = {"state": "done", "endReason": "done", "truncated": False, "result": {"sha256": "a"}}
+        s.saved.return_value = Image.new("RGB", (1000, 2240))
+        s.read.return_value = SimpleNamespace(problems=["it is 2240 px tall instead of 1340"])
+        with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeFailed, "2240 px tall instead of 1340"):
+            scroll.done_back_up(ctx)
+
+    def test_done_back_up_blocks_when_page_did_not_back_up(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        s.state.side_effect = [{"y": 1520}, {"y": 1500}]
+        s.look.side_effect = [{"height": 2240}, {"height": 2220}]
+        with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeBlocked, "did not back up"):
+            scroll.done_back_up(ctx)
+
+    def test_done_after_auto_blocks_when_auto_scroll_did_not_pass_threshold(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        s.state.return_value = {"y": 400}
+        with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeBlocked, "only reached 400"):
+            scroll.done_after_auto(ctx)
+
+    def test_late_picture_rejects_grey_placeholder_and_passes_exact_match(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        body = Image.new("RGB", (scroll.LATE_VIEW[2], scroll.LATE_HEIGHT), (255, 255, 255))
+        body.paste((25, 90, 118), scroll.LATE_BOX)
+        view = {"state": "done", "endReason": "done", "framesSkipped": 0, "mismatched": 0,
+                "foundAgain": 0, "orderUnsure": 0, "truncated": False, "result": {"sha256": "a"}}
+        state = {"y": scroll.LATE_MAX, "decoded": True, "yAt": 260, "wheels": 12}
+        s.view = view
+        s.saved.return_value = body.copy()
+        scroll._judge_late_picture(s, "mid-scroll", body, view, state, expected_y=scroll.LATE_MAX)
+        s.over.assert_called_once()
+
+        grey = body.copy()
+        grey.paste(scroll.LATE_PLACEHOLDER, (200, 1500, 300, 1600))
+        s.saved.return_value = grey
+        with self.assertRaisesRegex(RecipeFailed, "10000 wrong pixels in late picture .10000 placeholder"):
+            scroll._judge_late_picture(s, "mid-scroll", body, view, state, expected_y=scroll.LATE_MAX)
+
+    def test_chat_sidebar_matches_any_rendered_frame_and_rejects_lower_rail_bleed(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        width, height = scroll.CHAT_VIEW[2], scroll.CHAT_VIEW[3]
+        body = Image.new("RGB", (width, scroll.CHAT_HEIGHT), (16, 16, 20))
+        body.paste(scroll.CHAT_RAIL_BG, (scroll.CHAT_SPLIT, 0, width, scroll.CHAT_HEIGHT))
+        frame2 = Image.new("RGB", (width - scroll.CHAT_SPLIT, height), scroll.CHAT_RAIL_BG)
+        frame2.paste(scroll.CHAT_BADGE, (13, 112, 29, 128))
+        saved = body.copy()
+        saved.paste(frame2, (scroll.CHAT_SPLIT, 0))
+        s.open.return_value = {"dpr": 1, "focus": True, "max": scroll.CHAT_MAX, "size": [1920, 1080]}
+        s.view = {"state": "done", "endReason": "done", "truncated": False, "framesSkipped": 0, "result": {"sha256": "a"}}
+        s.finish.return_value = s.view
+        s.state.return_value = {"y": scroll.CHAT_MAX, "wheels": 10, "frame": 2}
+        s.saved.return_value = saved
+        with patch.object(scroll, "_chat_reference", return_value=body), \
+                patch.object(scroll, "_chat_frame", side_effect=[body.crop((scroll.CHAT_SPLIT, 0, width, height)), frame2]), \
+                patch.object(scroll.time, "sleep"):
+            scroll.chat_sidebar(ctx)
+        s.over.assert_called_once()
+
+        smeared = saved.copy()
+        smeared.paste(scroll.CHAT_BADGE, (scroll.CHAT_SPLIT + 13, 1200, scroll.CHAT_SPLIT + 29, 1216))
+        s.saved.return_value = smeared
+        with patch.object(scroll, "_chat_reference", return_value=body), \
+                patch.object(scroll, "_chat_frame", side_effect=[body.crop((scroll.CHAT_SPLIT, 0, width, height)), frame2]), \
+                patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeFailed, '"rest": 256'):
+            scroll.chat_sidebar(ctx)
+
+    def test_custom_page_blocks_on_scaled_or_unfocused_viewport(self):
+        ctx, s, _ = self._ctx_and_scroll()
+        for bad in ({"dpr": 1.25, "focus": True, "max": scroll.LATE_MAX, "size": [1920, 1080]},
+                    {"dpr": 1, "focus": False, "max": scroll.LATE_MAX, "size": [1920, 1080]},
+                    {"dpr": 1, "focus": True, "max": scroll.LATE_MAX, "size": [1280, 720]}):
+            s.open.return_value = bad
+            with self.assertRaisesRegex(RecipeBlocked, "focused 100%"):
+                scroll._open_custom(ctx, "late_picture.html", scroll.LATE_VIEW, scroll.LATE_MAX)
+
+    def test_html_fixture_served_on_loopback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "late_picture.html").write_bytes(b"<!doctype html>ok")
+            with patch("http.server.ThreadingHTTPServer") as server, patch.object(scroll_host, "copied_html") as copy:
+                server.return_value.server_port = 5678
+                scroll_host.serve_page(root, {"html": "late_picture.html"})
+                self.assertEqual(server.call_args.args[0], ("127.0.0.1", 0))
+                self.assertEqual(json.loads((root / "address.json").read_text())["url"], "http://127.0.0.1:5678/")
+                copy.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
