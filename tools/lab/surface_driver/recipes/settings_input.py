@@ -356,7 +356,7 @@ def enter_text(ctx, text):
     Every typed letter waits for its own input checks, close to a second on a physical desktop.
     """
     writer = ctx.profile.get('settings', {}).get('clipboard_write_command') or (
-        'xclip -selection clipboard' if ctx.profile.get('session') == 'x11' else None
+        'xclip -selection clipboard' if ctx.profile.get('desktop') == 'ubuntu-gnome-x11' else None
     )
     if len(text) <= 20 or not writer:
         ctx.type_text(text)

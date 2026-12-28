@@ -2472,7 +2472,13 @@ class DesktopBannerAndMenuIcon(unittest.TestCase):
                 raise RecipeFailed(what)
 
         ctx = SimpleNamespace(
-            profile={"notification_server": "gnome-shell", "tray": {"notification_server": "gnome-shell"}},
+            profile={"notifications": {"accessible": {"application": "gnome-shell"}}},
+            geometry=lambda role: {"x": 40, "y": 40, "width": 300, "height": 220},
+            expect=expect,
+            note=lambda *_: None,
+        )
+        non_gnome = SimpleNamespace(
+            profile={"notifications": {"accessible": {"application": "plasmashell"}}},
             geometry=lambda role: {"x": 40, "y": 40, "width": 300, "height": 220},
             expect=expect,
             note=lambda *_: None,
@@ -2483,6 +2489,8 @@ class DesktopBannerAndMenuIcon(unittest.TestCase):
             self.assertEqual(len(cleared), 1)
             with self.assertRaisesRegex(RecipeFailed, "the picture shows the screen"):
                 tray._shows_window(ctx, wrong, "desktop")
+            self.assertEqual(len(cleared), 2)
+            tray._shows_window(non_gnome, screen.copy(), "desktop")
             self.assertEqual(len(cleared), 2)
 
     def test_menu_role_fallback_matches_sni_id_and_ignores_dock_labels(self):
