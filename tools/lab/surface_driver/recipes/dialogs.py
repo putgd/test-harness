@@ -966,7 +966,10 @@ PY""").splitlines()
         _kept(ctx, 'saved', path)
 
         def original():
-            same = ctx.shell('cmp -s -- ' + shlex.quote(fixture.path) + ' ' + shlex.quote(path))['returncode'] == 0
+            same = ctx.shell(
+                'python3 -c ' + shlex.quote(
+                    'import pathlib, sys; sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes() == pathlib.Path(sys.argv[2]).read_bytes() else 1)'
+                ) + ' ' + shlex.quote(fixture.path) + ' ' + shlex.quote(path))['returncode'] == 0
             in_turn.found(ctx, the_saved_copy='the original, byte for byte' if same else 'another file')
             ctx.expect(same, 'the saved copy is the original, byte for byte')
         # Red: another picture has been saved.

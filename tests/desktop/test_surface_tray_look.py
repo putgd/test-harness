@@ -2107,6 +2107,12 @@ class TheBarOfNixOS(unittest.TestCase):
         bar.paste((250, 180, 40), (1860, 8, 1865, 12))
         self.assertEqual(neighbours_colour(bar, (0, 0, 1920, 28), box), (250, 180, 40))
 
+    def test_coloured_status_pill_does_not_override_neutral_bar_icons(self):
+        bar, box = Image.new("RGB", (1920, 28), (19, 19, 19)), (1758, 9, 1770, 24)
+        bar.paste((218, 72, 22), (1780, 3, 1835, 25))    # GNOME screen-sharing pill beside put.gd's icon
+        bar.paste((214, 214, 210), (1860, 8, 1874, 22))  # neutral white volume icon
+        self.assertEqual(neighbours_colour(bar, (0, 0, 1920, 28), box), (214, 214, 210))
+
 
 class RecordHotkey(unittest.TestCase):
     def test_the_pattern_stands_still_only_where_a_window_is_found_by_its_pixels(self):
@@ -2453,6 +2459,59 @@ class AMenuThatIsClosed(unittest.TestCase):
 
     def test_one_that_closes_on_escape_gets_no_click(self):
         self.assertEqual(self.steps("esc"), (["esc"], False))
+
+
+class DesktopBannerAndMenuIcon(unittest.TestCase):
+    def test_desktop_comparison_clears_gnome_banner_and_still_rejects_wrong_picture(self):
+        screen = Image.new("RGB", (400, 300), (20, 30, 40))
+        wrong = Image.new("RGB", (400, 300), (200, 50, 50))
+        cleared = []
+
+        def expect(ok, what):
+            if not ok:
+                raise RecipeFailed(what)
+
+        ctx = SimpleNamespace(
+            profile={"notifications": {"accessible": {"application": "gnome-shell"}}},
+            geometry=lambda role: {"x": 40, "y": 40, "width": 300, "height": 220},
+            expect=expect,
+            note=lambda *_: None,
+        )
+        non_gnome = SimpleNamespace(
+            profile={"notifications": {"accessible": {"application": "plasmashell"}}},
+            geometry=lambda role: {"x": 40, "y": 40, "width": 300, "height": 220},
+            expect=expect,
+            note=lambda *_: None,
+        )
+        with patch.object(tray, "no_banner", side_effect=lambda c: cleared.append(c)), \
+                patch.object(tray.seen, "screen", return_value=screen):
+            tray._shows_window(ctx, screen.copy(), "desktop")
+            self.assertEqual(len(cleared), 1)
+            with self.assertRaisesRegex(RecipeFailed, "the picture shows the screen"):
+                tray._shows_window(ctx, wrong, "desktop")
+            self.assertEqual(len(cleared), 2)
+            tray._shows_window(non_gnome, screen.copy(), "desktop")
+            self.assertEqual(len(cleared), 2)
+
+    def test_menu_role_fallback_matches_sni_id_and_ignores_dock_labels(self):
+        dock = {"name": "put.gd", "role": "label", "rect": [0, 55, 40, 40], "visible": True, "showing": True}
+        panel = {"name": "putgd", "role": "menu", "rect": [1796, 0, 48, 32], "visible": True, "showing": True}
+        nodes = [dock, panel]
+        selector = {"name": "put.gd", "role": "menu", "application": "gnome-shell*"}
+        ctx = SimpleNamespace(
+            recipe=SimpleNamespace(name="tray.uploading_icon"),
+            tray=lambda: [{"id": "putgd", "title": "put.gd - Happy Holidays!"}],
+            note=lambda *_: None,
+            accessible=lambda q: [n for n in nodes if n["name"] == q["name"] and n["role"] == q["role"]],
+        )
+        found = tray._icon_rows(ctx, selector)
+        self.assertEqual(found, [panel])
+        self.assertEqual(selector["role"], "menu")
+
+        # Without the panel menu node, dock label must never be returned.
+        nodes.remove(panel)
+        selector2 = {"name": "put.gd", "role": "menu", "application": "gnome-shell*"}
+        self.assertEqual(tray._icon_rows(ctx, selector2), [])
 
 
 if __name__ == "__main__":

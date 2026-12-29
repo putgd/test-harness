@@ -416,10 +416,74 @@ p=Path(FOLDER)/NAME;t=p.with_suffix('.part')
 t.write_text(TEXT);t.replace(p)
 '''.replace("FOLDER", repr(self.folder)).replace("NAME", repr(name)).replace("TEXT", repr(json.dumps(value))))
 
+    def kwin_software_cursor(self):
+        """True on KWin older than 6.5 without a hardware cursor plane (software cursor is baked into region streams, #2831)."""
+        cached = getattr(self, "_kwin_sw_cursor", None)
+        if cached is not None:
+            return cached
+        if self.ctx.profile.get("compositor", {}).get("kind") != "kwin-script":
+            self._kwin_sw_cursor = False
+            return False
+        info = self.scope.python(
+            "try:\n"
+            "  from gi.repository import Gio\n"
+            "  print(Gio.bus_get_sync(Gio.BusType.SESSION).call_sync("
+            "'org.kde.KWin','/KWin','org.kde.KWin','supportInformation',None,None,0,5000,None).unpack()[0])\n"
+            "except Exception:\n"
+            "  pass\n"
+        )
+        ver = re.search(r"KWin version:\s*(\d+)\.(\d+)", info)
+        old = bool(ver) and (int(ver.group(1)), int(ver.group(2))) < (6, 5)
+        sw = bool(re.search(r"Name:\s*KWin::VirtualBackend\b", info))
+        self._kwin_sw_cursor = old and sw
+        return self._kwin_sw_cursor
+
+    def _beside_selection(self, near=None):
+        """A point over the page just beside the selection (nearest to NEAR), or None when the page has no room."""
+        if self.app in VIEWS:
+            return None
+        pw, ph = self.state()["size"]
+        s = self.spec
+        left, top, width, height = s["left"], s["top"], s["width"], s["height"]
+        candidates = [
+            (x, y) for x, y in (
+                (left - 64, top + height // 2),
+                (left + width + 64, top + height // 2),
+                (left + width // 2, top - 64),
+                (left + width // 2, top + height + 96),
+            )
+            if 48 <= x <= pw - 48 and 48 <= y <= ph - 48
+        ]
+        if not candidates:
+            return None
+        if near is not None:
+            return min(candidates, key=lambda pt: abs(pt[0] - near[0]) + abs(pt[1] - near[1]))
+        return candidates[0]
+
     def hand(self, *steps, limit=90, lost_is_fine=False, wait=True):
         """Let the person do STEPS while the capture is watched. Stops early when the outcome is decided."""
         self.plans += 1
         steps = [step for step in steps if step[0] not in self.numb]
+        if self.id and any(step[0] in ("scroll", "wheel", "touchpad", "arrows", "key") for step in steps) and self.kwin_software_cursor():
+            s = self.spec
+            left, top, right, bottom = s["left"], s["top"], s["left"] + s["width"], s["top"] + s["height"]
+            in_sel = lambda x, y: left - 40 <= x <= right + 40 and top - 40 <= y <= bottom + 40
+            pt = self.state().get("point")
+            beside = self._beside_selection(near=pt)
+            reason = "KWin before 6.5 paints its software cursor into region screencasts even with POINTER_HIDDEN, and this page has no room beside the selection"
+            moved = []
+            for step in steps:
+                if step[0] == "to" and in_sel(step[1], step[2]):
+                    if beside is None:
+                        raise RecipeBlocked(reason, issue=2831)
+                    moved.append(["to", beside[0], beside[1], *step[3:]])
+                else:
+                    moved.append(step)
+            if not any(step[0] == "to" for step in moved) and (not pt or in_sel(pt[0], pt[1])):
+                if beside is None:
+                    raise RecipeBlocked(reason, issue=2831)
+                moved.insert(0, ["to", beside[0], beside[1]])
+            steps = moved
         self.scope.python(f"from pathlib import Path\nPath({self.folder + '/halt'!r}).unlink(missing_ok=True)")
         self._put("hand.json", {"id": self.plans, "steps": steps})
         if not wait:

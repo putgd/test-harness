@@ -142,7 +142,7 @@ def neighbours_colour(image, panel, box):
     clock in the middle, the whole bar counts."""
     strip = image.convert('RGB')
     for near in (NEIGHBOURS, strip.width):
-        drawn = Counter()
+        drawn, neutral = Counter(), Counter()
         for left, right in ((max(panel[0], box[0] - near), box[0]), (box[2], min(panel[2], box[2] + near))):
             if right - left < 4:
                 continue
@@ -151,6 +151,10 @@ def neighbours_colour(image, panel, box):
             for count, colour in part.getcolors(part.width * part.height):
                 if max(abs(a - b) for a, b in zip(colour, bare)) >= 100:
                     drawn[colour] += count
+                    if max(colour) - min(colour) <= 40:
+                        neutral[colour] += count
+        if neutral:
+            return neutral.most_common(1)[0][0]
         if drawn:
             return drawn.most_common(1)[0][0]
     return None
