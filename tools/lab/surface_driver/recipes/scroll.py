@@ -1655,7 +1655,10 @@ def _judge_late_picture(s, label, body, view, state, *, expected_y):
     wrong = []
     if view.get("state") != "done" or view.get("endReason") != "done":
         wrong.append("it ended " + s.describe())
-    if any(view.get(k) for k in ("mismatched", "framesSkipped", "foundAgain", "orderUnsure", "truncated")):
+    # Mid-scroll placeholder recovery (#4105) skips the first changed frame and recovers on the next rigid step.
+    forbid = ("mismatched", "orderUnsure", "truncated") if label == "mid-scroll" else (
+        "mismatched", "framesSkipped", "foundAgain", "orderUnsure", "truncated")
+    if any(view.get(k) for k in forbid):
         wrong.append("unexpected skip, mismatch or warning")
     if view.get("state") == "done" and view.get("result"):
         saved = s.saved()

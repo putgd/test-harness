@@ -1342,6 +1342,14 @@ class DailyScrollCases(unittest.TestCase):
         s.saved.return_value = body.copy()
         scroll._judge_late_picture(s, "mid-scroll", body, view, state, expected_y=scroll.LATE_MAX)
 
+        # Clean mid-scroll placeholder recovery (#4105) skips one frame and still matches pixel for pixel.
+        recovered = {**view, "framesSkipped": 1, "foundAgain": 1}
+        s.view = recovered
+        scroll._judge_late_picture(s, "mid-scroll", body, recovered, state, expected_y=scroll.LATE_MAX)
+        with self.assertRaisesRegex(RecipeFailed, "unexpected skip, mismatch or warning"):
+            scroll._judge_late_picture(s, "at-rest", body, recovered, state, expected_y=scroll.LATE_MAX)
+        s.view = view
+
         grey = body.copy()
         grey.paste(scroll.LATE_PLACEHOLDER, (160, 1000, 260, 1100))
         s.saved.return_value = grey
