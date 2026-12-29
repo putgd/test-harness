@@ -329,13 +329,17 @@ def play(args):
         target = {'rect': list(args.output_rect), 'names': []}
     Gtk, Gdk, GLib = gtk3()
     display = Gdk.Display.get_default()
-    index = next((i for i in range(display.get_n_monitors())
-                  if list(geometry(display.get_monitor(i))) == target['rect']), None)
-    if index is None:
+    if display is None:
+        emit(ok=False, reason='no_display', rect=target['rect'])
+        return EXIT_UNCOVERED
+    matches = [i for i in range(display.get_n_monitors())
+               if list(geometry(display.get_monitor(i))) == target['rect']]
+    if not matches:
         emit(ok=False, reason='output_not_in_gtk3', rect=target['rect'])
         return EXIT_UNCOVERED
+    index = matches[0]
     if args.output_rect is not None:
-        target['names'] = [display.get_monitor(index).get_model() or '?']
+        target['names'] = [display.get_monitor(i).get_model() or '?' for i in matches]
     state = {'code': 0, 'covered': False, 'pipeline': None}
     window = Gtk.Window(title=args.title)
     window.set_decorated(False)

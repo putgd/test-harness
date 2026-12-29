@@ -118,12 +118,12 @@ def _play(scope, source):
     # launcher exits at once, so the player runs --detached. The copy keeps the name
     # cover_player.py, so a lock release check still sees one left behind.
     # GTK4 and GTK3 can give the same output different names. Pass the verified geometry.
-    output_rect=','.join(map(str, desktop['logical'][0]['rect']))
+    output_arg='--output-rect='+','.join(map(str, desktop['logical'][0]['rect']))
     code='''import os,sys
 fd=os.open(FIFO,os.O_RDWR)
 os.dup2(fd,0)
-os.execvp('python3',['python3',COVER,'play','--output-rect',RECT,'--pattern','--media-now','--video-size','640x320','--title','putgd synthetic fixture','--detached'])
-'''.replace('FIFO',repr(fifo)).replace('COVER',repr(scope.root+'/cover_player.py')).replace('RECT',repr(output_rect))
+os.execvp('python3',['python3',COVER,'play',OUTPUT,'--pattern','--media-now','--video-size','640x320','--title','putgd synthetic fixture','--detached'])
+'''.replace('FIFO',repr(fifo)).replace('COVER',repr(scope.root+'/cover_player.py')).replace('OUTPUT',repr(output_arg))
     player=scope.launch(['python3','-c',code],name='pattern',environment={'GTK_USE_PORTAL':'0'})
     def ready():
         result=scope.ctx.shell('cat '+shlex.quote(scope.root+'/pattern.log'))
