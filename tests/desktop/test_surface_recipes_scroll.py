@@ -1259,5 +1259,92 @@ class StoppedItself(unittest.TestCase):
         self.assertIsNone(self.issue("2026-12-23T01:40:31.149 scroll: auto-scroll handed the wheel back (pointer_unavailable)", self.STEP, self.PAUSED))
 
 
+class KWinSoftwareCursor(unittest.TestCase):
+    def _scroll(self, info="", *, compositor="kwin-script", app="usual", spec=None, point=None, size=(1920, 1080)):
+        ctx = SimpleNamespace(profile={"compositor": {"kind": compositor}} if compositor else {}, note=lambda *_: None)
+        scope = SimpleNamespace(ctx=ctx, python=MagicMock(return_value=info))
+        s = Scroll(scope)
+        s.app = app
+        s.folder = "/tmp/fake-scroll"
+        s.id = "op-1"
+        s.spec = spec or {"left": 200, "top": 120, "width": 1000, "height": 720}
+        s.state = lambda: {"size": list(size), "point": point}
+        s.poll = lambda: {"hand-done": {"id": s.plans}, "state": {"size": list(size), "point": point}}
+        return s
+
+    def test_kwin_software_cursor_detection(self):
+        for label, info, expected in (
+            ("6.3.6 virtual", "KWin version: 6.3.6\nOutput backend\nName: KWin::VirtualBackend\n", True),
+            ("6.5.0 virtual", "KWin version: 6.5.0\nOutput backend\nName: KWin::VirtualBackend\n", False),
+            ("6.6.7 virtual", "KWin version: 6.6.7\nOutput backend\nName: KWin::VirtualBackend\n", False),
+            ("6.3.6 drm", "KWin version: 6.3.6\nOutput backend\nName: KWin::DrmBackend\n", False),
+            ("empty", "", False),
+        ):
+            with self.subTest(label):
+                self.assertIs(self._scroll(info).kwin_software_cursor(), expected)
+        self.assertIs(self._scroll("KWin version: 6.3.6\nName: KWin::VirtualBackend\n", compositor="gnome").kwin_software_cursor(), False)
+
+    def test_hand_moves_inside_pointer_beside_selection_and_leaves_outside_alone(self):
+        info = "KWin version: 6.3.6\nName: KWin::VirtualBackend\n"
+        sent = []
+        s = self._scroll(info, point=[140, 480])
+        s._put = lambda name, value: sent.append((name, value))
+        s.hand(["to", 700, 480], ["scroll", "end", scroll_fixture.BURSTS])
+        self.assertEqual(sent[-1][1]["steps"][0], ["to", 136, 480])
+
+        # Pointer already beside selection on the right: no extra 'to' step added.
+        sent.clear()
+        s2 = self._scroll(info, point=[1264, 480])
+        s2._put = lambda name, value: sent.append((name, value))
+        s2.hand(["wheel", 5])
+        self.assertEqual(sent[-1][1]["steps"], [["wheel", 5]])
+
+    def test_hand_blocks_when_page_has_no_room_beside_selection(self):
+        info = "KWin version: 6.3.6\nName: KWin::VirtualBackend\n"
+        full = self._scroll(info, spec={"left": 0, "top": 0, "width": 1920, "height": 1080}, point=[700, 480])
+        with self.assertRaises(RecipeBlocked) as cm:
+            full.hand(["scroll", "end", scroll_fixture.BURSTS])
+        self.assertEqual(cm.exception.issue, 2831)
+
+        gtk = self._scroll(info, app="gtk", point=[700, 480])
+        with self.assertRaises(RecipeBlocked) as cm:
+            gtk.hand(["to", 700, 480], ["scroll", "end", scroll_fixture.BURSTS])
+        self.assertEqual(cm.exception.issue, 2831)
+
+    def test_sticky_verifies_by_hand_before_blocking_auto_scroll_on_old_kwin(self):
+        import contextlib
+
+        def make_ctx(sw_cursor, by_hand_error=""):
+            notes, calls = [], []
+            s = SimpleNamespace(
+                open=lambda **kw: None,
+                again=lambda: None,
+                kwin_software_cursor=lambda: sw_cursor,
+                whole_page=lambda driver: calls.append(driver) or (by_hand_error if driver == "user" else ""),
+                due=contextlib.nullcontext,
+                expect_all=MagicMock(side_effect=lambda out, known=None: (_ for _ in ()).throw(RecipeFailed(f"failed known={known}")) if any(out.values()) else None),
+            )
+            return SimpleNamespace(broken=False, fixture=lambda name: s, note=notes.append), s, notes, calls
+
+        # Failing by hand still fails with known=2819.
+        ctx, s, notes, calls = make_ctx(True, by_hand_error="bars torn")
+        with self.assertRaisesRegex(RecipeFailed, "known=2819"):
+            scroll.sticky(ctx)
+        self.assertEqual(calls, ["user"])
+
+        # Passing by hand notes the pass and raises RecipeBlocked for auto-scroll.
+        ctx, s, notes, calls = make_ctx(True, by_hand_error="")
+        with self.assertRaises(RecipeBlocked) as cm:
+            scroll.sticky(ctx)
+        self.assertEqual(cm.exception.issue, 2831)
+        self.assertEqual(calls, ["user"])
+        self.assertTrue(any("by hand" in n for n in notes))
+
+        # Non-software-cursor desktops still run both by hand and auto-scroll.
+        ctx, s, notes, calls = make_ctx(False, by_hand_error="")
+        scroll.sticky(ctx)
+        self.assertEqual(calls, ["user", "putgd"])
+
+
 if __name__ == "__main__":
     unittest.main()

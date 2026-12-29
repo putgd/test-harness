@@ -206,6 +206,15 @@ def sticky(ctx):
     s.open(header=40, footer=40)
     outcomes = {}
     for name, driver in HANDS.items():
+        if driver == "putgd" and s.kwin_software_cursor():
+            if any(outcomes.values()):
+                with s.due():
+                    s.expect_all(outcomes, known=2819)
+            ctx.note("by hand sticky capture passed before blocking auto-scroll on KWin < 6.5 software cursor")
+            raise RecipeBlocked(
+                "KWin before 6.5 without a hardware cursor paints put.gd's auto-scroll pointer into region screencasts over the sticky footer",
+                issue=2831,
+            )
         outcomes[name] = s.whole_page(driver)
         s.again()
     with s.due():

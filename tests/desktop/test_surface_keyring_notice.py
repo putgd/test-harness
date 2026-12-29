@@ -585,20 +585,22 @@ class ChecksJob(unittest.TestCase):
                     checks.guard(self.run, self.target)
             seed.assert_not_called()
 
-            self.run.desktop = self.target.info['profile'] = 'fedora-gnome-wayland'
-            batch = dict(profile=self.run.desktop, recipes='settings.about_details,history.categories',
-                         gpu='amd', collectionSeconds=300, red=False)
-            path = '/lab-test/settings.json'
-            files[path] = json.dumps(batch)
-            exists.side_effect = None
-            exists.return_value = False
-            checks.guard(self.run, self.target, history=True)
-            seed.assert_called_once()
-            self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target)
-            for names in ('*', 'history.first_launch', 'history.categories,other.live',
-                          'history.categories,' + checks.RECIPE):
-                files[path] = json.dumps(dict(batch, recipes=names))
-                self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
+            for desktop in ('fedora-gnome-wayland', 'kubuntu-kde-wayland'):
+                seed.reset_mock()
+                self.run.desktop = self.target.info['profile'] = desktop
+                batch = dict(profile=self.run.desktop, recipes='settings.about_details,history.categories',
+                             gpu='amd', collectionSeconds=300, red=False)
+                path = '/lab-test/settings.json'
+                files[path] = json.dumps(batch)
+                exists.side_effect = None
+                exists.return_value = False
+                checks.guard(self.run, self.target, history=True)
+                seed.assert_called_once()
+                self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target)
+                for names in ('*', 'history.first_launch', 'history.categories,other.live',
+                              'history.categories,' + checks.RECIPE):
+                    files[path] = json.dumps(dict(batch, recipes=names))
+                    self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
 
     def test_provider_mounts_refused_before_reading_a_keyring(self):
         for path in ('/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',
