@@ -1324,7 +1324,7 @@ class KWinSoftwareCursor(unittest.TestCase):
                 due=contextlib.nullcontext,
                 expect_all=MagicMock(side_effect=lambda out, known=None: (_ for _ in ()).throw(RecipeFailed(f"failed known={known}")) if any(out.values()) else None),
             )
-            return SimpleNamespace(fixture=lambda name: s, note=notes.append), s, notes, calls
+            return SimpleNamespace(broken=False, fixture=lambda name: s, note=notes.append), s, notes, calls
 
         # Failing by hand still fails with known=2819.
         ctx, s, notes, calls = make_ctx(True, by_hand_error="bars torn")
