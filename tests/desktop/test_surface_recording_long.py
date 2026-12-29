@@ -156,7 +156,7 @@ class TheLibraries(unittest.TestCase):
 
 class TheBackgroundWork(unittest.TestCase):
     def test_it_ends_by_itself_and_its_processor_time_is_read(self):
-        with subprocess.Popen([sys.executable, '-c', recording_long.WORK, '1.5']) as work:
+        with subprocess.Popen([sys.executable, '-c', recording_long.WORK, '5']) as work:
             one = {'pid': work.pid, 'start': Path('/proc/%d/stat' % work.pid).read_text().rsplit(') ', 1)[1].split()[19]}
             time.sleep(1)
             during = self.machine(one)

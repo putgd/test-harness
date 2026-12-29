@@ -14,6 +14,7 @@ import sys
 import textwrap
 import time
 from types import SimpleNamespace
+import uuid
 
 import pytest
 
@@ -111,6 +112,9 @@ STUB = "import os, sys\nsys.argv.insert(1, os.environ['HOME'] + '/state')\n" + S
     else:
         raise SystemExit(proton.main())
 ''')
+
+# The guard looks for a session's tools among all processes, so another run of these tests needs another name.
+SESSION = 'map-suite-' + uuid.uuid4().hex[:12]
 
 # `lend`, `recover` and `check` as they look from outside. BAD: where the way back ends.
 TOOL = '''
@@ -222,7 +226,7 @@ def test_two_checks_share_one_loan(start, tmp_path):
 @pytest.mark.parametrize('end, bad', [*((end, bad) for end in ('time', 'stop', 'killed') for bad in ('', 'stop recover')),
                                       *(('by itself', bad) for bad in ('stop', 'stop recover', 'return recover', 'receipt'))])
 def test_the_guest_stays_as_it_is_unless_the_session_came_back(start, tmp_path, end, bad):
-    more = dict(BAD=bad, CHECK='0' if end == 'by itself' else '40', LIFE='6' if end == 'time' else '60')
+    more = dict(BAD=bad, CHECK='0' if end == 'by itself' else '40', LIFE='15' if end == 'time' else '60')     # on a busy machine the check begins only after seconds
     if end in ('by itself', 'time'):
         said, code = start(**more)
     else:
@@ -390,7 +394,7 @@ def pending_tool(tmp_path, action):
         if not select.select([sys.stdin], [], [], 20)[0] or sys.stdin.read(1) != 'x':
             sys.exit(1)
     '''))
-    with runs(str(script), action, '--session', 'map-suite-1', stdin=subprocess.PIPE) as tool:
+    with runs(str(script), action, '--session', SESSION, stdin=subprocess.PIPE) as tool:
         with tool.stdin:
             yield tool
 
@@ -412,7 +416,7 @@ def finish_on_wait(monkeypatch, tool, finish=None):
 @pytest.mark.parametrize('action', ['check', 'recover'])
 def test_a_tool_that_nobody_noted_is_waited_for_and_not_started_twice(tmp_path, monkeypatch, action):
     """Whoever started it died before it could write that down."""
-    loan = dict(run=str(tmp_path / 'm1234567'), session='map-suite-1')
+    loan = dict(run=str(tmp_path / 'm1234567'), session=SESSION)
     guest.nightly.save(tmp_path / proton.LOAN, loan)
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setattr(proton, 'lending', lambda *_: False)
@@ -824,12 +828,12 @@ def test_only_a_check_that_sent_something_can_have_left_a_link(tmp_path, capsys)
 def lock(tmp_path, monkeypatch):
     """The Proton lock as this run holds it, and the run's note."""
     from tools.lab import desktop_lock
-    held = dict(lock=dict(session='map-suite-1'), blocked='', released=[])
+    held = dict(lock=dict(session=SESSION), blocked='', released=[])
     monkeypatch.setattr(desktop_lock, 'Desktop', lambda *_, **__: SimpleNamespace(
         status=lambda: held, release=lambda session, verified_clean: held['released'].append(session) or held.update(lock=None)))
     monkeypatch.setattr(guard, 'machine', lambda: 'd69')
     monkeypatch.setattr(proton, 'home', lambda *_: True)
-    guest.nightly.save(tmp_path / proton.LOAN, dict(run=str(tmp_path / 'm1234567'), red=str(tmp_path / 'red'), session='map-suite-1'))
+    guest.nightly.save(tmp_path / proton.LOAN, dict(run=str(tmp_path / 'm1234567'), red=str(tmp_path / 'red'), session=SESSION))
     return held
 
 
@@ -859,7 +863,7 @@ def test_the_lock_waits_for_every_tool_of_this_run(tmp_path, lock, taken, monkey
         assert not lock['released'] and 'still works' in proton.note(tmp_path)[1]['lock']
         finish_on_wait(monkeypatch, tool)
         proton.free_lock(tmp_path, None)        # however long that takes
-        assert tool.returncode == 0 and lock['released'] == ['map-suite-1'] * taken and proton.note(tmp_path)[1]['lock'] == 'free'
+        assert tool.returncode == 0 and lock['released'] == [SESSION] * taken and proton.note(tmp_path)[1]['lock'] == 'free'
 
 
 @pytest.mark.parametrize('ours', [True, False])
@@ -876,7 +880,7 @@ def test_a_sweep_that_hangs_keeps_our_lock_and_nothing_else(tmp_path, lock, ours
             assert ('a sweep of old links still runs' in capsys.readouterr().out) == ours
         lock['blocked'] = says(sweep)
     proton.bring_home(tmp_path, 'go-home')     # the sweep has ended
-    assert lock['released'] == ['map-suite-1'] * ours and proton.note(tmp_path)[1]['lock'] == 'free'
+    assert lock['released'] == [SESSION] * ours and proton.note(tmp_path)[1]['lock'] == 'free'
 
 
 # How the network is when the clean-up begins, and what the step that mends it does.
@@ -1074,7 +1078,7 @@ def test_no_check_starts_without_time_and_the_links_are_seen_to_all_the_same(tmp
 def test_a_guest_that_is_still_being_started_is_not_called_gone(tmp_path, monkeypatch):
     run = tmp_path / 'm1234567'
     monkeypatch.setattr(proton, 'home', lambda *_: True)
-    guest.nightly.save(tmp_path / proton.LOAN, dict(run=str(run), red='r', session='map-suite-1'))
+    guest.nightly.save(tmp_path / proton.LOAN, dict(run=str(run), red='r', session=SESSION))
     running = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', 'launch', '--run', str(run)])
     try:
         assert proton.retire(tmp_path, .3) == 1 and (tmp_path / proton.KEPT).exists() and not proton.note(tmp_path)[1]['home']
