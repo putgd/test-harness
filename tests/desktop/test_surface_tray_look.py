@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tools.lab import record_run  # noqa: E402
+from tools.lab import cover_player, record_run  # noqa: E402
 from tools.lab.surface_driver import probe, tray_pixels  # noqa: E402
 from tools.lab.surface_driver.api import Context  # noqa: E402
 from tools.lab.surface_driver.fixtures import recordings  # noqa: E402
@@ -617,6 +617,31 @@ class RecordingStoppedBanner(unittest.TestCase):
             scope.ctx.shell.return_value = report([1, 0, 1200, 800])
             with self.assertRaisesRegex(RecipeBlocked, 'first logical head'):
                 recordings.pattern(scope)
+
+    def test_player_passes_negative_monitor_geometry_as_one_argument(self):
+        scope = Mock(root='/private')
+        rect = [-1200, 0, 1200, 800]
+        scope.ctx.wait.return_value = dict(rect=rect, began=None)
+        desktop = dict(logical=[dict(rect=rect, names=['screen'])], record_helper='putgd-record')
+        with patch.object(recordings, 'desktop_contract', return_value=desktop):
+            recordings._play(scope, '')
+        option = '--output-rect=-1200,0,1200,800'
+        self.assertIn(repr(option), scope.launch.call_args.args[0][-1])
+        with patch.object(cover_player, 'play', return_value=0) as play:
+            self.assertEqual(cover_player.main(['play', option]), 0)
+        self.assertEqual(play.call_args.args[0].output_rect, rect)
+
+    def test_player_with_verified_geometry_checks_the_gtk3_display_directly(self):
+        no_monitors = Mock(get_n_monitors=Mock(return_value=0))
+        for available, reason in ((None, 'no_display'), (no_monitors, 'output_not_in_gtk3')):
+            gdk = SimpleNamespace(Display=Mock(get_default=Mock(return_value=available)))
+            with self.subTest(reason=reason), \
+                 patch.object(cover_player, 'session_monitors') as probe, \
+                 patch.object(cover_player, 'gtk3', return_value=(None, gdk, None)), \
+                 patch.object(cover_player, 'emit') as emit:
+                self.assertEqual(cover_player.main(['play', '--output-rect=0,0,1200,800']), cover_player.EXIT_UNCOVERED)
+                probe.assert_not_called()
+                emit.assert_called_once_with(ok=False, reason=reason, rect=[0, 0, 1200, 800])
 
     def test_no_recording_of_an_unproven_window(self):
         changed = [dict(pid=99), dict(start='124'), dict(fullscreen=True), dict(viewable=False),
