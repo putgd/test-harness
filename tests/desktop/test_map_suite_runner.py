@@ -31,6 +31,87 @@ from tools.lab.surface_map import automated  # noqa: E402
 COMMIT = 'b1a45d2eb0b22da9b4b5c2067f5098c54309cdd2'
 
 
+class PrivatePackage(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.mounted = self.base / 'mounted'
+        self.mounted.mkdir()
+        self.tag = 'private-' + COMMIT
+        self.tree = 'a' * 40
+        self.build = dict(gitCommit=COMMIT, gitTree=self.tree, dirty=False)
+        catalog = self.base / 'builds' / self.tag / 'catalog'
+        catalog.mkdir(parents=True)
+        (catalog / 'manifest.json').write_text(json.dumps(dict(build=self.build)))
+        self.installed = self.base / 'installed.json'
+        for path in (self.installed, self.mounted / 'build-info.json'):
+            path.write_text(json.dumps(self.build))
+        self.enterContext(mock.patch.multiple(suite, BASE=self.base, HOME=self.base))
+        self.enterContext(mock.patch.object(suite.desktop_lock, 'in_container', return_value=True))
+
+    def pack(self, name):
+        package = self.mounted / name
+        package.write_bytes(b'package')
+        (self.mounted / 'SHA256SUMS').write_text(f'{suite.nightly.digest(package)}  {name}\n')
+        return package
+
+    def source(self, target):
+        return dict(kind='commit', head=COMMIT, commit=COMMIT, tree=self.tree,
+                    dirty=False, harness='b' * 40, package=target)
+
+    def test_arch_retains_its_real_identity_and_package_checksum(self):
+        package = self.pack('putgd-dev-1-x86_64.pkg.tar.zst')
+        (self.mounted / 'other.zst').touch()
+        asset = 'archlinux-x86_64.pkg.tar.zst'
+        kept, commit = suite.package_for(self.tag, asset, self.source('archlinux'),
+                                         mounted=self.mounted, installed=self.installed)
+        self.assertEqual((kept.name, kept.read_bytes(), commit), (package.name, package.read_bytes(), COMMIT))
+        package.write_bytes(b'changed')
+        with self.assertRaisesRegex(CouldntRun, 'checksum mismatch'):
+            suite.package_for(self.tag, asset, self.source('archlinux'), mounted=self.mounted, installed=self.installed)
+
+    def test_arch_cannot_take_a_deb_asset(self):
+        self.pack('putgd-dev-1-x86_64.pkg.tar.zst')
+        with self.assertRaisesRegex(CouldntRun, 'requested native package'):
+            suite.package_for(self.tag, 'archlinux-x86_64.deb', self.source('archlinux'),
+                              mounted=self.mounted, installed=self.installed)
+
+    def test_appimage_checks_the_copy_used_at_login(self):
+        package = self.pack('putgd-dev-x86_64.AppImage')
+        installed = self.base / '.local/bin/putgd.AppImage'
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(b'different')
+        args = (self.tag, suite.APPIMAGE, self.source('appimage'))
+        with self.assertRaisesRegex(CouldntRun, 'installed AppImage differs'):
+            suite.package_for(*args, mounted=self.mounted)
+        installed.write_bytes(package.read_bytes())
+        kept, _ = suite.package_for(*args, mounted=self.mounted)
+        self.assertEqual(kept.read_bytes(), package.read_bytes())
+
+    def test_appimage_must_contain_its_own_valid_build_info(self):
+        image = self.base / 'appimage'
+        info = image / 'usr/share/putgd/build-info.json'
+        info.parent.mkdir(parents=True)
+        for contents in (None, 'invalid JSON', json.dumps(dict(self.build, gitCommit='c' * 40))):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    info.write_text(contents)
+                with self.assertRaisesRegex(CouldntRun, 'AppImage build identity differs'):
+                    suite.verify_appimage_build(image, self.installed)
+        info.unlink()
+        info.symlink_to(self.installed)
+        with self.assertRaisesRegex(CouldntRun, 'AppImage build identity differs'):
+            suite.verify_appimage_build(image, self.installed)
+        info.unlink()
+        info.write_text(json.dumps(self.build))
+        suite.verify_appimage_build(image, self.installed)
+
+    def test_inventory_still_rejects_arch_and_appimage(self):
+        for target, asset in [('archlinux', 'archlinux-x86_64.pkg.tar.zst'), ('appimage', suite.APPIMAGE)]:
+            with self.subTest(target=target), self.assertRaisesRegex(CouldntRun, 'requested native package'):
+                suite.private_package(self.tag, asset, self.source(target), self.mounted, self.installed,
+                                      inventory_plan={})
+
+
 class ContainerLogin(unittest.TestCase):
     def test_nixos_plasma_reads_the_wrapped_shells_session(self):
         def pgrep(command, **kwargs):
