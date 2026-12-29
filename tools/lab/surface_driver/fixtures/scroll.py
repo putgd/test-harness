@@ -127,6 +127,10 @@ class Scroll:
         self.scope.python("from pathlib import Path\nfor name in ('state','address','command'):"
                           f"(Path({self.folder!r})/(name+'.json')).unlink(missing_ok=True)")
         self.app, self.spec, self.id, self.commands, self.shown = app, {**self.spec, **spec}, None, 0, self.shown + 1
+        if html := self.spec.get("html"):
+            if Path(html).name != html or not (HERE / html).is_file():
+                raise RecipeBlocked(f"unknown scroll fixture page {html!r}")
+            self.scope.write(f"{self.folder}/{html}", (HERE / html).read_bytes())
         argv = ["python3", self.folder + "/scroll_host.py", app if app in VIEWS else "page", self.folder, json.dumps(self.spec)]
         self.windows = [self.scope.launch(self._native(argv) if app in VIEWS else argv, name=f"page{self.shown}")]
         if app not in VIEWS:

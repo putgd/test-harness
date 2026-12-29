@@ -412,6 +412,23 @@ class SuitePlanTests(unittest.TestCase):
         rows = planner._rotation({'a': ['one', 'two'], 'b': ['one', 'two', 'three']}, same, 2)
         self.assertEqual(rows['b'][1][-1], 'three')
 
+    def test_daily_scrolling_cases_enter_the_local_rotation(self):
+        cases = {
+            'scroll.done_back_up': 'scroll.done-back-up',
+            'scroll.done_after_auto': 'scroll.done-after-auto',
+            'scroll.late_picture_mid_scroll': 'scroll.late-picture-mid-scroll',
+            'scroll.late_picture_at_rest': 'scroll.late-picture-at-rest',
+            'scroll.chat_sidebar': 'scroll.chat-sidebar',
+        }
+        for desktop in ('kubuntu-kde-wayland', 'fedora-gnome-wayland', 'fedora45-gnome-wayland'):
+            pool = set(planner._pool(desktop))
+            rows = {r['id']: r for r in planner.inventory(desktop)['recipes']}
+            for name, key in cases.items():
+                self.assertIn(name, pool, (desktop, name))
+                self.assertEqual(rows[name]['checks'], [key])
+                self.assertEqual(rows[name]['interactions'], [])
+                self.assertEqual(rows[name]['destinations'], ['local'])
+
     def test_json_cli(self):
         out = StringIO()
         with redirect_stdout(out):

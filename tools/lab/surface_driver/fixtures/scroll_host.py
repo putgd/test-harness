@@ -125,6 +125,9 @@ def serve_page(folder, spec):
     if spec.get("chat"):
         route = "/chat.html?ruler&n=240"
         body = (folder / "chat.html").read_bytes()
+    elif spec.get("html"):
+        route = "/"
+        body = (folder / spec["html"]).read_bytes()
     else:
         route = "/"
         body = copied_html(spec["copy"]) if spec.get("copy") else page_html(spec)
