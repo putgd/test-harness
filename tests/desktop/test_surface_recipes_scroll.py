@@ -1282,31 +1282,31 @@ class DailyScrollCases(unittest.TestCase):
 
     def test_done_back_up_passes_at_done_height_and_fails_on_longer_picture(self):
         ctx, s, _ = self._ctx_and_scroll()
-        s.state.side_effect = [{"y": 1520}, {"y": 620}, {"y": 620}]
-        s.look.side_effect = [{"height": 2240}, {"height": 1340}]
+        s.state.side_effect = [{"y": 1120}, {"y": 460}, {"y": 460}]
+        s.look.side_effect = [{"height": 1840}, {"height": 1180}]
         s.view = {"state": "done", "endReason": "done", "truncated": False, "result": {"sha256": "a"}}
-        s.saved.return_value = Image.new("RGB", (1000, 1340))
+        s.saved.return_value = Image.new("RGB", (1000, 1180))
         s.read.return_value = SimpleNamespace(problems=[])
         with patch.object(scroll.time, "sleep"):
             scroll.done_back_up(ctx)
-        s.read.assert_called_once_with(s.saved.return_value, height=1340)
+        s.read.assert_called_once_with(s.saved.return_value, height=1180)
 
         # Nightly before #3995 kept the farthest height instead of the position at Done.
         ctx, s, _ = self._ctx_and_scroll()
-        s.state.side_effect = [{"y": 1520}, {"y": 620}, {"y": 620}]
-        s.look.side_effect = [{"height": 2240}, {"height": 2240}]
+        s.state.side_effect = [{"y": 1120}, {"y": 460}, {"y": 460}]
+        s.look.side_effect = [{"height": 1840}, {"height": 1840}]
         s.view = {"state": "done", "endReason": "done", "truncated": False, "result": {"sha256": "a"}}
-        s.saved.return_value = Image.new("RGB", (1000, 2240))
-        s.read.return_value = SimpleNamespace(problems=["it is 2240 px tall instead of 1340"])
-        with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeFailed, "2240 px tall instead of 1340"):
+        s.saved.return_value = Image.new("RGB", (1000, 1840))
+        s.read.return_value = SimpleNamespace(problems=["it is 1840 px tall instead of 1180"])
+        with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeFailed, "1840 px tall instead of 1180"):
             scroll.done_back_up(ctx)
 
     def test_done_back_up_blocks_only_while_capturing_and_fails_when_capture_ended_or_lost(self):
         ctx, s, _ = self._ctx_and_scroll()
-        s.state.side_effect = [{"y": 1520}, {"y": 1500}]
-        s.look.side_effect = [{"state": "capturing", "activity": "following", "height": 2240},
-                              {"state": "capturing", "activity": "following", "height": 2220},
-                              {"state": "capturing", "activity": "following", "height": 2220}]
+        s.state.side_effect = [{"y": 1120}, {"y": 1100}]
+        s.look.side_effect = [{"state": "capturing", "activity": "following", "height": 1840},
+                              {"state": "capturing", "activity": "following", "height": 1820},
+                              {"state": "capturing", "activity": "following", "height": 1820}]
         with patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeBlocked, "did not back up"):
             scroll.done_back_up(ctx)
 
@@ -1320,9 +1320,9 @@ class DailyScrollCases(unittest.TestCase):
 
     def test_finish_here_blocks_when_page_drifts_before_done(self):
         ctx, s, _ = self._ctx_and_scroll()
-        s.state.return_value = {"y": 660}
-        with self.assertRaisesRegex(RecipeBlocked, "moved between reading 620 px and Done .660 px"):
-            scroll._finish_here(s, "drift", bottom=620, shown=1340)
+        s.state.return_value = {"y": 500}
+        with self.assertRaisesRegex(RecipeBlocked, "moved between reading 460 px and Done .500 px"):
+            scroll._finish_here(s, "drift", bottom=460, shown=1180)
 
     def test_done_after_auto_blocks_when_auto_scroll_did_not_pass_threshold(self):
         ctx, s, _ = self._ctx_and_scroll()
@@ -1337,13 +1337,13 @@ class DailyScrollCases(unittest.TestCase):
         body.paste((25, 90, 118), scroll.LATE_BOX)
         view = {"state": "done", "endReason": "done", "framesSkipped": 0, "mismatched": 0,
                 "foundAgain": 0, "orderUnsure": 0, "truncated": False, "result": {"sha256": "a"}}
-        state = {"y": scroll.LATE_MAX, "decoded": True, "yAt": 260, "wheels": 12}
+        state = {"y": scroll.LATE_MAX, "decoded": True, "yAt": 210, "wheels": 10}
         s.view = view
         s.saved.return_value = body.copy()
         scroll._judge_late_picture(s, "mid-scroll", body, view, state, expected_y=scroll.LATE_MAX)
 
         grey = body.copy()
-        grey.paste(scroll.LATE_PLACEHOLDER, (200, 1500, 300, 1600))
+        grey.paste(scroll.LATE_PLACEHOLDER, (160, 1000, 260, 1100))
         s.saved.return_value = grey
         with self.assertRaisesRegex(RecipeFailed, "10000 wrong pixels in late picture .10000 placeholder"):
             scroll._judge_late_picture(s, "mid-scroll", body, view, state, expected_y=scroll.LATE_MAX)
@@ -1353,7 +1353,7 @@ class DailyScrollCases(unittest.TestCase):
         body = Image.new("RGB", (scroll.LATE_VIEW[2], scroll.LATE_HEIGHT), (255, 255, 255))
         s.open.return_value = {"dpr": 1, "focus": True, "max": scroll.LATE_MAX, "size": [1920, 1080]}
         s.page.return_value = {"y": 0, "decoded": False, "focus": True}
-        s.state.return_value = {"y": scroll.LATE_MAX, "decoded": True, "yAt": -600, "wheels": 12}
+        s.state.return_value = {"y": scroll.LATE_MAX, "decoded": True, "yAt": -600, "wheels": 10}
         s.look.return_value = {"state": "capturing", "activity": "following"}
         with patch.object(scroll, "_late_picture_reference", return_value=body), \
                 patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeBlocked, "while visible"):
@@ -1371,18 +1371,22 @@ class DailyScrollCases(unittest.TestCase):
         s.open.return_value = {"dpr": 1, "focus": True, "max": scroll.CHAT_MAX, "size": [1920, 1080]}
         s.view = {"state": "done", "endReason": "done", "truncated": False, "framesSkipped": 0, "result": {"sha256": "a"}}
         s.finish.return_value = s.view
-        s.state.return_value = {"y": scroll.CHAT_MAX, "wheels": 10, "frame": 2}
+        s.state.side_effect = [{"frame": 2}, {"y": scroll.CHAT_MAX, "wheels": 10, "frame": 4},
+                               {"y": scroll.CHAT_MAX, "wheels": 10, "frame": 4}]
         s.saved.return_value = saved
         with patch.object(scroll, "_chat_reference", return_value=body), \
-                patch.object(scroll, "_chat_frame", side_effect=[body.crop((scroll.CHAT_SPLIT, 0, width, height)), frame2]), \
+                patch.object(scroll, "_chat_frame", side_effect=[frame2]) as chat_frame, \
                 patch.object(scroll.time, "sleep"):
             scroll.chat_sidebar(ctx)
+        chat_frame.assert_called_once_with(s, body, 2)
 
         smeared = saved.copy()
         smeared.paste(scroll.CHAT_BADGE, (scroll.CHAT_SPLIT + 13, 1200, scroll.CHAT_SPLIT + 29, 1216))
         s.saved.return_value = smeared
+        s.state.side_effect = [{"frame": 2}, {"y": scroll.CHAT_MAX, "wheels": 10, "frame": 4},
+                               {"y": scroll.CHAT_MAX, "wheels": 10, "frame": 4}]
         with patch.object(scroll, "_chat_reference", return_value=body), \
-                patch.object(scroll, "_chat_frame", side_effect=[body.crop((scroll.CHAT_SPLIT, 0, width, height)), frame2]), \
+                patch.object(scroll, "_chat_frame", side_effect=[frame2]), \
                 patch.object(scroll.time, "sleep"), self.assertRaisesRegex(RecipeFailed, '"rest": 256'):
             scroll.chat_sidebar(ctx)
 

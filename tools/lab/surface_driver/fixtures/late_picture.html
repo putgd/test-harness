@@ -1,33 +1,33 @@
 <!doctype html><meta charset=utf-8><style>
 html,body{margin:0;background:#c219a0}
-main{position:absolute;left:120px;top:90px;width:1680px;height:892px;overflow-y:auto;scrollbar-width:none;overflow-anchor:none;background:white}
+main{position:absolute;left:120px;top:90px;width:1280px;height:800px;overflow-y:auto;scrollbar-width:none;overflow-anchor:none;background:white}
 main::-webkit-scrollbar{display:none}
 canvas{display:block}
-#media{position:absolute;left:160px;top:1480px;width:1360px;height:480px;background:#ccc}
-</style><main><canvas width=1680 height=3600></canvas><div id="media"></div></main>
+#media{position:absolute;left:120px;top:980px;width:1040px;height:440px;background:#ccc}
+</style><main><canvas width=1280 height=2300></canvas><div id="media"></div></main>
 <script>
 const m=document.querySelector('main'), g=document.querySelector('canvas').getContext('2d'), box=document.querySelector('#media');
-g.fillStyle='white';g.fillRect(0,0,1680,3600);
-for(let y=0;y<3600;y+=40){
- if(y>=1480&&y<1960)continue;
+g.fillStyle='white';g.fillRect(0,0,1280,2300);
+for(let y=0;y<2300;y+=40){
+ if(y>=980&&y<1420)continue;
  const k=y/40;
  g.fillStyle='#263650';g.font='18px sans-serif';
- g.fillText('Sound field   /   sample '+ k +'     \u2022     Listening point '+ (k*7919%65521),160,y+26);
- for(let j=0;j<20;j++){
+ g.fillText('Sound field   /   sample '+ k +'     \u2022     Listening point '+ (k*7919%65521),80,y+26);
+ for(let j=0;j<14;j++){
    const h=4+(k*53+j*97+k*j)%26;g.fillStyle=['#195a76','#448982','#dd8a54'][(k+j)%3];
-   g.fillRect(680+j*28,y+18-(h>>1),20,h);
+   g.fillRect(520+j*28,y+18-(h>>1),20,h);
  }
- for(let b=0;b<8;b++){g.fillStyle=k>>b&1?'#14345a':'#d7e4e8';g.fillRect(1380+16*b,y+4,12,30)}
+ for(let b=0;b<8;b++){g.fillStyle=k>>b&1?'#14345a':'#d7e4e8';g.fillRect(1060+16*b,y+4,12,30)}
 }
-const src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="480"><rect width="1360" height="480" fill="#195a76"/><circle cx="860" cy="170" r="120" fill="#f5bb59"/><path fill="#469284" d="M0 310L385 80L712 360L1180 170L1360 300V480H0Z"/><path fill="#183659" d="M0 220L610 420L1060 345L1360 250V480H0Z"/></svg>');
+const src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="440"><rect width="1040" height="440" fill="#195a76"/><circle cx="660" cy="155" r="105" fill="#f5bb59"/><path fill="#469284" d="M0 285L295 74L544 330L902 156L1040 275V440H0Z"/><path fill="#183659" d="M0 202L466 385L810 316L1040 230V440H0Z"/></svg>');
 let yAt=null, limit=0, seen=0, wheels=0, clicks=0, busy=false, decoded=false, point=null, still=true, same=0, place=0;
 function look(){if(m.scrollTop===place)same++;else{same=0;place=m.scrollTop}still=same>2;if(!still)requestAnimationFrame(look)}
 function moving(){same=0;if(still){still=false;requestAnimationFrame(look)}}
 function load(){
- yAt=1480-m.scrollTop;
+ yAt=980-m.scrollTop;
  const p=new Image();p.onload=()=>{decoded=true;tell()};p.src=src;box.appendChild(p);
 }
-m.addEventListener('scroll',()=>{moving();if(yAt===null&&1480-m.scrollTop<=limit)load()},{passive:true});
+m.addEventListener('scroll',()=>{moving();if(yAt===null&&980-m.scrollTop<=limit)load()},{passive:true});
 m.addEventListener('wheel',()=>{wheels++;moving()},{passive:true});
 addEventListener('mousemove',e=>{point=[e.clientX,e.clientY]},{passive:true});
 addEventListener('mousedown',()=>{clicks++},true);
@@ -39,7 +39,7 @@ setInterval(tell,70);
 new EventSource('/commands').onmessage=e=>{
  const c=JSON.parse(e.data);if(c.id<=seen)return;
  if(c.do==='reset'){m.scrollTop=0;place=0;same=3;still=true;box.replaceChildren();limit=c.limit;box.style.background='#ccc';yAt=null;decoded=false;wheels=0}
- if(c.do==='top'){m.scrollTop=c.y;place=m.scrollTop;same=3;still=true}
+ if(c.do==='top'){m.scrollTop=c.y;place=c.y;same=3;still=true}
  if(c.do==='load'&&yAt===null)load();
  if(c.do==='blank'){m.style.opacity=c.on?0:''}
  requestAnimationFrame(()=>requestAnimationFrame(()=>{seen=c.id;tell()}));
