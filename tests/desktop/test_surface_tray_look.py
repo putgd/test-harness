@@ -629,7 +629,7 @@ class RecordingStoppedBanner(unittest.TestCase):
         self.assertIn(repr(option), scope.launch.call_args.args[0][-1])
         with patch.object(cover_player, 'play', return_value=0) as play:
             self.assertEqual(cover_player.main(['play', option]), 0)
-        self.assertEqual(play.call_args.args[0].output_rect, tuple(rect))
+        self.assertEqual(play.call_args.args[0].output_rect, rect)
 
     def test_player_with_verified_geometry_checks_the_gtk3_display_directly(self):
         no_monitors = Mock(get_n_monitors=Mock(return_value=0))
