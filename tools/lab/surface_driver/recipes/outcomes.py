@@ -1491,10 +1491,12 @@ def _lane_tray_layout(ctx):
     return tray_layout(encrypted_upload=True)
 
 
-def _lane_tray_submenus(*, screen_tools=True):
+def _lane_tray_submenus(*, screen_tools=True, pins=True):
     menus = {name: tray_submenu_layout(name, encrypted_upload=True) for name in TRAY_SUBMENUS}
     if screen_tools:
         menus['Copy from region'] += ('Pick screen color', 'Pixel ruler')
+    if pins:
+        menus['Copy from region'] += ('Pin to screen', 'Close all pins')
     return menus
 
 
@@ -1502,11 +1504,12 @@ def _verify_served_submenus(ctx, rows):
     """Check submenu children put.gd served (NativeTray::menuActivity) against the lane oracle."""
     by_label = {r.get('label'): r for r in rows if r.get('submenu')}
     # Check the installed build's actions independently of its served rows.
-    # Even unavailable actions appear in the tray, disabled. Older builds
-    # expose neither action, and must serve exactly the original two rows.
+    # Even unavailable actions appear in the tray, disabled. A build can
+    # include screen tools, pins, both or neither.
     capture = ctx.call('capabilities')['source']['capture']
     ctx.expect(('pickcolor' in capture) == ('ruler' in capture), 'screen tools are advertised together')
-    for name, expected in _lane_tray_submenus(screen_tools='pickcolor' in capture).items():
+    menus = _lane_tray_submenus(screen_tools='pickcolor' in capture, pins='pin' in capture)
+    for name, expected in menus.items():
         row = by_label.get(name)
         ctx.expect(row is not None and isinstance(row.get('children'), list),
                    'served tray menu includes submenu children for: ' + name)
