@@ -444,20 +444,21 @@ def test_a_tool_that_nobody_noted_is_waited_for_and_not_started_twice(tmp_path, 
 def goes_on(home, process):
     """The runner waits longer than the guard would, and with it the guest; then what it waits for ends."""
     out = next(p.parent for p in home.glob('runs/*/loan.json'))
-    end = time.monotonic() + 40
-    while not (out / proton.KEPT).exists():     # the guard's own commands are through
+    end, runner = time.monotonic() + 40, 'the runner, PID %d' % process.pid
+    # The guard's own commands leave a note first. Then the runner leaves its own, should it die now.
+    while not (out / proton.KEPT).exists() or runner not in (out / proton.KEPT).read_text():
         assert time.monotonic() < end and process.poll() is None, 'it did not wait'
         time.sleep(.05)
     time.sleep(1)
     assert process.poll() is None and state(home)[:2] == (True, True)
-    assert 'the runner, PID %d' % process.pid in (out / proton.KEPT).read_text()       # should it die now
+    assert runner in (out / proton.KEPT).read_text()
     (home / 'go on').touch()
     return process.communicate(timeout=50)[0], process.returncode
 
 
 @pytest.mark.parametrize('bad, asked', [('slow', ['check', 'lend', 'check']), ('stop patient', ['check', 'lend', 'recover', 'check'])])
 def test_the_way_home_has_no_limit(start, tmp_path, bad, asked):
-    said, code = goes_on(tmp_path, start(wait=False, until='order', BAD=bad, LIFE='8'))
+    said, code = goes_on(tmp_path, start(wait=False, until='order', BAD=bad, LIFE='15'))
     assert (code, *state(tmp_path)[:3]) == (0, False, False, asked), said
     assert 'Do not stop this' in said and not (state(tmp_path)[3] / proton.KEPT).exists()
 
@@ -1227,8 +1228,8 @@ def test_a_link_that_can_not_be_taken_back_keeps_no_other_open(inside, monkeypat
 
 @pytest.mark.parametrize('silent', [False, True])
 def test_an_upload_and_a_link_that_hang_leave_time_for_the_next_link(inside, monkeypatch, silent):
-    began, seen = time.monotonic(), []
     running = {name: subprocess.Popen(['sleep', '60']) for name in ('tidy', 'upload')}
+    began, seen = time.monotonic(), []
 
     def others():
         there = {name: [process.pid] for name, process in running.items() if process.poll() is None}
