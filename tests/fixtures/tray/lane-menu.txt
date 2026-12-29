@@ -16,6 +16,8 @@ Copy from region  ▸    #59
     Copy image from region    #51
     Pick screen color    #65
     Pixel ruler    #66
+    Pin to screen    #67
+    Close all pins    #68
 Record screen    #16
 ────    #53
 Upload clipboard    #4

@@ -389,7 +389,14 @@ class TrayOracle(unittest.TestCase):
         actions = ('pickcolor', 'ruler')
         check((), old)
         check(actions, current)
-        for advertised, wrong in [((), current), (actions, old), (actions, current[:-1]),
+        pins = ('Pin to screen', 'Close all pins')
+        both = actions + ('pin',)
+        check(('pin',), old + pins)
+        check(both, current + pins)
+        for advertised, wrong in [((), old + pins), (('pin',), old), (actions, current + pins),
+                                  (both, current), (both, current + pins[:1]), (both, current + pins[1:]),
+                                  (both, current + pins[::-1]), (both, old + pins + current[2:]),
+                                  ((), current), (actions, old), (actions, current[:-1]),
                                   (actions, old + current[2:][::-1]), (actions[:1], current)]:
             with self.subTest(advertised=advertised, wrong=wrong), self.assertRaises(AssertionError):
                 check(advertised, wrong)
