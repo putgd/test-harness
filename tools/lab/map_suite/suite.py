@@ -1433,9 +1433,9 @@ def main(argv=None):
         raise KeyboardInterrupt   # unlike CouldntRun it is no result: the recipe runs again on --resume
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, stopped)
-    guard.machine()
-    BASE.mkdir(parents=True, exist_ok=True)
     try:
+        guard.machine()
+        BASE.mkdir(parents=True, exist_ok=True)
         if args.resume:
             private_inventory.arguments(args)
         run = Run(args.resume) if args.resume else Run.create(plan_run(args))

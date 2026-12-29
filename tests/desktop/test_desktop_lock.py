@@ -467,7 +467,7 @@ class HostInventory(unittest.TestCase):
                 'pgrep': (0, '100 /usr/bin/python3 -\n200 putgd-ui --view history\n'
                              '300 /bin/sh -c /usr/bin/c++ -o putgd_core.dir/Settings.cpp.o\n'
                              '400 gst-launch-1.0 videotestsrc pattern=ball ! autovideosink\n'
-                             '500 /usr/bin/python3 tools/lab/host_input.py serve --user patrick\n'
+                             '500 /usr/bin/python3 tools/lab/host_input.py serve --user someone\n'
                              '600 putgd --exited-before-the-check\n'
                              '700 putgd --headless-ssh-test\n'),
                 'flatpak': (0, 'Instance   PID  Application\n2563577312 900 gd.put.putgd\n'),

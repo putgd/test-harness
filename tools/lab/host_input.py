@@ -11,7 +11,7 @@ Start it with root only to open /dev/uinput; it then drops to --user before
 listening. Forward the socket over pinned SSH and point the runner's
 `qmp.sock` at it. Screenshots are not provided: capture frames separately.
 
-    sudo -n python3 tools/lab/host_input.py serve --socket /run/user/1000/putgd-lab-input.sock --user patrick
+    sudo -n python3 tools/lab/host_input.py serve --socket /run/user/1000/putgd-lab-input.sock --user USER
 """
 import argparse, errno, fcntl, json, os, pwd, socket, struct, sys, time
 

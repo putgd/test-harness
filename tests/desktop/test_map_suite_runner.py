@@ -492,6 +492,12 @@ class Batch(unittest.TestCase):
                     pass
             lock.assert_not_called()
 
+    def test_a_machine_that_is_not_known_is_a_result_and_no_traceback(self):
+        with mock.patch.object(suite.signal, 'signal'), mock.patch.object(suite.guard, 'machine', side_effect=CouldntRun('not a lab machine')), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(suite.main(['run', '--resume', str(self.run_.folder)]), 75)
+        self.assertEqual(json.loads(out.getvalue()), dict(result=COULDNT_RUN, reason='not a lab machine'))
+
     def test_mint_startup_failure_keeps_both_results_without_starting_a_driver(self):
         self.run_.plan.update(mode='container', host='container', desktop='mint-cinnamon-x11')
         job = mock.Mock()
