@@ -18,10 +18,17 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
+from tests.desktop import lab_machines, offline  # noqa: E402
+from tests.desktop.offline import tearDownModule  # noqa: E402,F401
 from tools.lab.map_suite import round as rounds, suite  # noqa: E402
 from tools.lab.surface_map import automated, evidence_results, proven  # noqa: E402
 from tests.desktop.test_map_suite_proof import ACTION, DIGEST, FAULT, PICTURE, run  # noqa: E402
+
+
+def setUpModule():
+    offline.setUpModule()
+    lab_machines.make_up(rounds.desktop_lock)
+
 
 TAG = 'v26.1222.9030-nightly'
 
@@ -528,6 +535,16 @@ class Stopping(unittest.TestCase):
                 made.return_value.run.return_value = 0
                 self.assertEqual(rounds.main(['--state', folder, 'run', *words]), 0)
                 self.assertEqual(made.call_args.args[0].wait, wait)
+
+    def test_a_round_without_the_lab_settings_says_what_is_missing_and_starts_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(rounds, 'Round') as made, \
+                mock.patch.object(rounds.desktop_lock, 'IDENTITY', None), mock.patch.dict(os.environ), \
+                mock.patch('sys.stderr', new_callable=io.StringIO) as said:
+            os.environ.pop('MAP_ROUND_SSH_KEY', None)
+            with self.assertRaises(SystemExit):
+                rounds.main(['--state', folder, 'run'])
+        self.assertIn('Set PUTGD_LAB_SSH_KEY in the environment', said.getvalue())
+        made.return_value.run.assert_not_called()
 
     def test_only_a_broken_machine_is_switched_off(self):
         with tempfile.TemporaryDirectory() as folder:

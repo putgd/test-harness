@@ -407,7 +407,7 @@ class GatePlacementProof(Base):
 
     def test_a_physical_target_needs_a_proven_boat_head(self):
         from tools.lab.surface_driver.gate import LiveEvidenceRefused
-        target = Target(); target.physical = SimpleNamespace(config={'host': '192.168.68.74', 'user': 'patrick'})
+        target = Target(); target.physical = SimpleNamespace(config={'host': '192.0.2.74', 'user': 'someone'})
         for placement, details in (('boat', {}), ('boat', {'boat_sandbox_id': 'bx_abc', 'boat_cli': '/bin/false'}), ('guest', {})):
             self.env['placement'] = placement; self.env['placement_details'] = details
             with self.admitted_otherwise(), self.assertRaises(LiveEvidenceRefused) as raised:

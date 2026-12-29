@@ -128,7 +128,7 @@ def verify_physical_endpoints(target, *, neon=False, deadline=None):
         port = config['vnc_port']
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError('invalid VNC port')
-        remote_vnc = 5901 if config['host'] == '192.168.68.70' or config['host'] in ('127.0.0.1', '::1') else 5900
+        remote_vnc = 5901 if config['host'] in (desktop_lock.HOSTS['f44'][0], '127.0.0.1', '::1') else 5900
         endpoints = [('vnc', '127.0.0.1:'+str(port), '127.0.0.1:'+str(port)+':127.0.0.1:'+str(remote_vnc))]
         socket = target.run / 'qmp.sock'
         if neon:

@@ -213,6 +213,14 @@ class Start(unittest.TestCase):
                     mock.patch.object(guard.desktop_lock, 'LOCK_DIR', str(Path(__file__).parent)):
                 self.assertEqual(guard.machine(), 'k72')
 
+    def test_a_builder_without_a_known_address_is_never_this_machine(self):
+        with mock.patch.object(guard.desktop_lock, 'HOSTS', {'k72': (None, '')}), \
+                mock.patch.object(guard.desktop_lock, 'LOCK_DIR', str(Path(__file__).parent)):
+            with mock.patch.object(guard.desktop_lock, 'CONTAINER', Path(__file__)):
+                self.assertEqual(guard.machine(), 'container')
+            with mock.patch.object(guard.desktop_lock, 'CONTAINER', Path('/nowhere')), self.assertRaises(guard.CouldntRun):
+                guard.machine()
+
     def test_any_other_machine_is_refused(self):
         with mock.patch.object(guard.desktop_lock, 'HOSTS', {'k72': ('192.0.2.1', '')}), self.assertRaises(guard.CouldntRun):
             guard.machine()

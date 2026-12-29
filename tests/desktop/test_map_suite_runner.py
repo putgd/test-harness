@@ -462,7 +462,7 @@ class Published(unittest.TestCase):
         self.assertNotIn('scale', self.write({}, scale=100)[0])
 
     def test_sentences_name_no_folder_or_address(self):
-        text = results.sentence('wrote /home/someone/work/x.png from 192.168.68.71\n twice')
+        text = results.sentence('wrote /home/someone/work/x.png from 192.168.1.71\n twice')
         self.assertNotRegex(text, r'someone|192\.168|\n')
         with self.assertRaises(ValueError):
             self.write({'reason': 'read /home/someone/x'})

@@ -942,10 +942,10 @@ class Registry(unittest.TestCase):
                 proton.read_registry(layout)
 
     def test_profile_environment_is_the_documented_lab_profile(self):
-        layout = proton.Layout(Path('/home/patrick/putgd-lab/proton'), Path('/home/patrick/putgd-lab/locks'))
-        self.assertEqual(layout.environment(), {'XDG_CONFIG_HOME': '/home/patrick/putgd-lab/proton/config',
-                                                'XDG_DATA_HOME': '/home/patrick/putgd-lab/proton/data',
-                                                'XDG_STATE_HOME': '/home/patrick/putgd-lab/proton/state'})
+        layout = proton.Layout(Path('/home/someone/putgd-lab/proton'), Path('/home/someone/putgd-lab/locks'))
+        self.assertEqual(layout.environment(), {'XDG_CONFIG_HOME': '/home/someone/putgd-lab/proton/config',
+                                                'XDG_DATA_HOME': '/home/someone/putgd-lab/proton/data',
+                                                'XDG_STATE_HOME': '/home/someone/putgd-lab/proton/state'})
 
     def test_brokers_must_be_owned_and_not_writable_by_others(self):
         with tempfile.TemporaryDirectory() as folder:

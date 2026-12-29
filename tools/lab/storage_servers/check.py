@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the lab storage servers (#1871, #1872) the way a desktop test would use them.
 
-Run on the builder that hosts them: python3 check.py --bind 192.168.68.71 (or servers.py check).
+Run on the builder that hosts them: python3 check.py --bind 192.0.2.71 (or servers.py check).
 It signs in to SFTP with a key, with a passphrase key through an ssh-agent and with a password,
 proves the read-only and full folders and the no-SFTP port refuse as they should, drives WebDAV
 (PUT, If-None-Match, DELETE), runs a Nextcloud Login Flow v2 sign-in in a headless browser, makes

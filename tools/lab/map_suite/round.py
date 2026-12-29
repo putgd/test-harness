@@ -376,7 +376,7 @@ class Round:
                        AddKeysToAgent='no', UserKnownHostsFile=self.pins(host), GlobalKnownHostsFile='/dev/null',
                        ConnectTimeout=8, ServerAliveInterval=15, ServerAliveCountMax=4)
         return ['ssh', '-F', '/dev/null', '-i', self.args.ssh_key, *(word for pair in options.items() for word in ('-o', '%s=%s' % pair)),
-                '%s@%s' % (desktop_lock.USER, desktop_lock.HOSTS[host][0]), script]
+                desktop_lock.ssh_login(host, self.args.ssh_key), script]
 
     def pins(self, host):
         return self.args.known_hosts.replace('MACHINE', host)
@@ -899,8 +899,8 @@ def main(argv=None):
         return work()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--state', type=Path, help='where rounds are kept; default: %s/state on a builder, work/map-round elsewhere' % THERE)
-    parser.add_argument('--ssh-key', default=os.environ.get('MAP_ROUND_SSH_KEY', str(desktop_lock.IDENTITY)), metavar='FILE',
-                        help='or MAP_ROUND_SSH_KEY in the environment')
+    parser.add_argument('--ssh-key', default=os.environ.get('MAP_ROUND_SSH_KEY') or (desktop_lock.IDENTITY and str(desktop_lock.IDENTITY)),
+                        metavar='FILE', help='or MAP_ROUND_SSH_KEY or PUTGD_LAB_SSH_KEY in the environment')
     parser.add_argument('--known-hosts', default=os.environ.get('MAP_ROUND_KNOWN_HOSTS', str(desktop_lock.PINS / 'MACHINE/known_hosts')),
                         metavar='FILE', help="a machine's pinned host keys, with MACHINE for its name; or MAP_ROUND_KNOWN_HOSTS")
     actions = parser.add_subparsers(dest='action', required=True)
@@ -930,6 +930,12 @@ def main(argv=None):
     args.state = round_.state = args.state.resolve()
     args.state.mkdir(parents=True, exist_ok=True)
     if args.action == 'run':
+        for host in args.machines:
+            if host != round_.here:
+                try:
+                    desktop_lock.ssh_login(host, args.ssh_key)
+                except desktop_lock.LockError as error:
+                    parser.error(str(error))
         with (args.state / 'lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

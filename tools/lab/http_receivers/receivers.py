@@ -6,9 +6,9 @@ pod, bound to one address of that builder (the lab network, or loopback), finish
 first-run setup, and has a headless browser download the ShareX custom uploader file
 (.sxcu) each receiver's own interface offers. put.gd then imports those files unchanged.
 
-  python3 receivers.py up --bind 192.168.68.71     start, set up, download the .sxcu files
-  python3 receivers.py sxcu --bind 192.168.68.71   download the .sxcu files again
-  python3 receivers.py status --bind 192.168.68.71
+  python3 receivers.py up --bind 192.0.2.71     start, set up, download the .sxcu files
+  python3 receivers.py sxcu --bind 192.0.2.71   download the .sxcu files again
+  python3 receivers.py status --bind 192.0.2.71
   python3 receivers.py down [--purge]              stop; --purge also removes data and state
 
 State (generated passwords and the .sxcu files, which hold upload tokens) lives in
@@ -105,7 +105,7 @@ def published(name):
     """The address an existing pod publishes its port on, or '' when that cannot be read."""
     infra = podman('pod', 'inspect', PODS[name], '--format', '{{.InfraContainerID}}', check=False)
     for line in (podman('port', infra, check=False) if infra else '').splitlines():
-        # "3000/tcp -> 192.168.68.71:18361"
+        # "3000/tcp -> 192.0.2.71:18361"
         address = line.rpartition('-> ')[2].rpartition(':')[0]
         if address:
             return address.strip('[]')

@@ -14,6 +14,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools' / 'lab'))
 import desktop_lock as lock
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lab_machines
+
+
+def setUpModule():
+    lab_machines.make_up(lock)
+
 
 START = datetime.datetime(2026, 10, 19, 3, 0, tzinfo=datetime.timezone.utc)
 
@@ -248,8 +255,8 @@ class ReleaseCleanupCheck(LockTest):
         # manager's DISPLAY and names putgd, so the release check refused the row's lock.
         uid = os.getuid()
         manager = f'/user.slice/user-{uid}.slice/user@{uid}.service'
-        signer = ('/usr/bin/python3 -I /home/patrick/putgd-signer/src/tools/releases/pkgrepo.py '
-                  '--config /home/patrick/.config/putgd-signer/signer.json run')
+        signer = ('/usr/bin/python3 -I /home/someone/putgd-signer/src/tools/releases/pkgrepo.py '
+                  '--config /home/someone/.config/putgd-signer/signer.json run')
         running = {}
         def run(argv):
             if argv[0] == 'pgrep':
@@ -261,7 +268,7 @@ class ReleaseCleanupCheck(LockTest):
                 tmp=lambda: None, cgroup=lambda pid: running[pid][1])
             self.acquire()
             running['500'] = (signer, manager + '/app.slice/putgd-signer.service')
-            running['501'] = ('gpg --homedir /home/patrick/.local/share/putgd-signer/gnupg --detach-sign',
+            running['501'] = ('gpg --homedir /home/someone/.local/share/putgd-signer/gnupg --detach-sign',
                               manager + '/app.slice/putgd-signer.service')
             with mock.patch.object(lock, 'process_start', return_value='100'):
                 reply = self.desktop.release('local_a', verified_clean=True)
@@ -473,7 +480,7 @@ class HostInventory(unittest.TestCase):
     def test_a_confined_helper_is_judged_by_the_process_that_started_it(self):
         # #1938: putgd-ocr is non-dumpable, so its environment is unreadable; another session's
         # SSH benchmark helper failed a release check that the editor's helper should still fail.
-        outputs = {'pgrep': (0, '210 /usr/bin/putgd-ocr\n310 /home/patrick/work/r1930/bin/putgd-ocr.n\n'
+        outputs = {'pgrep': (0, '210 /usr/bin/putgd-ocr\n310 /home/someone/work/r1930/bin/putgd-ocr.n\n'
                                 '410 /usr/bin/putgd-ocr\n510 /usr/bin/putgd-ocr\n610 /usr/bin/putgd-ocr\n'),
                    'flatpak': (0, ''), 'rpm': (1, ''), 'dpkg-query': (1, '')}
         environments = {'210': None, '200': {'WAYLAND_DISPLAY', 'HOME'},  # the editor's helper
@@ -963,7 +970,7 @@ class HeldAndRun(LockTest):
     def test_runs_the_command_with_its_session_and_keeps_the_lock(self):
         code, started = self.run_main('--', 'hostname')
         self.assertEqual(code, 0)
-        self.assertEqual(started[0][-3:], ['patrick@192.168.68.72', "export PUTGD_LAB_SESSION=local_a;", 'hostname'])
+        self.assertEqual(started[0][-3:], ['someone@192.0.2.72', "export PUTGD_LAB_SESSION=local_a;", 'hostname'])
         _, started = self.run_main('--', 'printf', '[%s]', 'first second; rm x')
         self.assertEqual(started[0][-1], "printf '[%s]' 'first second; rm x'")  # words survive the remote shell
         self.assertIn('BatchMode=yes', started[0])
@@ -1054,16 +1061,37 @@ class FakeProcess:
 class RemoteProtocol(unittest.TestCase):
     def test_ssh_uses_the_pinned_host_key_and_never_trusts_on_first_use(self):
         command = lock.ssh_command('k72', '/keys/id', '/pins')
-        self.assertEqual(command[-3:], ['patrick@192.168.68.72', 'python3', '-'])
+        self.assertEqual(command[-3:], ['someone@192.0.2.72', 'python3', '-'])
         for option in ('IdentitiesOnly=yes', 'BatchMode=yes', 'StrictHostKeyChecking=yes',
                        'UserKnownHostsFile=/pins/k72/known_hosts'):
             self.assertIn(option, command)
         with tempfile.TemporaryDirectory() as folder:
             def never(*args, **kwargs):
                 raise AssertionError('SSH must not run without a pinned host key')
-            reply = lock.call('f44', {'action': 'status'}, pins=folder, run=never)
+            reply = lock.call('f44', {'action': 'status'}, '/keys/id', pins=folder, run=never)
         self.assertTrue(reply['unreachable'])
         self.assertIn('never trust on first use', reply['message'])
+
+    def test_a_missing_address_account_or_key_is_named_and_nothing_connects(self):
+        never = mock.Mock(side_effect=AssertionError('SSH must not run'))
+        with tempfile.TemporaryDirectory() as pins:
+            (Path(pins) / 'k72').mkdir()
+            (Path(pins) / 'k72' / 'known_hosts').write_text('')
+            with mock.patch.dict(lock.HOSTS, k72=(None, 'Kubuntu')), mock.patch.object(lock, 'USER', ''):
+                reply = lock.call('k72', {'action': 'status'}, None, pins, run=never)
+        self.assertTrue(reply['unreachable'])
+        for name in ('PUTGD_LAB_HOSTS (no address for k72)', 'PUTGD_LAB_USER', 'PUTGD_LAB_SSH_KEY'):
+            self.assertIn(name, reply['message'])
+        with self.assertRaisesRegex(lock.LockError, '^Set PUTGD_LAB_SSH_KEY in the environment'):
+            lock.ssh_command('k72', None)
+
+    def test_the_settings_come_from_the_environment(self):
+        script = 'import desktop_lock as lock; print(*lock.ssh_command("m74"))'
+        settings = dict(PUTGD_LAB_HOSTS='k72=192.0.2.72 m74=192.0.2.74', PUTGD_LAB_USER='tester', PUTGD_LAB_SSH_KEY='/keys/lab')
+        command = subprocess.run([sys.executable, '-c', script], cwd=Path(lock.__file__).parent, check=True, capture_output=True,
+                                 text=True, env=dict(os.environ, **settings)).stdout
+        self.assertIn('tester@192.0.2.74', command)
+        self.assertIn('-i /keys/lab ', command)
 
     def test_a_refused_release_exits_1_and_ends_with_a_not_released_line_on_both_streams(self):
         # #2252: `release ... | tail -1` hid a refusal, and the session held m74 35 more minutes.
