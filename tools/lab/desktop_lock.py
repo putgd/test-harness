@@ -57,6 +57,13 @@ The lock stays held after CMD unless --release is given (which releases it as
 Lab helpers that install packages or drive a desktop call refuse_unless_held()
 before they change anything.
 
+The builders' addresses, account and key are not in this repository. Set them in
+the environment:
+
+  PUTGD_LAB_HOSTS     name=address pairs with spaces between them: 'k72=192.0.2.72 m74=192.0.2.74'
+  PUTGD_LAB_SSH_KEY   the private key file for the builders
+  PUTGD_LAB_USER      the account on the builders; your own login name when it is not set
+
 The script sends itself to the builder (`ssh ... python3 -`) and runs the lock
 operation there. Exit codes: 0 done, 1 refused, 2 usage, 3 host unreachable.
 """
@@ -75,18 +82,19 @@ import subprocess
 import sys
 import time
 
-HOSTS = {
-    'f44': ('192.168.68.70', 'Fedora 44 GNOME Wayland'),
-    'd69': ('192.168.68.69', 'Debian 13 Plasma Wayland'),
-    'k72': ('192.168.68.72', 'Kubuntu 26.04 Plasma Wayland'),
-    'm74': ('192.168.68.74', 'Linux Mint 22.3 Cinnamon X11'),
-    'aurora-amd': ('192.168.68.71', 'Aurora Fedora 45 Plasma Wayland'),
-    'nixos66': ('192.168.68.66', 'NixOS 26.11 Hyprland Wayland'),
-}
+ADDRESSES = dict(entry.split('=', 1) for entry in os.environ.get('PUTGD_LAB_HOSTS', '').split() if '=' in entry)
+HOSTS = {host: (ADDRESSES.get(host), desktop) for host, desktop in {  # the address is None when it is not set
+    'f44': 'Fedora 44 GNOME Wayland',
+    'd69': 'Debian 13 Plasma Wayland',
+    'k72': 'Kubuntu 26.04 Plasma Wayland',
+    'm74': 'Linux Mint 22.3 Cinnamon X11',
+    'aurora-amd': 'Aurora Fedora 45 Plasma Wayland',
+    'nixos66': 'NixOS 26.11 Hyprland Wayland',
+}.items()}
 GNOME_HOSTS = frozenset(host for host, (_, desktop) in HOSTS.items() if 'GNOME' in desktop)
-USER = 'patrick'
+USER = os.environ.get('PUTGD_LAB_USER') or os.environ.get('USER', '')
 CONTAINER = Path('/etc/lab/session.env')     # every desktop image of https://github.com/putgd/lab has it
-IDENTITY = Path.home() / '.ssh/awskey_110724'
+IDENTITY = Path(os.environ['PUTGD_LAB_SSH_KEY']).expanduser() if os.environ.get('PUTGD_LAB_SSH_KEY') else None
 PINS = Path.home() / 'work/put.gd/work/remote-builders'  # <host>/known_hosts
 LOCK_DIR = '~/putgd-lab/locks'
 RECEIPT_NAME = re.compile(r'(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z)-(?:(?:proton|quiet)-)?(?:release|break)(?:-([1-9][0-9]?))?\.json')  # receipt()
@@ -930,26 +938,41 @@ def remote(payload):
     return 0
 
 
-def ssh_command(host, identity=IDENTITY, pins=PINS, remote_command=('python3', '-')):
+def ssh_login(host, identity):
+    """USER@ADDRESS of HOST. Says which setting is missing instead of trying a login that can't work."""
+    missing = [name for name, value in (('PUTGD_LAB_HOSTS (no address for %s)' % host, HOSTS[host][0]),
+                                        ('PUTGD_LAB_USER', USER), ('PUTGD_LAB_SSH_KEY', identity)) if not value]
+    if missing:
+        raise LockError('Set ' + ' and '.join(missing) + ' in the environment first; see desktop_lock.py --help')
+    return f'{USER}@{HOSTS[host][0]}'
+
+
+def ssh_command(host, identity=None, pins=None, remote_command=('python3', '-')):
+    identity, pins = identity or IDENTITY, pins or PINS
+    login = ssh_login(host, identity)
     return ['ssh', '-i', str(identity), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
             '-o', 'UserKnownHostsFile=' + str(Path(pins) / host / 'known_hosts'),
-            f'{USER}@{HOSTS[host][0]}', *remote_command]
+            login, *remote_command]
 
 
 def remote_script(payload):
     return Path(__file__).read_text() + '\nraise SystemExit(remote(json.loads(%r)))\n' % json.dumps(payload)
 
 
-def call(host, payload, identity=IDENTITY, pins=PINS, run=subprocess.run, command=None, timeout=90):
+def call(host, payload, identity=None, pins=None, run=subprocess.run, command=None, timeout=90):
     """Send this script to HOST over pinned SSH and return its reply."""
     failed = {'ok': False, 'unreachable': True, 'host': host, 'action': payload['action']}
-    known_hosts = Path(pins) / host / 'known_hosts'
+    known_hosts = Path(pins or PINS) / host / 'known_hosts'
     if command is None and not known_hosts.is_file():
         return dict(failed, message=f'No pinned host key at {known_hosts}. Recover the verified pin '
                                     '(docs/lab/remote-builders.md); never trust on first use')
     try:
-        result = run(command or ssh_command(host, identity, pins), input=remote_script(dict(payload, host=host)),
+        command = command or ssh_command(host, identity, pins)
+    except LockError as error:
+        return dict(failed, message=str(error))
+    try:
+        result = run(command, input=remote_script(dict(payload, host=host)),
                      capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return dict(failed, message=f'SSH to {host} timed out')

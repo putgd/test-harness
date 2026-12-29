@@ -21,6 +21,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
+from tests.desktop import lab_machines  # noqa: E402
 from tools.lab.map_suite import results, suite  # noqa: E402
 from tools.lab.map_suite.api import COULDNT_RUN, CouldntRun, FAILED, PASSED  # noqa: E402
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed  # noqa: E402
@@ -462,7 +463,7 @@ class Published(unittest.TestCase):
         self.assertNotIn('scale', self.write({}, scale=100)[0])
 
     def test_sentences_name_no_folder_or_address(self):
-        text = results.sentence('wrote /home/someone/work/x.png from 192.168.68.71\n twice')
+        text = results.sentence('wrote /home/someone/work/x.png from 192.168.1.71\n twice')
         self.assertNotRegex(text, r'someone|192\.168|\n')
         with self.assertRaises(ValueError):
             self.write({'reason': 'read /home/someone/x'})
@@ -470,6 +471,7 @@ class Published(unittest.TestCase):
 
 class Batch(unittest.TestCase):
     def setUp(self):
+        self.enterContext(lab_machines.made_up(suite.desktop_lock))
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
@@ -481,6 +483,20 @@ class Batch(unittest.TestCase):
 
     def reset(self):
         return None
+
+    def test_a_real_desktop_without_a_known_address_or_account_is_refused_before_it_is_touched(self):
+        for lost in (mock.patch.dict(suite.desktop_lock.HOSTS, {'aurora-amd': (None, '')}), mock.patch.object(suite.desktop_lock, 'USER', '')):
+            with lost, mock.patch.object(suite, 'programs', return_value=(self.base, {})), mock.patch.object(suite, 'Lock') as lock, \
+                    self.assertRaisesRegex(suite.CouldntRun, 'PUTGD_LAB_HOSTS with an address for aurora-amd'):
+                with suite.this_desktop(self.run_, None, 0):
+                    pass
+            lock.assert_not_called()
+
+    def test_a_machine_that_is_not_known_is_a_result_and_no_traceback(self):
+        with mock.patch.object(suite.signal, 'signal'), mock.patch.object(suite.guard, 'machine', side_effect=CouldntRun('not a lab machine')), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(suite.main(['run', '--resume', str(self.run_.folder)]), 75)
+        self.assertEqual(json.loads(out.getvalue()), dict(result=COULDNT_RUN, reason='not a lab machine'))
 
     def test_mint_startup_failure_keeps_both_results_without_starting_a_driver(self):
         self.run_.plan.update(mode='container', host='container', desktop='mint-cinnamon-x11')

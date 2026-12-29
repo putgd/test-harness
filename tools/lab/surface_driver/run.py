@@ -128,7 +128,9 @@ def verify_physical_endpoints(target, *, neon=False, deadline=None):
         port = config['vnc_port']
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError('invalid VNC port')
-        remote_vnc = 5901 if config['host'] == '192.168.68.70' or config['host'] in ('127.0.0.1', '::1') else 5900
+        if not config['host']:
+            raise ValueError('no host')
+        remote_vnc = 5901 if config['host'] in (desktop_lock.HOSTS['f44'][0], '127.0.0.1', '::1') else 5900
         endpoints = [('vnc', '127.0.0.1:'+str(port), '127.0.0.1:'+str(port)+':127.0.0.1:'+str(remote_vnc))]
         socket = target.run / 'qmp.sock'
         if neon:
@@ -354,11 +356,11 @@ def guard_target(args, target):
         from tools.lab import desktop_lock
         config = target.physical.config
         builder = next((host for host, (address, _) in desktop_lock.HOSTS.items()
-                        if config.get('host') == address), None)
+                        if address and config.get('host') == address), None)
         if builder:
             if args.host != builder or args.placement != 'native':
                 raise RecipeBlocked('builder host-profile requires its actual --host '+builder+' and placement=native')
-            if config.get('user') != desktop_lock.USER or config.get('ssh_port', 22) != 22:
+            if not desktop_lock.USER or config.get('user') != desktop_lock.USER or config.get('ssh_port', 22) != 22:
                 raise RecipeBlocked('builder host-profile must use the desktop lock account and pinned SSH endpoint')
             if not args.lock_session:
                 raise RecipeBlocked('physical desktop input requires its held --lock-session')

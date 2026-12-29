@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
+from tests.desktop import lab_machines  # noqa: E402
 from tools.lab.map_suite import round as rounds, suite  # noqa: E402
 from tools.lab.surface_map import automated, evidence_results, proven  # noqa: E402
 from tests.desktop.test_map_suite_proof import ACTION, DIGEST, FAULT, PICTURE, run  # noqa: E402
@@ -97,6 +98,7 @@ class Machines(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.enterContext(lab_machines.made_up(rounds.desktop_lock))
         self.state = Path(folder.name)
         self.downloads = 0
         self.agreed = [FAULT, dict(FAULT, recipe='destinations.add_credentials')]
@@ -392,6 +394,47 @@ class Machines(unittest.TestCase):
                     self.assertRaises(OSError, rounds.code_of, TAG, folder)
 
 
+class Settings(unittest.TestCase):
+    def test_a_worker_gets_its_address_and_account_from_the_round(self):
+        """Its own environment has none: ssh passes nothing on."""
+        lock, seen = rounds.desktop_lock, {}
+
+        class Worker:
+            def __init__(self, job, lines):
+                seen.update(job, host=rounds.guard.machine(), user=lock.USER,
+                            child=subprocess.run([sys.executable, '-c', 'import desktop_lock as d; print(d.HOSTS["k72"][0], d.USER)'],
+                                                 cwd=ROOT / 'tools/lab', check=True, capture_output=True, text=True).stdout.split())
+
+            def go(self):
+                return 'finished', None
+
+            def report(self, *outcome):
+                return dict(outcome=outcome[0])
+        nothing = {host: (None, label) for host, (_, label) in lock.HOSTS.items()}
+        process = mock.Mock(stdout=[], returncode=0)
+        with tempfile.TemporaryDirectory() as folder, lab_machines.made_up(lock), \
+                mock.patch.dict(lock.HOSTS, k72=('127.0.0.1', 'Kubuntu')):
+            round_ = rounds.Round(argparse.Namespace(state=Path(folder), at=None, ssh_key='/x/key', known_hosts='/x/MACHINE', hours=3, wait=1, recipes='*'))
+            round_.here = None
+            job = dict(id='20261222T040000Z', started='2026-12-22T04:00:00+00:00', tag=TAG, driver='c' * 40, machines={})
+            with mock.patch.object(round_, 'prepare'), mock.patch.object(rounds, 'say') as said, \
+                    mock.patch.object(rounds.subprocess, 'Popen', return_value=process) as started:
+                round_.machine('k72', job, None, {})
+            self.assertTrue(process.stdin.write.called, said.call_args)
+            sent = process.stdin.write.call_args_list[0].args[0]
+            self.assertNotIn('PUTGD_LAB', ' '.join(started.call_args.args[0]))
+            with mock.patch.dict(lock.HOSTS, nothing), mock.patch.object(lock, 'USER', ''), mock.patch.object(rounds, 'Worker', Worker), \
+                    mock.patch.object(lock, 'LOCK_DIR', folder), mock.patch.object(sys, 'stdin', io.StringIO(sent)), \
+                    mock.patch.object(rounds.signal, 'signal'), mock.patch('sys.stdout', new_callable=io.StringIO) as out, \
+                    mock.patch.dict(os.environ, PUTGD_MAP_SUITE_BASE=folder):
+                for name in ('PUTGD_LAB_HOSTS', 'PUTGD_LAB_USER'):
+                    os.environ.pop(name, None)
+                self.assertEqual(rounds.work(), 0)
+        self.assertEqual((seen['host'], seen['user'], seen['child']), ('k72', 'someone', ['127.0.0.1', 'someone']))
+        self.assertNotIn('machine', seen)
+        self.assertEqual(json.loads(out.getvalue().removeprefix('@round ')), dict(outcome='finished'))
+
+
 class Stopping(unittest.TestCase):
     def worker(self, folder, **job):
         read, write = os.pipe()
@@ -524,10 +567,30 @@ class Stopping(unittest.TestCase):
 
     def test_a_round_waits_unless_told_how_long(self):
         for words, wait in (([], None), (['--wait', '0'], 0)):
-            with tempfile.TemporaryDirectory() as folder, mock.patch.object(rounds, 'Round') as made:
+            with lab_machines.made_up(rounds.desktop_lock), tempfile.TemporaryDirectory() as folder, mock.patch.object(rounds, 'Round') as made:
                 made.return_value.run.return_value = 0
                 self.assertEqual(rounds.main(['--state', folder, 'run', *words]), 0)
                 self.assertEqual(made.call_args.args[0].wait, wait)
+
+    def test_a_round_without_the_lab_settings_says_what_is_missing_and_starts_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(rounds, 'Round') as made, \
+                mock.patch.dict(os.environ), \
+                mock.patch('sys.stderr', new_callable=io.StringIO) as said:
+            os.environ.pop('MAP_ROUND_SSH_KEY', None)
+            with lab_machines.made_up(rounds.desktop_lock), mock.patch.object(rounds.desktop_lock, 'IDENTITY', None):
+                with self.assertRaises(SystemExit):
+                    rounds.main(['--state', folder, 'run'])
+                self.assertIn('Set PUTGD_LAB_SSH_KEY in the environment', said.getvalue())
+                # The machine itself needs no login, but it asks the one that runs Tier 1.
+                made.return_value.here = 'k72'
+                with mock.patch.dict(rounds.desktop_lock.HOSTS, d69=(None, '')), self.assertRaises(SystemExit):
+                    rounds.main(['--state', folder, '--ssh-key', '/x/key', 'run', '--machines', 'k72'])
+                self.assertIn('no address for d69', said.getvalue())
+        made.return_value.run.assert_not_called()
+
+    def test_a_round_on_the_machine_itself_logs_without_a_key(self):
+        round_ = rounds.Round(argparse.Namespace(state=Path('/nowhere'), at=None, ssh_key=None, known_hosts='/x/MACHINE'))
+        self.assertEqual(round_.plain('d69', 'see /x/d69'), 'see its pinned host key')
 
     def test_only_a_broken_machine_is_switched_off(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -29,12 +29,23 @@ from tools.lab import desktop_lock, lab
 from tools.lab.surface_driver.target import Target
 from tools.lab.surface_map import surface_map
 sys.path.insert(0,str(ROOT/'tests/desktop'))
+import lab_machines
 from surface_live_fixture import pinned, write_catalog
 from tools.lab import lab
 try:
     from PIL import Image
 except ImportError:
     Image=None
+
+
+def setUpModule():
+    global machines
+    machines=lab_machines.made_up(desktop_lock)
+    machines.__enter__()
+
+
+def tearDownModule():
+    machines.__exit__(None,None,None)
 
 
 class UpdateMenu(unittest.TestCase):
@@ -672,7 +683,7 @@ class TargetSafety(unittest.TestCase):
     def arguments(self, host='f44', placement='native', session='owned-session'):
         return SimpleNamespace(host=host, placement=placement, lock_session=session, boat_id='bx_test', boat_cli='/trusted/boat')
 
-    def target(self, address='192.168.68.70', user='patrick', port=22):
+    def target(self, address='192.0.2.70', user='someone', port=22):
         return SimpleNamespace(physical=SimpleNamespace(config={'host':address,'user':user,'ssh_port':port}),
                                run=Path('/tmp/sd-guard'), require_lock=Mock(), _virtual_outputs=None)
 
@@ -711,9 +722,19 @@ class TargetSafety(unittest.TestCase):
             target.physical.config['name']='boat-sandbox'
             guard_target(self.arguments(builder),target)
             target.require_lock.assert_called_once_with(builder,'owned-session')
-            for user,port in (('other',22),('patrick',2222)):
+            for user,port in (('other',22),('someone',2222)):
                 with self.assertRaises(RecipeBlocked):
                     guard_target(self.arguments(builder),self.target(address,user,port))
+
+    def test_without_the_lab_settings_every_physical_profile_is_refused(self):
+        unset={host:(None,label) for host,(_,label) in desktop_lock.HOSTS.items()}
+        with patch.dict(desktop_lock.HOSTS,unset),patch.object(desktop_lock,'USER',''):
+            for address,user in (('192.0.2.70','someone'),(None,''),('','')):
+                target=self.target(address,user)
+                with self.subTest(address=address),self.assertRaises(RecipeBlocked):guard_target(self.arguments(),target)
+                target.require_lock.assert_not_called()
+        with patch.object(desktop_lock,'USER',''),self.assertRaises(RecipeBlocked):
+            guard_target(self.arguments(),self.target(user=''))
 
     def test_a_container_needs_no_lock_and_drives_only_its_own_desktop(self):
         def target(address='127.0.0.1', transport='local'):
@@ -781,9 +802,9 @@ class TargetSafety(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
             for number,(host,placement,session,address) in enumerate((
-                    ('boat','boat',None,'192.168.68.70'),('boat','guest',None,'192.168.68.70'),
-                    ('f44','native',None,'192.168.68.70'),('f44','native','owned-session','unknown.example'),
-                    ('f44','native','revoked-session','192.168.68.70'))):
+                    ('boat','boat',None,'192.0.2.70'),('boat','guest',None,'192.0.2.70'),
+                    ('f44','native',None,'192.0.2.70'),('f44','native','owned-session','unknown.example'),
+                    ('f44','native','revoked-session','192.0.2.70'))):
                 target=self.target(address)
                 target.require_lock.side_effect=RecipeBlocked('lock is not held by this session')
                 target.info={'id':'fake-target','profile':'cinnamon-x11'}
@@ -848,7 +869,7 @@ class TargetSafety(unittest.TestCase):
     def test_lock_is_rechecked_after_endpoint_proof_immediately_before_input(self):
         private=tempfile.TemporaryDirectory();self.addCleanup(private.cleanup)
         target=Target.__new__(Target);target.run=Path(private.name)
-        target.physical=SimpleNamespace(config={'host':'192.168.68.70','user':'patrick'})
+        target.physical=SimpleNamespace(config={'host':'192.0.2.70','user':'someone'})
         target.require_lock=Mock();target._rfb=Mock()
         guard_target(self.arguments(),target)
         order=[]
@@ -861,7 +882,7 @@ class TargetSafety(unittest.TestCase):
     def test_endpoint_rebinding_blocks_the_next_input(self):
         private=tempfile.TemporaryDirectory();self.addCleanup(private.cleanup)
         target=Target.__new__(Target);target.run=Path(private.name);target.info={}
-        target.physical=SimpleNamespace(config={'host':'192.168.68.70','user':'patrick'})
+        target.physical=SimpleNamespace(config={'host':'192.0.2.70','user':'someone'})
         target.heartbeat=Mock();target._rfb=Mock()
         guard_target(self.arguments(),target)
         self.endpoint_check.assert_called_once_with(target)
@@ -896,11 +917,11 @@ class EndpointSafety(unittest.TestCase):
         self.listener.bind(str(self.path));self.listener.listen()
         self.addCleanup(self.listener.close)
         self.target=SimpleNamespace(run=self.run,physical=SimpleNamespace(
-            config={'host':'192.168.68.70','user':'patrick','known_hosts':'/pins','vnc_port':5970},
+            config={'host':'192.0.2.70','user':'someone','known_hosts':'/pins','vnc_port':5970},
             ssh=lambda run,command,timeout=None:'1000' if command=='id -u' else ('{"verified":true}' if 'SD_ENDPOINT' in command else 'boot-id')))
         self.argv=['ssh','-NT','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/pins','-o','ExitOnForwardFailure=yes',
                    '-L','127.0.0.1:5970:127.0.0.1:5901',
-                   '-L',str(self.path)+':/run/user/1000/putgd-lab-input.sock','patrick@192.168.68.70']
+                   '-L',str(self.path)+':/run/user/1000/putgd-lab-input.sock','someone@192.0.2.70']
         self.executable='ssh';self.owner=os.getuid();self.rows=True
         original_stat=Path.stat;original_read=Path.read_bytes;original_link=Path.readlink;original_text=Path.read_text
         def proc_stat(path,*args,**kwargs):
@@ -925,14 +946,14 @@ class EndpointSafety(unittest.TestCase):
 
     def test_mismatched_vnc_qmp_host_pins_and_remote_command_are_rejected(self):
         original=list(self.argv)
-        for old,new in (('patrick@192.168.68.70','patrick@192.168.68.69'),
+        for old,new in (('someone@192.0.2.70','someone@192.0.2.69'),
                         ('127.0.0.1:5970:127.0.0.1:5901','127.0.0.1:5970:127.0.0.1:5900'),
                         (str(self.path)+':/run/user/1000/putgd-lab-input.sock',str(self.path)+':/another/qmp.sock'),
                         ('UserKnownHostsFile=/pins','UserKnownHostsFile=/other-pins')):
             self.argv=[new if value==old else value for value in original]
             with self.subTest(replaced=old):
                 with self.assertRaisesRegex(RecipeBlocked,'endpoint binding'):verify_physical_endpoints(self.target)
-        self.argv=original+['remote-command','patrick@192.168.68.70']
+        self.argv=original+['remote-command','someone@192.0.2.70']
         with self.assertRaises(RecipeBlocked):verify_physical_endpoints(self.target)
 
     def test_shadowed_pins_ports_and_forwarding_options_are_rejected(self):
@@ -941,7 +962,7 @@ class EndpointSafety(unittest.TestCase):
                       ['-p','2222','-p','22'],['-o','Port=2222'],['-o','LocalForward=5970 127.0.0.1:5900'],
                       ['-L','127.0.0.1:5970:127.0.0.1:5900'],
                       ['-L',str(self.path)+':/another/qmp.sock'],
-                      ['-R','127.0.0.1:5901:192.168.68.69:5900'],['-F','other-config']):
+                      ['-R','127.0.0.1:5901:192.0.2.69:5900'],['-F','other-config']):
             self.argv=[original[0],*extra,*original[1:]]
             with self.subTest(options=extra):
                 with self.assertRaises(RecipeBlocked):verify_physical_endpoints(self.target)
@@ -975,6 +996,11 @@ class EndpointSafety(unittest.TestCase):
         self.path.unlink();self.path.symlink_to(self.run/'another.sock')
         with self.assertRaises(RecipeBlocked):verify_physical_endpoints(self.target)
 
+    def test_a_profile_without_a_host_is_rejected_when_no_address_is_known(self):
+        self.path.unlink();self.executable='w0vncserver'
+        self.target.physical.config['host']=None
+        with patch.dict(desktop_lock.HOSTS,f44=(None,'Fedora')),self.assertRaises(RecipeBlocked):verify_physical_endpoints(self.target)
+
     def test_direct_native_vnc_requires_the_same_authenticated_machine(self):
         self.path.unlink();self.executable='w0vncserver'
         verify_physical_endpoints(self.target)
@@ -1003,7 +1029,7 @@ class EndpointSafety(unittest.TestCase):
         self.target.root='/tmp/sd-fake';self.target.socket='/tmp/sd-fake/runtime/putgd/session.sock'
         self.target.require_lock=Mock();self.target.start=Mock();self.target.identity=Mock()
         self.target.screenshot=Mock();self.target.close=Mock(return_value=[])
-        self.argv[-1]='patrick@192.168.68.69'
+        self.argv[-1]='someone@192.0.2.69'
         args=['--desktop','mint-cinnamon-x11','--host','f44','--placement','native','--lock-session','owned',
               '--host-profile','pinned.json','--package','deb','--destination','local','--recipes','core_demo',
               '--catalog',str(self.run),'--build','abcdef012345','--out',str(self.run/'result'),

@@ -332,13 +332,15 @@ def reap_dead():
 def machine():
     """This builder's name. Its lab address must be one of its own, which no other machine can say."""
     for name, (address, _) in desktop_lock.HOSTS.items():
+        if not address:      # binding to '' would succeed on every machine
+            continue
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe, contextlib.suppress(OSError):
             probe.bind((address, 0))
             if Path(desktop_lock.LOCK_DIR).expanduser().is_dir():
                 return name
     if desktop_lock.in_container():
         return 'container'
-    raise CouldntRun('this machine is not one of the six lab builders')
+    raise CouldntRun('this machine is not one of the lab builders in PUTGD_LAB_HOSTS, and not a lab container')
 
 
 def floors():

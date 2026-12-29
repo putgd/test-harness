@@ -5,10 +5,10 @@ Run this ON a lab builder that has podman. It starts the servers in two rootless
 to one address of that builder (the lab network, or loopback), generates every credential and
 key, and finishes Nextcloud's first-run setup, so a desktop under test can be pointed at them.
 
-  python3 servers.py up --bind 192.168.68.71     start and set up
-  python3 servers.py status --bind 192.168.68.71
-  python3 servers.py env --bind 192.168.68.71    write the env file the test harness sources
-  python3 servers.py ca --bind 192.168.68.71     export the CA that signs the trusted HTTPS listeners
+  python3 servers.py up --bind 192.0.2.71     start and set up
+  python3 servers.py status --bind 192.0.2.71
+  python3 servers.py env --bind 192.0.2.71    write the env file the test harness sources
+  python3 servers.py ca --bind 192.0.2.71     export the CA that signs the trusted HTTPS listeners
   python3 servers.py known-hosts --bind ADDR     pin the SFTP servers' current host keys
   python3 servers.py rotate-hostkey              change the SFTP servers' host keys
   python3 servers.py quota 5MB|none              the Nextcloud user's quota
@@ -111,15 +111,22 @@ def generated(path, length=18):
 
 
 def lab_address(text):
-    """--bind as given when it is loopback or one of the lab builders' addresses (192.168.68.69 to
-    .74); exits otherwise."""
+    """--bind as given when it is 127.0.0.1 or an address in PUTGD_LAB_NETWORK; exits otherwise."""
+    network = os.environ.get('PUTGD_LAB_NETWORK', '')
     try:
         address = ipaddress.ip_address(text)
     except ValueError:
-        raise SystemExit('--bind takes one IPv4 address of this builder: 127.0.0.1 or a lab builder address, 192.168.68.69 to 192.168.68.74')
-    lab = ipaddress.IPv4Address('192.168.68.69') <= address <= ipaddress.IPv4Address('192.168.68.74') if address.version == 4 else False
-    if str(address) != text or not (str(address) == '127.0.0.1' or lab):
-        raise SystemExit('--bind %s is not 127.0.0.1 or a lab builder address (192.168.68.69 to 192.168.68.74); the servers would not stay on the lab network' % text)
+        raise SystemExit('--bind takes one IPv4 address of this builder: 127.0.0.1 or its lab network address')
+    if str(address) == text == '127.0.0.1':
+        return text
+    if not network:
+        raise SystemExit('Set PUTGD_LAB_NETWORK to the lab network, such as 192.0.2.0/24, to use --bind with anything but 127.0.0.1')
+    try:
+        lab = address in ipaddress.IPv4Network(network)
+    except ValueError as error:
+        raise SystemExit('PUTGD_LAB_NETWORK is not an IPv4 network: %s' % error)
+    if str(address) != text or not lab:
+        raise SystemExit('--bind %s is not 127.0.0.1 or an address in PUTGD_LAB_NETWORK (%s); the servers would not stay on the lab network' % (text, network))
     return text
 
 

@@ -218,11 +218,11 @@ def fetch_catalog(tag):
 
 def send_catalog(tag, host):
     """Unpack the catalog on HOST. The GitHub login stays here."""
-    out = fetch_catalog(tag)
     target = 'work/map-suite/builds/%s/catalog' % tag
+    unpack = desktop_lock.ssh_command(host, remote_command=('mkdir -p %s && tar -xf - -C %s' % (target, target),))
+    out = fetch_catalog(tag)
     with subprocess.Popen(['tar', '-C', str(out), '-cf', '-', '.'], stdout=subprocess.PIPE) as archive:
-        subprocess.run(desktop_lock.ssh_command(host, remote_command=(
-            'mkdir -p %s && tar -xf - -C %s' % (target, target),)), stdin=archive.stdout, check=True)
+        subprocess.run(unpack, stdin=archive.stdout, check=True)
     print('%s: %s' % (host, target))
 
 
@@ -1143,6 +1143,8 @@ def this_desktop(run, package, wait):
     (run.folder / 'host').mkdir(exist_ok=True)
     nightly.save(run.folder / 'host/package.json', {'installedBinarySha256': binaries})   # whose windows are put.gd's
     container = plan['host'] == 'container'
+    if not container and not (desktop_lock.USER and desktop_lock.HOSTS[plan['host']][0]):
+        raise CouldntRun('set PUTGD_LAB_HOSTS with an address for %s, and PUTGD_LAB_USER; see desktop_lock.py --help' % plan['host'])
     nightly.save(run.folder / 'host.json', {
         'name': plan['host'], 'run': str(run.folder / 'host'), 'transport': 'local',
         'user': os.environ.get('USER', 'lab') if container else desktop_lock.USER,
@@ -1395,7 +1397,10 @@ def main(argv=None):
     clearing.add_argument('run', type=Path)
     args = parser.parse_args(argv)
     if args.action == 'send-catalog':
-        send_catalog(args.tag, args.host)
+        try:
+            send_catalog(args.tag, args.host)
+        except desktop_lock.LockError as error:
+            parser.error(str(error))
         return 0
     if args.action == 'clear':
         run = Run(args.run)
@@ -1428,9 +1433,9 @@ def main(argv=None):
         raise KeyboardInterrupt   # unlike CouldntRun it is no result: the recipe runs again on --resume
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, stopped)
-    guard.machine()
-    BASE.mkdir(parents=True, exist_ok=True)
     try:
+        guard.machine()
+        BASE.mkdir(parents=True, exist_ok=True)
         if args.resume:
             private_inventory.arguments(args)
         run = Run(args.resume) if args.resume else Run.create(plan_run(args))
