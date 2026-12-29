@@ -231,7 +231,11 @@ class DeafWatcher(unittest.TestCase):
                         fresh = Path(root) / 'fresh'
                         fresh.write_text(text)
                         fresh.replace(board)
-                        time.sleep(1)
+                        end = time.monotonic() + 20
+                        while settings_effects._digest(text) not in out.read_text():
+                            self.assertLess(time.monotonic(), end, 'the reader never told it')
+                            time.sleep(.05)
+                        time.sleep(1)       # and does not tell it again
                 finally:
                     reading.kill()
                     reading.wait()
