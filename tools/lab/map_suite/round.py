@@ -383,7 +383,8 @@ class Round:
 
     def plain(self, host, text):
         """What ssh says about a wrong pin names the files; a log needs only the machine."""
-        return text.replace(self.pins(host), 'its pinned host key').replace(self.args.ssh_key, 'the key')
+        text = text.replace(self.pins(host), 'its pinned host key')
+        return text.replace(self.args.ssh_key, 'the key') if self.args.ssh_key else text   # the machine itself needs no key
 
     def ask(self, host, script, timeout=600, **more):
         return subprocess.run(self.command(host, script), check=True, capture_output=True, timeout=timeout, **more).stdout
@@ -930,7 +931,7 @@ def main(argv=None):
     args.state = round_.state = args.state.resolve()
     args.state.mkdir(parents=True, exist_ok=True)
     if args.action == 'run':
-        for host in args.machines:
+        for host in dict.fromkeys((*args.machines, TIER1_HOST)):
             if host != round_.here:
                 try:
                     desktop_lock.ssh_login(host, args.ssh_key)

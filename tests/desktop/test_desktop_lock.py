@@ -19,7 +19,13 @@ import lab_machines
 
 
 def setUpModule():
-    lab_machines.make_up(lock)
+    global machines
+    machines = lab_machines.made_up(lock)
+    machines.__enter__()
+
+
+def tearDownModule():
+    machines.__exit__(None, None, None)
 
 
 START = datetime.datetime(2026, 10, 19, 3, 0, tzinfo=datetime.timezone.utc)
@@ -1068,7 +1074,7 @@ class RemoteProtocol(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             def never(*args, **kwargs):
                 raise AssertionError('SSH must not run without a pinned host key')
-            reply = lock.call('f44', {'action': 'status'}, '/keys/id', pins=folder, run=never)
+            reply = lock.call('f44', {'action': 'status'}, pins=folder, run=never)
         self.assertTrue(reply['unreachable'])
         self.assertIn('never trust on first use', reply['message'])
 
@@ -1077,13 +1083,16 @@ class RemoteProtocol(unittest.TestCase):
         with tempfile.TemporaryDirectory() as pins:
             (Path(pins) / 'k72').mkdir()
             (Path(pins) / 'k72' / 'known_hosts').write_text('')
-            with mock.patch.dict(lock.HOSTS, k72=(None, 'Kubuntu')), mock.patch.object(lock, 'USER', ''):
-                reply = lock.call('k72', {'action': 'status'}, None, pins, run=never)
+            with mock.patch.dict(lock.HOSTS, k72=(None, 'Kubuntu')), mock.patch.object(lock, 'USER', ''), \
+                    mock.patch.object(lock, 'IDENTITY', None):
+                reply = lock.call('k72', {'action': 'status'}, pins=pins, run=never)
         self.assertTrue(reply['unreachable'])
         for name in ('PUTGD_LAB_HOSTS (no address for k72)', 'PUTGD_LAB_USER', 'PUTGD_LAB_SSH_KEY'):
             self.assertIn(name, reply['message'])
-        with self.assertRaisesRegex(lock.LockError, '^Set PUTGD_LAB_SSH_KEY in the environment'):
-            lock.ssh_command('k72', None)
+        with mock.patch.object(lock, 'IDENTITY', None):
+            with self.assertRaisesRegex(lock.LockError, '^Set PUTGD_LAB_SSH_KEY in the environment'):
+                lock.ssh_command('k72')
+            self.assertIn('/given/key', lock.ssh_command('k72', '/given/key'))
 
     def test_the_settings_come_from_the_environment(self):
         script = 'import desktop_lock as lock; print(*lock.ssh_command("m74"))'

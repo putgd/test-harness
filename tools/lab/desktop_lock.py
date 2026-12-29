@@ -947,7 +947,8 @@ def ssh_login(host, identity):
     return f'{USER}@{HOSTS[host][0]}'
 
 
-def ssh_command(host, identity=IDENTITY, pins=PINS, remote_command=('python3', '-')):
+def ssh_command(host, identity=None, pins=None, remote_command=('python3', '-')):
+    identity, pins = identity or IDENTITY, pins or PINS
     login = ssh_login(host, identity)
     return ['ssh', '-i', str(identity), '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
@@ -959,10 +960,10 @@ def remote_script(payload):
     return Path(__file__).read_text() + '\nraise SystemExit(remote(json.loads(%r)))\n' % json.dumps(payload)
 
 
-def call(host, payload, identity=IDENTITY, pins=PINS, run=subprocess.run, command=None, timeout=90):
+def call(host, payload, identity=None, pins=None, run=subprocess.run, command=None, timeout=90):
     """Send this script to HOST over pinned SSH and return its reply."""
     failed = {'ok': False, 'unreachable': True, 'host': host, 'action': payload['action']}
-    known_hosts = Path(pins) / host / 'known_hosts'
+    known_hosts = Path(pins or PINS) / host / 'known_hosts'
     if command is None and not known_hosts.is_file():
         return dict(failed, message=f'No pinned host key at {known_hosts}. Recover the verified pin '
                                     '(docs/lab/remote-builders.md); never trust on first use')

@@ -39,7 +39,13 @@ except ImportError:
 
 
 def setUpModule():
-    lab_machines.make_up(desktop_lock)
+    global machines
+    machines=lab_machines.made_up(desktop_lock)
+    machines.__enter__()
+
+
+def tearDownModule():
+    machines.__exit__(None,None,None)
 
 
 class UpdateMenu(unittest.TestCase):
@@ -720,6 +726,16 @@ class TargetSafety(unittest.TestCase):
                 with self.assertRaises(RecipeBlocked):
                     guard_target(self.arguments(builder),self.target(address,user,port))
 
+    def test_without_the_lab_settings_every_physical_profile_is_refused(self):
+        unset={host:(None,label) for host,(_,label) in desktop_lock.HOSTS.items()}
+        with patch.dict(desktop_lock.HOSTS,unset),patch.object(desktop_lock,'USER',''):
+            for address,user in (('192.0.2.70','someone'),(None,''),('','')):
+                target=self.target(address,user)
+                with self.subTest(address=address),self.assertRaises(RecipeBlocked):guard_target(self.arguments(),target)
+                target.require_lock.assert_not_called()
+        with patch.object(desktop_lock,'USER',''),self.assertRaises(RecipeBlocked):
+            guard_target(self.arguments(),self.target(user=''))
+
     def test_a_container_needs_no_lock_and_drives_only_its_own_desktop(self):
         def target(address='127.0.0.1', transport='local'):
             it = self.target(address)
@@ -979,6 +995,11 @@ class EndpointSafety(unittest.TestCase):
         with self.assertRaises(RecipeBlocked):verify_physical_endpoints(self.target)
         self.path.unlink();self.path.symlink_to(self.run/'another.sock')
         with self.assertRaises(RecipeBlocked):verify_physical_endpoints(self.target)
+
+    def test_a_profile_without_a_host_is_rejected_when_no_address_is_known(self):
+        self.path.unlink();self.executable='w0vncserver'
+        self.target.physical.config['host']=None
+        with patch.dict(desktop_lock.HOSTS,f44=(None,'Fedora')),self.assertRaises(RecipeBlocked):verify_physical_endpoints(self.target)
 
     def test_direct_native_vnc_requires_the_same_authenticated_machine(self):
         self.path.unlink();self.executable='w0vncserver'
