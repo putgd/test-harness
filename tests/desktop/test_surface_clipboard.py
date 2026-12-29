@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Clipboard lease contracts; simulated Qt is not desktop acceptance evidence."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -163,6 +164,34 @@ class ClipboardLeaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'identity changed'):
             stop_exact(identity)
         self.assertIsNone(child.poll())
+
+    def test_a_keeper_that_ends_while_it_is_read_needs_no_signal(self):
+        from tools.lab.surface_driver import clipboard
+        identity = clipboard.process_identity(os.getpid())
+        with mock.patch.object(clipboard, 'process_identity', side_effect=ProcessLookupError), \
+                mock.patch.object(clipboard.signal, 'pidfd_send_signal') as send:
+            self.assertIsNone(clipboard.stop_exact(identity))
+        send.assert_not_called()
+
+    def test_an_unrelated_process_that_ends_does_not_save_an_orphaned_keeper(self):
+        from tools.lab.surface_driver import clipboard
+        with tempfile.TemporaryDirectory() as folder:
+            keeper = Path(folder)/'4711'
+            keeper.mkdir()
+            root = Path('/tmp/sd-0a1b2c3d')     # core has already removed it
+            self.assertFalse(root.exists())
+            homes = dict(XDG_RUNTIME_DIR='runtime', XDG_CONFIG_HOME='config', XDG_DATA_HOME='data',
+                         XDG_STATE_HOME='state', XDG_CACHE_HOME='cache')
+            (keeper/'environ').write_bytes(b'\0'.join(f'{key}={root/name}'.encode() for key, name in homes.items()))
+            identity = dict(pid=4711, uid=os.getuid(), parent=1,
+                            argv=[b'python3', bytes(root/'clipboard-keeper.py'), bytes(root/'clipboard-state')])
+            ending = mock.MagicMock()
+            ending.__truediv__.return_value.read_text.side_effect = ProcessLookupError
+            with mock.patch.object(clipboard, 'process_identity', return_value=identity), \
+                    mock.patch.object(clipboard.Path, 'iterdir', side_effect=[iter([keeper]), iter([ending])]), \
+                    mock.patch.object(clipboard, 'stop_exact') as stop:
+                self.assertEqual(clipboard.reap_legacy('source'), [4711])
+            stop.assert_called_once_with(identity, restore_state=None)
 
     def test_native_clipboard_requires_a_verified_persistence_manager(self):
         from tools.lab.surface_driver.clipboard import restoration_plan

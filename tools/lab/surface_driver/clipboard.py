@@ -43,7 +43,7 @@ def stop_exact(identity, sig=signal.SIGTERM, timeout=5, restore_state=None):
     try:
         try:
             current = process_identity(identity['pid'])
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return
         if current['state'] == 'Z':
             return
@@ -127,7 +127,7 @@ def reap_legacy(source):
                             os.fsencode('XDG_RUNTIME_DIR=' + str(root / 'runtime')) in
                             (other / 'environ').read_bytes().split(b'\0')):
                         raise RuntimeError('another clipboard preservation run is active')
-                except (FileNotFoundError, PermissionError, NotADirectoryError):
+                except (FileNotFoundError, ProcessLookupError, PermissionError, NotADirectoryError):
                     pass
             stop_exact(identity, restore_state=None if missing_root else root / 'clipboard-state')
             stopped.append(identity['pid'])

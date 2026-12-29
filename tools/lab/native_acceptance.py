@@ -304,7 +304,7 @@ def resident_processes(runtime, data_root=None):
                 continue
             try:
                 env = environment(identity['pid'])
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 continue
             except (OSError, UnicodeError):
                 raise Refused('Cannot inspect an owned product process; absence is unproven') from None

@@ -609,8 +609,8 @@ def previous_worker_gone(owner):
             if ('--worker' in argv and '--output' in argv
                     and argv[argv.index('--output')+1] == str(evidence.parent)):
                 return False
-        except FileNotFoundError:
-            continue
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # It ended before or during the read.
         except (OSError, IndexError):
             return False
     return True
@@ -631,8 +631,8 @@ def guest_clients_live(run):
             if (not run.exists() and raw and Path(os.fsdecode(raw[0])).name.startswith('qemu-system-')
                     and any(disk in a.split(b',') or b'file='+disk in a.split(b',') for a in raw)):
                 return True
-        except FileNotFoundError:
-            continue
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # It ended before or during the read.
         except OSError:
             return True
     return False
