@@ -7,7 +7,7 @@
   suite.py run --resume RUN                                         carry on where a run stopped
   suite.py run TAG --desktop ID --recipes NAME --red                break the real thing: it must fail
   suite.py run TAG --desktop ubuntu-gnome-wayland --guest           in a virtual machine of that desktop (machine.py)
-  suite.py run private-SHA --private-source JSON --desktop ID --package deb   private Kubernetes build
+  suite.py run private-SHA --private-source JSON --desktop ID --package arch   private Kubernetes build
   suite.py send-catalog TAG HOST                                    from a machine signed in to GitHub
 
 The machine's own desktop is used, under its desktop lock, with a private put.gd profile; with --guest it is
@@ -134,6 +134,11 @@ def private_package(tag, asset, private, mounted, installed, *, inventory_plan=N
     if not isinstance(private, dict) or not re.fullmatch('[0-9a-f]{40}', private.get('harness', '')):
         raise CouldntRun('missing private source metadata')
     commit = private['commit']
+    target = private['package']
+    assets = {
+        'appimage': (APPIMAGE,),
+        'archlinux': ('archlinux-x86_64.pkg.tar.zst',),
+    }.get(target, (target + '-x86_64.deb', target + '-x86_64.rpm'))
     if (not desktop_lock.in_container() or tag != 'private-' + commit
             or not re.fullmatch('[0-9a-f]{40}', commit)
             or not re.fullmatch('[0-9a-f]{40}', private['tree'])
@@ -142,7 +147,7 @@ def private_package(tag, asset, private, mounted, installed, *, inventory_plan=N
             or private['kind'] not in ('pr', 'commit', 'worktree')
             or (private['dirty'] and private['kind'] != 'worktree')
             or (private['kind'] == 'pr' and (type(private.get('pr')) is not int or private['pr'] <= 0))
-            or asset not in (private['package'] + '-x86_64.deb', private['package'] + '-x86_64.rpm')):
+            or asset not in assets or (inventory_plan is not None and target in ('appimage', 'archlinux'))):
         raise CouldntRun('private builds require the requested native package in a lab container')
     if inventory_plan is not None:
         manifest = private_inventory.manifest(inventory_plan)
@@ -152,16 +157,21 @@ def private_package(tag, asset, private, mounted, installed, *, inventory_plan=N
             raise CouldntRun('private inventory cannot be used as a rendered catalog')
     build = read(mounted / 'build-info.json')
     if (build.get('gitCommit') != commit or build.get('gitTree') != private['tree']
-            or build.get('dirty') is not False or read(installed) != build
+            or build.get('dirty') is not False or (asset != APPIMAGE and read(installed) != build)
             or manifest['build'] != build):
         raise CouldntRun('private package and catalog must match the requested snapshot')
-    files = list(mounted.glob('*' + Path(asset).suffix))
+    suffix = '.pkg.tar.zst' if target == 'archlinux' else Path(asset).suffix
+    files = list(mounted.glob('*' + suffix))
     if len(files) != 1 or files[0].is_symlink() or not files[0].is_file():
         raise CouldntRun('expected one private native package')
     package = files[0]
     digest = nightly.digest(package)
     if (mounted / 'SHA256SUMS').read_text().split() != [digest, package.name]:
         raise CouldntRun('private package checksum mismatch')
+    if asset == APPIMAGE:
+        installed_image = HOME / '.local/bin/putgd.AppImage'
+        if installed_image.is_symlink() or not installed_image.is_file() or nightly.digest(installed_image) != digest:
+            raise CouldntRun('the installed AppImage differs from the private package')
     # check_installed unpacks next to the package. The incoming files are root-owned.
     kept = BASE / 'builds' / tag / asset
     if inventory_plan is not None:
@@ -432,7 +442,7 @@ def member(package, wanted):
     raise ValueError('no %s in this package' % wanted)
 
 
-def programs(tag, asset, package, *, helper=True):
+def programs(tag, asset, package, *, helper=True, private_build=None):
     """(PATH folder, program hashes): this build's putgd-launcher and putgd-cli and what the driver needs beside them."""
     folder = BASE / 'builds' / tag / (asset + '.bin')
     folder.mkdir(exist_ok=True)
@@ -446,6 +456,8 @@ def programs(tag, asset, package, *, helper=True):
             package.chmod(0o755)
             subprocess.run([str(package), '--appimage-extract'], cwd=image.parent, check=True,
                            stdout=subprocess.DEVNULL, timeout=300)
+        if private_build is not None and read(image / 'usr/share/putgd/build-info.json') != private_build:
+            raise CouldntRun('the AppImage build identity differs from the private package')
         shims = {name: body.format(name=package.name)
                  .replace('$HOME/putgd-lab/appimage/squashfs-root', str(image))
                  .replace('$HOME/' + package.name, str(package)) for name, body in lab.APPIMAGE_SHIMS.items()}
@@ -1113,7 +1125,8 @@ def this_desktop(run, package, wait):
     helper = plan['mode'] != 'container' or any(
         r['name'].startswith(('albums.', 'links.')) or any(i.startswith('mcp.') for i in r['interactions'])
         or r.get('helper') for r in plan['recipes'])
-    tools, binaries = programs(plan['tag'], plan['asset'], package, helper=helper)
+    private_build = read('/putgd/build-info.json') if plan.get('privateSource') and plan['asset'] == APPIMAGE else None
+    tools, binaries = programs(plan['tag'], plan['asset'], package, helper=helper, private_build=private_build)
     if 'inventorySha256' in plan and not {'/usr/bin/putgd', '/usr/bin/putgd-ui', '/usr/bin/putgd-cli'} <= binaries.keys():
         raise CouldntRun('the private package lacks required installed programs')
     # Its own folder: the driver treats this path as private, and refuses evidence stored under it.
