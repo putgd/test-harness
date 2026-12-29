@@ -319,11 +319,14 @@ def watch_parent(timeout_add, quit_player, parent, getppid=os.getppid, every_ms=
 
 def play(args):
     parent = os.getppid()  # before the slow output probe and GTK start, so an early exit counts too
-    try:
-        target = choose_output(session_monitors(), args.output)
-    except ValueError as error:
-        emit(ok=False, reason=str(error))
-        return EXIT_UNCOVERED
+    if args.output_rect is None:
+        try:
+            target = choose_output(session_monitors(), args.output)
+        except ValueError as error:
+            emit(ok=False, reason=str(error))
+            return EXIT_UNCOVERED
+    else:
+        target = {'rect': list(args.output_rect), 'names': []}
     Gtk, Gdk, GLib = gtk3()
     display = Gdk.Display.get_default()
     index = next((i for i in range(display.get_n_monitors())
@@ -331,6 +334,8 @@ def play(args):
     if index is None:
         emit(ok=False, reason='output_not_in_gtk3', rect=target['rect'])
         return EXIT_UNCOVERED
+    if args.output_rect is not None:
+        target['names'] = [display.get_monitor(index).get_model() or '?']
     state = {'code': 0, 'covered': False, 'pipeline': None}
     window = Gtk.Window(title=args.title)
     window.set_decorated(False)
@@ -490,7 +495,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('outputs')
     p = sub.add_parser('play')
-    p.add_argument('--output')
+    output = p.add_mutually_exclusive_group()
+    output.add_argument('--output')
+    output.add_argument('--output-rect', type=parse_rect, help='already verified logical output, X,Y,W,H')
     p.add_argument('--color', type=parse_color, default=MAGENTA)
     p.add_argument('--media', help='a putgd-record --av-marker clip, looped')
     p.add_argument('--pattern', action='store_true', help='a scrolling SMPTE pattern instead of --media')
