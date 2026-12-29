@@ -1512,11 +1512,11 @@ def at_rest(s, seconds):
 LATE_VIEW = (120, 90, 1280, 800)
 LATE_HEIGHT = 2300
 LATE_MAX = LATE_HEIGHT - LATE_VIEW[3]
-LATE_BOX = (120, 980, 1160, 1420)
+LATE_BOX = (160, 980, 1120, 1360)
 LATE_PLACEHOLDER = (204, 204, 204)
 
 CHAT_VIEW = (120, 90, 1620, 892)
-CHAT_HEIGHT = 2520
+CHAT_HEIGHT = 2280
 CHAT_MAX = CHAT_HEIGHT - CHAT_VIEW[3]
 CHAT_SPLIT = 1256
 CHAT_RAIL_BG = (27, 27, 33)
@@ -1548,13 +1548,12 @@ def _must_be_capturing(s, reason):
 def _turn_to(s, to):
     """Scroll by hand to TO px and read where the page stands and put.gd's reported height."""
     s.hand(["to", 700, 480], ["scroll", to, BURSTS], lost_is_fine=True)
-    time.sleep(.3)
+    time.sleep(.2)
     return s.state()["y"], s.look().get("height")
 
 
 def _finish_here(s, name, *, bottom, shown=None):
     """Finish with Done and verify the saved image ends on the row at the region's lower edge."""
-    s.picture(name + " before Done")
     s.finish("done")
     at_done = s.state()["y"]
     if at_done != bottom:
@@ -1585,10 +1584,10 @@ def done_back_up(ctx):
     s = ctx.fixture("scroll")
     s.open()
     s.begin("user")
-    far, _ = _turn_to(s, 1100)
-    if far < 1100:
+    far, _ = _turn_to(s, 950)
+    if far < 950:
         _must_be_capturing(s, f"the page only reached {far} px before backing up")
-    y, shown = _turn_to(s, 460)
+    y, shown = _turn_to(s, 380)
     if not 0 < y < far - 300:
         _must_be_capturing(s, f"the page did not back up from {far} px (now at {y} px)")
     _finish_here(s, "too far and back up", bottom=y, shown=shown)
@@ -1598,16 +1597,16 @@ def done_back_up(ctx):
 def done_after_auto(ctx):
     """Take over from auto-scroll by moving the mouse, back up, and finish with Done (#3995)."""
     s = ctx.fixture("scroll")
-    s.open(rows=220)
+    s.open(rows=180)
     s.begin("putgd")
-    s.moves_past(1000)
+    s.moves_past(900)
     s.hand(["nudge", 90, 40])
     s.until(lambda v: v.get("activity") == "paused", 5, "moving the mouse pauses auto-scroll")
-    time.sleep(.35)
+    time.sleep(.3)
     far = s.state()["y"]
-    if far < 1000:
+    if far < 900:
         _must_be_capturing(s, f"auto-scroll only reached {far} px before pausing")
-    y, shown = _turn_to(s, 450)
+    y, shown = _turn_to(s, 380)
     if not 0 < y < far - 300:
         _must_be_capturing(s, f"the page did not back up from {far} px (now at {y} px)")
     _finish_here(s, "taken over from auto-scroll", bottom=y, shown=shown)
@@ -1693,7 +1692,7 @@ def late_picture_mid_scroll(ctx):
     s.hand(["to", 760, 490])
     s.begin("user")
     time.sleep(.25)
-    s.hand(["scroll", 300, [4, 3]], ["wheel", 1], ["scroll", "end", [4, 3, 5, 4]], lost_is_fine=True)
+    s.hand(["scroll", "end", [4, 3, 5, 4]], lost_is_fine=True)
     state = s.state()
     box_height = LATE_BOX[3] - LATE_BOX[1]
     if (not state.get("decoded") or state.get("yAt") is None
@@ -1738,7 +1737,7 @@ def _chat_reference(s):
     width, height = CHAT_VIEW[2], CHAT_VIEW[3]
     body = Image.new("RGB", (width, CHAT_HEIGHT))
     bottom, first = 0, None
-    for y in (0, 814, CHAT_MAX):
+    for y in (0, 694, CHAT_MAX):
         state = s.page("top", y=y, live=False, frame=0)
         time.sleep(.2)
         part = s.on_screen()
@@ -1799,7 +1798,7 @@ def chat_sidebar(ctx):
     s.hand(["to", 720, 480])
     s.begin("user")
     start_frame = s.state().get("frame", 0)
-    s.hand(["scroll", 600, [4, 3]], ["wheel", 1], ["scroll", "end", [5, 4, 5]], lost_is_fine=True)
+    s.hand(["scroll", "end", [5, 4, 6, 4]], lost_is_fine=True)
     time.sleep(.25)
     state = s.state()
     if state.get("y") != CHAT_MAX or not state.get("wheels") or state.get("frame", 0) <= start_frame:

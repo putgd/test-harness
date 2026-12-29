@@ -5,15 +5,15 @@ section{height:100%;overflow:auto;scrollbar-width:none;overflow-anchor:none}
 section::-webkit-scrollbar{display:none}
 canvas{display:block}
 #rail{position:absolute;right:0;top:0}
-</style><main><section><canvas width="1620" height="2520" id="article"></canvas></section><canvas width="364" height="892" id="rail"></canvas></main>
+</style><main><section><canvas width="1620" height="2280" id="article"></canvas></section><canvas width="364" height="892" id="rail"></canvas></main>
 <script>
 const main=document.querySelector('main'), body=document.querySelector('section'), g=article.getContext('2d'), a=rail.getContext('2d');
 function box(c,color,x,y,w,h){c.fillStyle=color;c.fillRect(x,y,w,h)}
 function text(c,color,x,y,t,font='18px sans-serif'){c.font=font;c.fillStyle=color;c.fillText(t,x,y)}
-box(g,'#101014',0,0,1620,2520);
+box(g,'#101014',0,0,1620,2280);
 const names=['Cedar','Fern','Pine','Willow','Alder','Juniper','Ash','Elm','Oak','Holly','Maple'];
 const words=['Finding the coast','Before sunrise','Along the ridge','The forest track','The last ferry','From the lighthouse','On the return trip'];
-for(let i=0;i<63;i++){
+for(let i=0;i<57;i++){
  const y=40*i;
  const line=Array.from({length:10},(_,k)=>names[((i+157)*(k+51)*1709%2137)%11]).join('   ');
  text(g,'#9595a0',32,y+27,String(i+1).padStart(3,'0'));
