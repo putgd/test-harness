@@ -1,4 +1,5 @@
 """Controller policy tests; these do not claim graphical desktop acceptance."""
+import errno
 import json
 import os
 import re
@@ -137,6 +138,21 @@ class NightlyTests(unittest.TestCase):
             self.assertFalse(nightly.previous_worker_gone(owner))
         owner['worker']['boot'] = 'previous-boot'
         self.assertTrue(nightly.previous_worker_gone(owner))
+
+    def test_a_process_that_ends_while_it_is_read_is_gone_but_an_unreadable_one_may_live(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nightly.save(root/'row/result.json', dict(session='old-nightly', finishedAt='yesterday'))
+            owner = dict(session='old-nightly', evidence=str(root/'row'))
+            for code, ended in ((errno.ESRCH, True), (errno.ENOENT, True), (errno.EACCES, False), (errno.EIO, False)):
+                # Its folder is still there, and the read of its command line fails. ESRCH is what Linux says
+                # when the process ended after the file was opened.
+                with self.subTest(error=errno.errorcode[code]), \
+                        patch.object(nightly.Path, 'glob', return_value=[Path('/proc/self')]), \
+                        patch.object(nightly.Path, 'read_bytes', side_effect=OSError(code, os.strerror(code))) as read:
+                    self.assertEqual(nightly.previous_worker_gone(owner), ended)
+                    self.assertEqual(nightly.guest_clients_live(root/'run'), not ended)
+                    self.assertEqual(read.call_count, 2)
 
     def stale_fixture(self, root, *, live=False, legacy=False, lend=None, missing=True):
         from tools.lab.desktop_lock import Desktop, now_utc

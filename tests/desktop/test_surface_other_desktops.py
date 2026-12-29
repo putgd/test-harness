@@ -316,6 +316,15 @@ class StoppedButForTheKeeper(unittest.TestCase):
         with self.assertRaisesRegex(native_acceptance.Refused, 'absence is unproven'):
             self.ask()
 
+    def test_a_putgd_that_ends_while_it_is_read_is_gone(self):
+        with patch.object(Path, 'iterdir', return_value=[Path('/proc') / str(os.getpid())]), \
+                patch.object(native_acceptance, 'process', return_value=dict(pid=os.getpid(), exe='/usr/bin/putgd', startTicks=1)):
+            with patch.object(native_acceptance, 'environment', side_effect=ProcessLookupError):
+                self.assertEqual(self.ask(), [])
+            with patch.object(native_acceptance, 'environment', side_effect=PermissionError), \
+                    self.assertRaisesRegex(native_acceptance.Refused, 'absence is unproven'):
+                self.ask()
+
 
 if __name__ == '__main__':
     unittest.main()
