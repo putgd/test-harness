@@ -394,6 +394,47 @@ class Machines(unittest.TestCase):
                     self.assertRaises(OSError, rounds.code_of, TAG, folder)
 
 
+class Settings(unittest.TestCase):
+    def test_a_worker_gets_its_address_and_account_from_the_round(self):
+        """Its own environment has none: ssh passes nothing on."""
+        lock, seen = rounds.desktop_lock, {}
+
+        class Worker:
+            def __init__(self, job, lines):
+                seen.update(job, host=rounds.guard.machine(), user=lock.USER,
+                            child=subprocess.run([sys.executable, '-c', 'import desktop_lock as d; print(d.HOSTS["k72"][0], d.USER)'],
+                                                 cwd=ROOT / 'tools/lab', check=True, capture_output=True, text=True).stdout.split())
+
+            def go(self):
+                return 'finished', None
+
+            def report(self, *outcome):
+                return dict(outcome=outcome[0])
+        nothing = {host: (None, label) for host, (_, label) in lock.HOSTS.items()}
+        process = mock.Mock(stdout=[], returncode=0)
+        with tempfile.TemporaryDirectory() as folder, lab_machines.made_up(lock), \
+                mock.patch.dict(lock.HOSTS, k72=('127.0.0.1', 'Kubuntu')):
+            round_ = rounds.Round(argparse.Namespace(state=Path(folder), at=None, ssh_key='/x/key', known_hosts='/x/MACHINE', hours=3, wait=1, recipes='*'))
+            round_.here = None
+            job = dict(id='20261222T040000Z', started='2026-12-22T04:00:00+00:00', tag=TAG, driver='c' * 40, machines={})
+            with mock.patch.object(round_, 'prepare'), mock.patch.object(rounds, 'say') as said, \
+                    mock.patch.object(rounds.subprocess, 'Popen', return_value=process) as started:
+                round_.machine('k72', job, None, {})
+            self.assertTrue(process.stdin.write.called, said.call_args)
+            sent = process.stdin.write.call_args_list[0].args[0]
+            self.assertNotIn('PUTGD_LAB', ' '.join(started.call_args.args[0]))
+            with mock.patch.dict(lock.HOSTS, nothing), mock.patch.object(lock, 'USER', ''), mock.patch.object(rounds, 'Worker', Worker), \
+                    mock.patch.object(lock, 'LOCK_DIR', folder), mock.patch.object(sys, 'stdin', io.StringIO(sent)), \
+                    mock.patch.object(rounds.signal, 'signal'), mock.patch('sys.stdout', new_callable=io.StringIO) as out, \
+                    mock.patch.dict(os.environ, PUTGD_MAP_SUITE_BASE=folder):
+                for name in ('PUTGD_LAB_HOSTS', 'PUTGD_LAB_USER'):
+                    os.environ.pop(name, None)
+                self.assertEqual(rounds.work(), 0)
+        self.assertEqual((seen['host'], seen['user'], seen['child']), ('k72', 'someone', ['127.0.0.1', 'someone']))
+        self.assertNotIn('machine', seen)
+        self.assertEqual(json.loads(out.getvalue().removeprefix('@round ')), dict(outcome='finished'))
+
+
 class Stopping(unittest.TestCase):
     def worker(self, folder, **job):
         read, write = os.pipe()

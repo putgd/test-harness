@@ -331,8 +331,16 @@ class Worker:
                     results=[{k: r.get(k) for k in ('recipe', 'result', 'reason', 'seconds', 'red')} for r in found])
 
 
+def know(name, address, user):
+    """The settings of the one who started the round, for this machine and what it starts. ssh passes no environment on."""
+    os.environ.update(PUTGD_LAB_HOSTS='%s=%s' % (name, address), PUTGD_LAB_USER=user)
+    desktop_lock.HOSTS[name] = address, desktop_lock.HOSTS[name][1]
+    desktop_lock.USER = user
+
+
 def work():
     job = json.loads(sys.stdin.readline())
+    know(*job.pop('machine'))
     base = Path(os.environ.setdefault('PUTGD_MAP_SUITE_BASE', str(Path.home().resolve() / THERE)))
     with (base / 'round.lock').open('a') as lock:
         try:
@@ -518,7 +526,8 @@ class Round:
         try:
             self.prepare(host, round_, catalog)
             job = dict(round=round_['id'], tag=round_['tag'], hours=self.args.hours, wait=self.args.wait,
-                       recipes=self.args.recipes, seconds=max(0, self.seconds_left()), file=file_name(round_))
+                       recipes=self.args.recipes, seconds=max(0, self.seconds_left()), file=file_name(round_),
+                       machine=(host, desktop_lock.HOSTS[host][0], desktop_lock.USER))   # by stdin: a command line is public there
             process = subprocess.Popen(self.command(host, 'cd %s/repo && exec python3 tools/lab/map_suite/round.py work' % THERE),
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             process.stdin.write(json.dumps(job) + '\n')
