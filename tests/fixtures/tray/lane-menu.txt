@@ -14,6 +14,8 @@ Edit image  ▸    #13
 Copy from region  ▸    #59
     Copy text from region    #41
     Copy image from region    #51
+    Pick screen color    #65
+    Pixel ruler    #66
 Record screen    #16
 ────    #53
 Upload clipboard    #4

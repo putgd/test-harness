@@ -184,6 +184,7 @@ class PanelInput(unittest.TestCase):
         ctx.keys, ctx.drag, ctx.focus = Mock(), Mock(), Mock()
         ctx.fixture = Mock(return_value=SimpleNamespace(root='/private', output_dir='/private/out'))
         replies = {'ui.snapshot': dict(operationsReady=True, diagnostics=dict(trayAvailable=True)),
+                   'capabilities': {'source': {'capture': {'pickcolor': {}, 'ruler': {}}}},
                    'settings.get': dict(metadata=dict(acceptedRevision=3)), 'settings.patch': {},
                    'operation.inspect': dict(state='editing'), 'editor.saveCopy': {}, 'editor.cancel': {},
                    'operation.recent': dict(operations=[])}

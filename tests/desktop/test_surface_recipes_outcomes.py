@@ -372,6 +372,28 @@ class TrayOracle(unittest.TestCase):
         top, _ = self.fixture()
         self.assertEqual(list(outcomes.tray_layout(encrypted_upload=True)), top)
 
+    def test_copy_rows_follow_the_build_even_when_actions_are_disabled(self):
+        old = ('Copy text from region', 'Copy image from region')
+        current = old + ('Pick screen color', 'Pixel ruler')
+        ctx = Mock()
+        ctx.expect = self.assertTrue
+        def check(actions, labels):
+            capture = {name: {'available': False} for name in actions}
+            ctx.call.return_value = {'source': {'capture': capture}}
+            menus = outcomes._lane_tray_submenus()
+            menus['Copy from region'] = labels
+            rows = [dict(label=name, submenu=True, children=[dict(label=s, visible=True) for s in children])
+                    for name, children in menus.items()]
+            outcomes._verify_served_submenus(ctx, rows)
+
+        actions = ('pickcolor', 'ruler')
+        check((), old)
+        check(actions, current)
+        for advertised, wrong in [((), current), (actions, old), (actions, current[:-1]),
+                                  (actions, old + current[2:][::-1]), (actions[:1], current)]:
+            with self.subTest(advertised=advertised, wrong=wrong), self.assertRaises(AssertionError):
+                check(advertised, wrong)
+
     def test_every_action_submenu_matches_the_app(self):
         _, submenus = self.fixture()
         lane = outcomes._lane_tray_submenus()
