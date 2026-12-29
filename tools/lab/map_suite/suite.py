@@ -442,7 +442,18 @@ def member(package, wanted):
     raise ValueError('no %s in this package' % wanted)
 
 
-def programs(tag, asset, package, *, helper=True, private_build=None):
+def verify_appimage_build(image, mounted=Path('/putgd/build-info.json')):
+    info = image / 'usr/share/putgd/build-info.json'
+    try:
+        if (info.resolve(strict=True) == info and info.is_file()
+                and mounted.is_file() and not mounted.is_symlink() and read(info) == read(mounted)):
+            return
+    except (OSError, ValueError, RuntimeError):
+        pass
+    raise CouldntRun('the AppImage build identity differs from the private package')
+
+
+def programs(tag, asset, package, *, helper=True):
     """(PATH folder, program hashes): this build's putgd-launcher and putgd-cli and what the driver needs beside them."""
     folder = BASE / 'builds' / tag / (asset + '.bin')
     folder.mkdir(exist_ok=True)
@@ -456,8 +467,8 @@ def programs(tag, asset, package, *, helper=True, private_build=None):
             package.chmod(0o755)
             subprocess.run([str(package), '--appimage-extract'], cwd=image.parent, check=True,
                            stdout=subprocess.DEVNULL, timeout=300)
-        if private_build is not None and read(image / 'usr/share/putgd/build-info.json') != private_build:
-            raise CouldntRun('the AppImage build identity differs from the private package')
+        if tag.startswith('private-'):
+            verify_appimage_build(image)
         shims = {name: body.format(name=package.name)
                  .replace('$HOME/putgd-lab/appimage/squashfs-root', str(image))
                  .replace('$HOME/' + package.name, str(package)) for name, body in lab.APPIMAGE_SHIMS.items()}
@@ -1125,8 +1136,7 @@ def this_desktop(run, package, wait):
     helper = plan['mode'] != 'container' or any(
         r['name'].startswith(('albums.', 'links.')) or any(i.startswith('mcp.') for i in r['interactions'])
         or r.get('helper') for r in plan['recipes'])
-    private_build = read('/putgd/build-info.json') if plan.get('privateSource') and plan['asset'] == APPIMAGE else None
-    tools, binaries = programs(plan['tag'], plan['asset'], package, helper=helper, private_build=private_build)
+    tools, binaries = programs(plan['tag'], plan['asset'], package, helper=helper)
     if 'inventorySha256' in plan and not {'/usr/bin/putgd', '/usr/bin/putgd-ui', '/usr/bin/putgd-cli'} <= binaries.keys():
         raise CouldntRun('the private package lacks required installed programs')
     # Its own folder: the driver treats this path as private, and refuses evidence stored under it.

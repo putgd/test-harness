@@ -87,6 +87,30 @@ class PrivatePackage(unittest.TestCase):
         kept, _ = suite.package_for(*args, mounted=self.mounted)
         self.assertEqual(kept.read_bytes(), package.read_bytes())
 
+    def test_appimage_must_contain_its_own_valid_build_info(self):
+        image = self.base / 'appimage'
+        info = image / 'usr/share/putgd/build-info.json'
+        info.parent.mkdir(parents=True)
+        for contents in (None, 'invalid JSON', json.dumps(dict(self.build, gitCommit='c' * 40))):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    info.write_text(contents)
+                with self.assertRaisesRegex(CouldntRun, 'AppImage build identity differs'):
+                    suite.verify_appimage_build(image, self.installed)
+        info.unlink()
+        info.symlink_to(self.installed)
+        with self.assertRaisesRegex(CouldntRun, 'AppImage build identity differs'):
+            suite.verify_appimage_build(image, self.installed)
+        info.unlink()
+        info.write_text(json.dumps(self.build))
+        suite.verify_appimage_build(image, self.installed)
+
+    def test_inventory_still_rejects_arch_and_appimage(self):
+        for target, asset in [('archlinux', 'archlinux-x86_64.pkg.tar.zst'), ('appimage', suite.APPIMAGE)]:
+            with self.subTest(target=target), self.assertRaisesRegex(CouldntRun, 'requested native package'):
+                suite.private_package(self.tag, asset, self.source(target), self.mounted, self.installed,
+                                      inventory_plan={})
+
 
 class ContainerLogin(unittest.TestCase):
     def test_nixos_plasma_reads_the_wrapped_shells_session(self):
