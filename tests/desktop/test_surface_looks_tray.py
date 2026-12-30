@@ -469,5 +469,26 @@ class TheNextBannerComes(unittest.TestCase):
             looks('gnome-shell*', 9)
 
 
+class WhichWindow(unittest.TestCase):
+    """put.gd 26.1230.12579 began to ask on Hyprland which window "Capture window" in the tray means."""
+
+    def test_the_question_is_expected_on_hyprland_from_that_build_on(self):
+        def expected(kind, version):
+            ctx = SimpleNamespace(profile={'compositor': {'kind': kind}}, call=lambda method: {'build': {'version': version}})
+            return tray._asks_which_window(ctx)
+        for version, asks in (('26.1230.12573', False), ('26.1230.12579', True), ('27.105.13001', True), ('26.1221.9027', False), (None, False)):
+            self.assertEqual(expected('hyprctl', version), asks, version)
+        self.assertFalse(expected('kwin', '26.1230.12579'))
+
+    def test_a_capture_without_the_question_fails_and_nothing_is_clicked(self):
+        def expect(ready, words):
+            if not ready:
+                raise RecipeFailed(words)
+        ctx = SimpleNamespace(shell=lambda command: {'stdout': '{}'}, wait=lambda ready, words, timeout: ready(), expect=expect)
+        with mock.patch.object(tray, '_recent_state', return_value='completed'), \
+                self.assertRaisesRegex(RecipeFailed, 'which of the two windows'):
+            tray._pick_window(ctx, {'id': 'one'}, 'trayFixture')
+
+
 if __name__ == '__main__':
     unittest.main()
