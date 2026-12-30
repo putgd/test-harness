@@ -531,11 +531,13 @@ def desktop_setup(ctx):
         while not notice and time.monotonic() < until:
             notice = next((n for n in ctx.notifications() if n.get('id') not in known and n.get('summary') == SETUP), None)
             time.sleep(.2)
-        in_turn.found(ctx, title=notice and notice['summary'], words_sent_to_the_desktop=notice and notice.get('body'))
+        now = state()
+        in_turn.found(ctx, title=notice and notice['summary'], words_sent_to_the_desktop=notice and notice.get('body'), desktop_setup=now)
         if notice:
             tray._drawn_notice(ctx, notice)
             ctx.frame('turned-off')
-        ctx.expect(bool(notice) and TURNED_OFF in notice.get('body', ''), told)
+        # #4252: put.gd took it that GNOME was still starting the extension. Any other failure here is a new one.
+        ctx.expect(bool(notice) and TURNED_OFF in notice.get('body', ''), told, issue=4252 if not notice and now == 'checking' else None)
     in_turn.act(ctx, lambda: turn('disable'), shown, shows=told)
 
     ready = 'put.gd says that the desktop is set up again'
