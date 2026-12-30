@@ -490,6 +490,11 @@ ANSWERS = ('gdbus call --session --dest org.gnome.Shell --object-path /org/putgd
            '--method org.putgd.LabWitness.Desktop | grep -q overviewVisible')
 
 
+# As a person runs it, with the desktop's own settings folder. GNOME's service for extensions ends after two idle seconds. When it goes
+# just then, the tool edits the settings itself, and this run's private folder would show it an empty list: the extension stays in both.
+TURN = 'XDG_CONFIG_HOME="$HOME/.config" XDG_RUNTIME_DIR="$PIPEWIRE_RUNTIME_DIR" gnome-extensions %s %s'
+
+
 def _extensions_back(ctx, turn):
     """put.gd's extension is on for the checks after this one, and so is the lab's own, which tells them where the windows are. GNOME
     restarts every extension it loaded after the one that is turned off, and once the lab's no longer answered (Fedora 45, 2026-12-30)."""
@@ -500,7 +505,7 @@ def _extensions_back(ctx, turn):
         return
     ctx.note("the lab's extension no longer answers and is started again")
     for how in 'disable', 'enable':
-        ctx.shell('gnome-extensions %s %s' % (how, WITNESS), cleanup=True)
+        ctx.shell(TURN % (how, WITNESS), cleanup=True)
         time.sleep(1)
     until = time.monotonic() + 10
     while not answers():
@@ -520,7 +525,7 @@ def desktop_setup(ctx):
     ctx.wait(lambda: state() == 'ready', 'put.gd says that the desktop is set up', timeout=20)
 
     def turn(how, **more):
-        ctx.expect(ctx.shell('gnome-extensions %s %s' % (how, EXTENSION), **more)['returncode'] == 0, 'GNOME takes the command to %s the extension' % how)
+        ctx.expect(ctx.shell(TURN % (how, EXTENSION), **more)['returncode'] == 0, 'GNOME takes the command to %s the extension' % how)
     scope.defer("the desktop's extensions", lambda: _extensions_back(ctx, turn), guest_only=True)
     tray._earlier_banners_away(ctx)
     known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
