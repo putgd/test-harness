@@ -139,7 +139,19 @@ except FileNotFoundError:
 BY_KEY, BY_PASSWORD = 1001, 1002    # the server's two accounts, storage_servers/sftp-entrypoint.sh
 
 
-@recipe('destinations.sftp', destinations=('local',), timeout=720, red=in_turn.red)
+def _over_test_upload(ctx, message):
+    """Whether put.gd's MESSAGE about the last step, or the cross that closes it, lies over the button Test upload (putgd/put.gd-desktop#4342).
+    One that has a place of its own beside the button covers nothing."""
+    shown = {'owned': True, 'visible': True, 'showing': True}
+    places = lambda **which: [row['rect'] for row in ctx.accessible({**shown, **which}) if row.get('rect')]
+    messages, crosses = places(name=message), places(name='Dismiss notice', role='push button')
+    buttons = places(name='Test upload*', role='push button')
+    if not messages or not buttons:     # with the button out of sight, a message that floats would lie over it once it is scrolled to
+        return bool(messages and crosses)
+    return any(x < X + W and X < x + w and y < Y + H and Y < y + h for x, y, w, h in messages + crosses for X, Y, W, H in buttons)
+
+
+@recipe('destinations.sftp', destinations=('local',), timeout=600, red=in_turn.red)
 @in_turn.check
 @page._failure_frame
 def sftp(ctx):
@@ -171,11 +183,10 @@ def sftp(ctx):
         _click(ctx, 'testDestination')
         ctx.wait(lambda: ctx.accessible({'owned': True, 'name': name, 'visible': True, 'enabled': True}), 'put.gd offers ' + control, timeout=45)
 
-    def uncovered(name):
-        # put.gd's message about the last step can lie over the button Test upload. It goes away by itself after a few seconds.
-        message = lambda: ctx.accessible({'owned': True, 'name': name, 'visible': True, 'showing': True})
-        _by(ctx, message, 3)
-        ctx.wait(lambda: not message(), "put.gd's message no longer covers Test upload", timeout=30)
+    def uncovered(message):
+        if _by(ctx, lambda: _over_test_upload(ctx, message), 3):
+            ctx.note("put.gd's message lies over Test upload")
+            ctx.wait(lambda: not _over_test_upload(ctx, message), "put.gd's message no longer covers Test upload", timeout=30)
     trusted = "Trust key keeps the server's real fingerprint"
 
     def known():
