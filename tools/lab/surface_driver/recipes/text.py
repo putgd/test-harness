@@ -265,6 +265,18 @@ def select(ctx, rect, page=None):
     ctx.drag((x - EDGE, y - EDGE), (x + w + EDGE, y + h + EDGE))
 
 
+def _menu_now(image, opened):
+    """The part of the menu's box that still has the menu's own colour. Entries that open inside it can need less room, and a white window
+    that then shows below them keeps the text reader from reading them (Omarchy, 2026-12-30)."""
+    from PIL import Image, ImageChops
+    x, y, _, _ = opened['box']
+    before, now = opened['image'].convert('RGB').crop(opened['box']), image.crop(opened['box'])
+    _, colour = max(before.getcolors(before.width * before.height))
+    far = ImageChops.difference(now, Image.new('RGB', now.size, colour)).convert('L')
+    left, top, right, bottom = far.point(lambda v: 255 * (v < 4)).getbbox() or (0, 0, *now.size)
+    return x + left, y + top, x + right, y + bottom
+
+
 def pick_from_tray(ctx, label):
     """Open the tray menu, open Copy from region, click LABEL: accessible nodes where the tray has them, pixels elsewhere."""
     from tools.lab.surface_driver.recipes import outcomes
@@ -289,8 +301,8 @@ def pick_from_tray(ctx, label):
             x0, y0, x1, y1 = opened['box']
             change = ImageChops.difference(image, opened['image'].convert('RGB'))
             left, right = (0, 0, x0 - 2, image.height), (x1 + 2, 0, image.width, image.height)
-            for area in (left, right, opened['box']):
-                if area is not opened['box']:
+            for area in (left, right, _menu_now(image, opened), opened['box']):
+                if area in (left, right):
                     new = change.crop(area).getbbox() if area[0] < area[2] else None
                     if new is None:
                         continue

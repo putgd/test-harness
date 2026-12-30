@@ -354,6 +354,7 @@ def auto_scroll(ctx):
     settings.saved(ctx, 'preferences.scrollCaptureAutoScroll', True, 1)
     settings.frame(ctx, 'switched-on', 1)
     history._close_window(ctx, 'settings')
+    s.show(s.app)       # for Settings, Hyprland took the page out of full screen, and it came back as a tile: no longer where it was measured
     whole = 'put.gd scrolls by itself, and the picture holds the whole page'
 
     def scrolls():
