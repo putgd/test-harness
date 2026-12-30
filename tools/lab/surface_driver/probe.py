@@ -3171,6 +3171,13 @@ def x11_pointer():
         xlib.XCloseDisplay(display)
 
 
+def x11_exists(wid):
+    try:
+        return bool(run('xwininfo', '-id', wid))
+    except subprocess.CalledProcessError:
+        return False
+
+
 def x11_ancestors(wid):
     chain = [str(wid)]
     for _ in range(12):
@@ -3908,7 +3915,13 @@ def layout(query):
         rank = {wid: len(tops)-index for index, wid in enumerate(tops)}
         for w in x11_windows({'title': '.*', 'owned': False}):
             frame = w.get('frame') or {k: w[k] for k in ('x', 'y', 'width', 'height')}
-            chain = x11_ancestors(w['window_id'])
+            try:
+                chain = x11_ancestors(w['window_id'])
+            except subprocess.CalledProcessError:
+                # A banner that closes just now is in the list and gone a moment later (Budgie, 2026-12-30). A window that is still there fails.
+                if x11_exists(w['window_id']):
+                    raise
+                continue
             if len(chain) == 1 and w['window_id'] not in rank:
                 continue  # the root window itself (xdotool search matches it)
             top = chain[-2] if len(chain) > 1 else chain[-1]
