@@ -252,6 +252,9 @@ function renderMap(main){
   const card = document.createElement('div'); card.className = 'card';
   card.innerHTML = '<h3>' + esc(s.label) + '<span class="n">' + items.length + '</span></h3>';
   items.forEach(i => card.appendChild(rowHtml(i, i.to ? ' → ' + surfaceById[i.to].label : '')));
+  const unknown = s.id === 'shortcuts' && DATA.unknownActions || [];
+  if(unknown.length) card.insertAdjacentHTML('beforeend', '<details><summary>' + unknown.length + ' actions of put.gd that this map does not list</summary><ul>' +
+   unknown.map(a => '<li><code>' + esc(a) + '</code></li>').join('') + '</ul></details>');
   left.appendChild(card);
  });
  main.appendChild(left);
@@ -376,6 +379,7 @@ function renderMatrix(main){
 
 function gapsText(){
  const lines = ['# Surface map gaps' + (desktop ? ' — ' + desktopLabel[desktop] : ''), ''];
+ (DATA.unknownActions || []).forEach(a => lines.push('- [ ] action not in inventory: ' + a));
  DATA.surfaces.forEach(s => {
   const items = DATA.interactions.filter(i => i.surface === s.id);
   const open = items.filter(i => status(i)!=='not-here' && (!passedAs(i) || status(i)==='failed'));

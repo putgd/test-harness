@@ -45,12 +45,12 @@ MAX_BYTES, MAX_ROWS, MAX_FILES = 1 << 20, 2000, 400
 DAYS = 14       # how old a pass may be when the page is drawn
 
 
-def warn(text):
+def warn(text, level='warning'):
     text = ''.join(c if c.isprintable() else ' ' for c in str(text))
     if os.environ.get('GITHUB_ACTIONS') == 'true':
-        print('::warning title=Map results::' + text.replace('%', '%25'), flush=True)
+        print('::%s title=Map results::' % level + text.replace('%', '%25'), flush=True)
     else:
-        print('warning: ' + text, file=sys.stderr)
+        print('%s: %s' % (level, text), file=sys.stderr)
 
 
 # ---------------------------------------------------------------- the format
