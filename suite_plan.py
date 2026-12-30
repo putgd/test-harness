@@ -24,7 +24,7 @@ from tools.lab.surface_map import automated
 
 ROOT = Path(__file__).resolve().parent
 LAB = ROOT.parent / 'lab/lab.json'
-LIMITS = {'pr': 2, 'commit': 4, 'nightly': 30, 'weekly': 32, 'stable': 64}
+LIMITS = {'pr': 2, 'commit': 4, 'nightly': 32, 'weekly': 32, 'stable': 64}
 MAX_SECONDS = 600
 
 # These dedicated jobs always ask for a reference frame when they open
