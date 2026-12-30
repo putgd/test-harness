@@ -43,19 +43,31 @@ def copy_all(ctx):
     in_turn.end(ctx)
 
 
+def _other_text_lost(saved, original, item):
+    """Whether letters outside the box of ITEM are no longer in SAVED as they were. Judged without put.gd's own word on where its marks are."""
+    from PIL import ImageChops
+    x0, y0, x1, y1 = item['box']
+    before = original.copy()
+    before.paste((255, 255, 255), (x0 - 2, y0 - 2, x1 + 3, y1 + 3))
+    letters = before.convert('L').point(lambda value: 255 * (value < 207))
+    changed = ImageChops.difference(original, saved).convert('L').point(lambda value: 255 * (value > 16))
+    return ImageChops.multiply(letters, changed).getbbox() is not None
+
+
 @recipe('editor.quick-redact', needs=editor.IMAGE, timeout=300, red=in_turn.red)
 @in_turn.check
 def quick_redact(ctx):
-    """Quick redact, then Email addresses in its menu: the address is black in the picture that another program gets, and nothing else changed.
-    Red: looked at before the menu is used."""
+    """Quick redact, then Email addresses in its menu: the address is black in the picture that another program gets, and all other text is still there.
+    Red: looked at before the menu is used, and with the whole line covered."""
     with text.lane(ctx) as scope:
         text.text_available(ctx)
         path = _page(ctx, scope)
-        address = text.word_boxes(ctx, LINES, SIZE, [ADDRESS])
+        address, = text.word_boxes(ctx, LINES, SIZE, [ADDRESS])
         original, copy = text.pixels(text.read_file(ctx, path)), scope.root + '/redacted.png'
         with editor._session(ctx, path=path) as operation:
             editor._tool(ctx, operation, 'redact')
-            shows = 'the address is covered in the picture that another program gets, and nothing else'
+            covers = 'the address is covered in the picture that another program gets'
+            spares = 'all other text is still in the picture that another program gets'
             marks = lambda: editor._inspect(ctx, operation)['shapes']
 
             def choose():
@@ -64,16 +76,29 @@ def quick_redact(ctx):
                 ctx.click('text:Email addresses', window='quickRedactMenu')
                 ctx.wait(marks, 'Quick redact places a mark', timeout=40)
 
-            def covered():
+            def copied():
                 text.sentinel(scope)
                 ctx.click('editorCopyImage', window='editor')
                 ctx.wait(lambda: ctx.shell(PICTURE[ctx.profile['session']] + ' > ' + shlex.quote(copy) + ' && test -s ' + shlex.quote(copy))['returncode'] == 0,
                          'another program gets the picture')
                 saved = text.pixels(text.read_file(ctx, copy))
                 in_turn.picture(ctx, 'the-copied-picture', saved)
-                readable, changed = bool(truth.visible(saved, original, address)), truth.outside_changed(saved, original, marks())
-                in_turn.found(ctx, marks=len(marks()), the_address_can_be_seen=readable, something_else_changed=changed)
-                ctx.expect(not readable and not changed and not truth.blackened(saved, marks()), shows)
-            in_turn.act(ctx, choose, covered, shows=shows)
+                return saved
+
+            def covered():
+                saved = copied()
+                readable = bool(truth.visible(saved, original, [address]))
+                in_turn.found(ctx, marks=len(marks()), the_address_can_be_seen=readable)
+                ctx.expect(not readable and not truth.blackened(saved, marks()), covers)
+
+            def spared():
+                saved = copied()
+                lost, changed = _other_text_lost(saved, original, address), truth.outside_changed(saved, original, marks())
+                in_turn.found(ctx, other_text_is_gone=lost, something_outside_the_marks_changed=changed)
+                ctx.expect(not lost and not changed, spares)
+            line = [30, address['box'][1] - 6, address['box'][2] - 24, address['box'][3] - address['box'][1] + 12]
+            too_much = lambda: editor._result(ctx.call('editor.apply', {'id': operation, 'commands': [{'op': 'add', 'shape': {'kind': 'redact', 'rect': line}}]}))
+            in_turn.act(ctx, choose, covered, shows=covers)
+            in_turn.look(ctx, too_much, spared, lambda: editor._undone(ctx), shows=spares)
             ctx.frame('redacted', window='editor')
     in_turn.end(ctx)
