@@ -146,6 +146,7 @@
       "captureStyleLook": {"name": "*", "role": "combo box", "label": "Look"},
       "captureStylePadding": {"name": "*", "role": "combo box", "label": "Padding"},
       "captureStyleBackdrop": {"name": "*", "role": "combo box", "label": "Backdrop"},
+      "fileManagerFolders": {"name": "*", "role": "combo box", "label": "Folders"},
       "recordingFrameRate": {"name": "*", "role": "combo box", "label": "Frame rate"},
       "recordingMicrophoneDevice": {"name": "*", "role": "combo box", "label": "Microphone"},
       "recordingClickHighlights": {"name": "Draw a ring at each click", "role": "check box"},
