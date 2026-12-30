@@ -29,14 +29,18 @@ class LegacyGuestClaimsTests(unittest.TestCase):
                     if getattr(getattr(call, 'func', None), 'id', None) == 'guest_check':
                         actions = next((ast.literal_eval(k.value) for k in call.keywords if k.arg == 'interactions'), ())
                         declared.append((ast.literal_eval(call.args[0]), actions))
-        self.assertEqual(len(dict(declared)), 42)
-        with patch.object(automated, 'of_the_guests', return_value=declared):
-            original = automated.claims()
+        self.assertEqual(len(dict(declared)), 39)
+        # The code of these three is gone. The map still shows their old results.
+        removed = {'proton.folder', 'proton.sharing', 'proton.history-link'}
+        kept = list(automated.of_the_guests())
+        self.assertEqual({name for name, _ in kept} - set(dict(declared)), removed)
+        original = automated.claims()
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder) / 'surface_map'
             here.symlink_to(automated.HERE, target_is_directory=True)
             with patch.object(automated, 'HERE', here):
-                self.assertEqual(list(automated.of_the_guests()), declared)
+                self.assertEqual(list(automated.of_the_guests()), kept)
+                self.assertEqual([row for row in kept if row[0] not in removed], declared)
                 self.assertEqual(automated.claims(), original)
 
     def test_guest_pass_keeps_only_actions_both_claimed_and_proven(self):
