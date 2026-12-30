@@ -51,7 +51,6 @@ def _uploads(ctx, action, upload):
             uploaded(True)
         in_turn.look(ctx, lambda: uploaded(False), hidden, lambda: uploaded(True), shows=SEALED)
         in_turn.look(ctx, lambda: notices._script(ctx, notices.INSTEAD, albums.link_of(now['row']), 'one byte'), opened, shows=OPENS)
-    in_turn.end(ctx)
 
 
 def _press_encrypt(ctx, control, window):
@@ -72,6 +71,7 @@ def review(ctx):
         ctx.click('upload', window='review')
         return clip.id
     _uploads(ctx, 'record', upload)
+    in_turn.end(ctx)
 
 
 @recipe('editor.encrypt', needs=('image', 'loopback-s3'), timeout=300, red=in_turn.red)
@@ -88,3 +88,4 @@ def image(ctx):
             ctx.wait(lambda: editor._closed(ctx), "the editor's window is gone")
         return operation
     _uploads(ctx, 'edit', upload)
+    in_turn.end(ctx)

@@ -263,3 +263,4 @@ def encrypted_links(ctx):
         path, = _files(ctx, 'sealed%d' % ctx.uploads, **{'sealed%d__png' % ctx.uploads: ctx.uploads})
         return begin_upload(ctx, paths=[path], profileId=settings.get(ctx)['document']['profiles'][0]['id'])
     encrypt_buttons._uploads(ctx, 'region', upload)
+    in_turn.end(ctx)
