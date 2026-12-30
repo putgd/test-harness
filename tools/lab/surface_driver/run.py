@@ -1062,10 +1062,12 @@ def main(argv=None):
         if args.host == 'container' and args.placement == 'native' and args.destination == 'local':
             # Only after guard_target has proved local transport in a disposable container.
             from tools.lab.surface_driver.graphics import Graphics
+            from tools.lab.surface_driver import labwc_rules
             from tools.lab.surface_driver.wayland_buffers import configure
             graphics = Graphics(target, profile['session'])
             environment['graphics'] = graphics.report
             configure(target, profile, environment)
+            labwc_rules.prepare(target, profile, environment)
             if args.desktop == 'debian-kde-wayland':
                 from tools.lab.surface_driver.kwin_observer import prepare
                 prepare(target, environment)

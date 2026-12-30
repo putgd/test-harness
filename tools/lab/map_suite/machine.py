@@ -17,6 +17,7 @@ import uuid
 from tools.lab import fresh_guest, guest_reboot, hyprland_permission, lab, nightly_desktop_guest, nightly_desktops as nightly, old_gnome_extension
 from tools.lab.map_suite import guard, guest, nixos, suite
 from tools.lab.map_suite.api import CouldntRun
+from tools.lab.surface_driver.labwc_rules import LABWC_RULES, with_dialogs  # noqa: F401 - the tests read the first here
 from tools.lab.surface_driver.profiles import load_profile
 
 ROOT = suite.ROOT
@@ -54,23 +55,6 @@ EXTENSION = {'monitors.gnome_outdated': ([19], []), 'monitors.gnome_update_waiti
 # Only on Omarchy: NixOS writes Hyprland's configuration anew at every start.
 PERMISSION = {'hyprland.permission': (['deny'], ['allow']), 'hyprland.permission_allowed': (['allow'], ['deny'])}
 STEP_SECONDS = 500                      # for one of these steps: a download and a reboot
-# Budgie's compositor gives a dialog no place, so the checks need it at a known one (see the profile's own rules).
-# Without a rule here a check never finds the dialog it has opened. These are all of put.gd's dialogs that belong to another window.
-# A "*" stands for the name of a file.
-DIALOGS = {
-    'putgd-ui': ('Add destination', 'Backdrop color', 'Cancel all uploads', "Can't delete from Proton Drive", 'Choose a ShareX custom uploader file',
-                 'Choose a backdrop picture', 'Choose output folder', 'Choose the SSH key file', 'Choose the browser program', 'Clear error log',
-                 'Clear history records', 'Clear logs', 'Clear temporary files', 'Create diagnostics package', 'Custom color', 'Deletion technical details', 'Destination removed',
-                 'Discard album', 'Discard edits', 'Download the original?', 'Edit an image file', 'Error', 'Forget key', 'Gradient end color', 'Help', 'History preview storage', 'Import Google OAuth Client JSON',
-                 'Import Service Account JSON', 'Import a ShareX custom uploader', 'Make an album from images', 'New Dropbox folder',
-                 'New Google Drive folder', 'New Proton folder', 'Preview: *', 'QR code: *', 'Reload settings from file', 'Remove destination', 'Remove from History only', 'Remove item', 'Remove items',
-                 'Reset limits to defaults', 'Save QR code', 'Save a copy', 'Save diagnostics packages to', 'Save original file as',
-                 'Switch to an older version', "Upload didn't start", 'Upload encrypted files', 'Upload files',
-                 'Use an untested destination'),
-    'putgd-record': ('Discard recording', 'Export failed', 'Recording error', 'Save a copy')}
-# "How capture actions work" is 991 px high: from 100 down its Close button lies behind the panel, and its end below the screen.
-LABWC_RULES = [dict(app_id=app, title=topic + ' — put.gd', position=[120, 20 if topic == 'Help' else 100])
-               for app, topics in DIALOGS.items() for topic in topics]
 # A state that is saved while the screen draws can be a bad one: after every `loadvm` of it the screen stands still for good, while
 # everything else works, and each picture from then on is an old one. This window has another shade in every frame, on every
 # monitor, so a living screen changes with it.
@@ -250,7 +234,7 @@ class Machine:
                 shlex.quote('%s/map-%s' % (folder, name)), python + words + '"$@"'))
         own = dict(mcp_python=folder + '/map-python', mcp_helper=folder + '/map-helper')
         if rules := load_profile(self.plan['desktop'], self.profiles).get('compositor', {}).get('window_rules'):
-            own['compositor'] = dict(window_rules=rules + LABWC_RULES, clear_banners_only=True, popups_in_captures=True)
+            own['compositor'] = with_dialogs(rules)
             nightly_desktop_guest.prepare_labwc_rules(run, out, own['compositor']['window_rules'])
         nightly.save(self.profiles / (self.plan['desktop'] + '.d') / 'zz-map.json', own)
         if self.monitors == 2 and 'budgie' in self.plan['desktop']:   # its panel, with the tray, goes to the monitor that appeared first
