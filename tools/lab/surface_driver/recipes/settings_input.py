@@ -253,12 +253,15 @@ def click(ctx, control, *, after_window=None):
         if viewport:
             left, upper = max(left, viewport[0]), max(upper, viewport[1])
             right, lower = min(right, viewport[0]+viewport[2]), min(lower, viewport[1]+viewport[3])
-        if left <= x and x + width <= right and upper <= y and y + height <= lower:
-            break
         # At the end of the page the last row can't get further away from the window's edge. All of it has to be seen, though.
-        if y == last and left <= x and x + width <= right and upper <= y and y + height <= geometry['y'] + geometry['height'] and (
-                not viewport or y + height <= viewport[1] + viewport[3]):
-            break
+        if left <= x and x + width <= right and upper <= y and (y + height <= lower or y == last and
+                y + height <= geometry['y'] + geometry['height'] and (not viewport or y + height <= viewport[1] + viewport[3])):
+            # The page can still be moving after the last key or wheel: a click would then miss by that much (Mint, 2026-12-30).
+            time.sleep(.5)
+            if [row.get('rect') for row in controls(ctx, query, owner['pid'])] == [matches[0]['rect']]:
+                break
+            last = None
+            continue
         last = y
         # Scroll the page at its right edge, never over a choice or spin box.
         ctx.scroll(geometry['x'] + geometry['width'] - 24,

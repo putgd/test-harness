@@ -1088,20 +1088,27 @@ class ShellChrome(unittest.TestCase):
 class SettingsAfterAQuestion(unittest.TestCase):
     """On Mint a control of Settings is found by its spoken name and clicked at its place."""
 
-    def test_a_question_that_has_closed_is_no_longer_the_target_of_the_click(self):
+    def clicked(self, places):
+        """What a click on a button does that is at PLACES (the tops, one for each look at it)."""
         from tools.lab.surface_driver.recipes import settings_input
         geometry = {"x": 0, "y": 0, "width": 800, "height": 600, "pid": 7}
-        rows = [{"pid": 7, "name": "Reset", "role": "push button", "enabled": True, "rect": [300, 200, 90, 30]}]
+        looks = [[{"pid": 7, "name": "Reset", "role": "push button", "enabled": True, "rect": [300, top, 90, 30]}] for top in places]
         steps = []
         ctx = Mock()
         ctx.profile = {"session": "x11", "settings": {"foreground_script": "x", "viewport_insets": [0, 0],
                                                       "live_controls": {"reset": {"name": "Reset", "role": "push button"}}}}
         ctx.focus.side_effect = lambda window, **_: steps.append(window)
         ctx.click_at.side_effect = lambda x, y: steps.append((x, y))
-        with patch.object(settings_input, "live_geometry", return_value=geometry), patch.object(settings_input, "controls", return_value=rows), \
-                patch.object(settings_input, "observe", return_value={"pid": 7, "x": 330, "y": 215}):
+        with patch.object(settings_input, "live_geometry", return_value=geometry), patch.object(settings_input, "controls", side_effect=looks), \
+                patch.object(settings_input.time, "sleep"), patch.object(settings_input, "observe", return_value={"pid": 7, "x": 330, "y": places[-1] + 15}):
             settings_input.click(ctx, "reset")
-        self.assertEqual(steps, ["settings", (330, 215)])
+        return steps
+
+    def test_a_question_that_has_closed_is_no_longer_the_target_of_the_click(self):
+        self.assertEqual(self.clicked([200, 200]), ["settings", (330, 215)])
+
+    def test_a_page_that_still_moves_is_waited_for(self):
+        self.assertEqual(self.clicked([380, 200, 200, 200]), ["settings", (330, 215)])
 
 
 class LockedProbe(unittest.TestCase):
