@@ -79,6 +79,25 @@ def test_a_dropped_desktop_stays_in_the_release_but_colours_nothing(tmp_path):
     assert len(data['release']['checks']) == 2 and data['counts']['untested'] == len(MODEL['interactions'])
 
 
+def test_the_map_names_the_apps_new_actions_and_never_stops_for_them(tmp_path, capsys):
+    schema, output = tmp_path / 'schema.json', tmp_path / 'map'
+
+    def said(*actions):
+        schema.write_text(json.dumps({'properties': {'actions': {'properties': dict.fromkeys(actions, {})}}}), encoding='utf-8')
+        assert surface_map.main(['build', '--schema', str(schema), '--output', str(output)]) == 0
+        return json.loads((output / 'map.json').read_text(encoding='utf-8'))['unknownActions'], capsys.readouterr()
+    found, words = said('region', 'teleport', 'albumimages', 'levitate')
+    assert found == ['levitate', 'teleport'] and 'does not know: levitate, teleport' in words.out + words.err
+    found, words = said('region', 'albumimages')
+    assert found == [] and 'does not know' not in words.out + words.err
+    odd = ['{"properties": {"actions": {"properties": %s}}}' % value for value in ('[1, "teleport"]', '"teleport"', 'null', '7')]
+    for text in (None, 'not JSON', '[]', '{"properties": {}}', *odd):
+        schema.unlink() if text is None else schema.write_text(text, encoding='utf-8')
+        assert surface_map.main(['build', '--schema', str(schema), '--output', str(output)]) == 0
+        assert json.loads((output / 'map.json').read_text(encoding='utf-8'))['unknownActions'] is None
+        schema.touch()
+
+
 AUTO = {'desktop': MINT, 'package': 'deb', 'placement': 'physical', 'build': 'v26.1222.1-nightly', 'commit': '0a1b2c3',
         'at': '2026-12-22T00:00:00Z', 'sentence': 'It works.'}
 STICKY, SCROLL = 'scroll.sticky', 'scrollbar.auto-scroll'

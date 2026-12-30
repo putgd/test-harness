@@ -37,6 +37,7 @@ from tools.lab.surface_map.release_checks import dropped_desktops  # noqa: E402
 
 MODEL_PATH = HERE / 'model.json'
 TEMPLATE_PATH = HERE / 'surface_map.html'
+SCHEMA = 'schemas/config.schema.json'      # in the put.gd checkout that is the current folder
 
 KINDS = ('button', 'menu-item', 'field', 'key', 'shortcut', 'gesture', 'state', 'cli', 'mcp', 'event', 'edge')
 PACKAGES = ('deb', 'rpm', 'appimage', 'arch', 'nix', 'source')
@@ -96,6 +97,8 @@ def validate_model(model):
             problems.append('%s: unknown target surface %r' % (iid, item['to']))
         if not item.get('label'):
             problems.append(iid + ': missing label')
+        if not re.fullmatch('[a-z]+', item.get('action', 'none')):
+            problems.append(iid + ": action must be the name in the app's settings")
         if not re.fullmatch(r'\d{4}-\d\d-\d\d', item.get('titleSince', '2026-01-01')):
             problems.append(iid + ': titleSince must be a date')
         if 'visual' in item and not isinstance(item['visual'], bool):
@@ -271,6 +274,17 @@ def unmodelled(controls, interactions):
             continue
         missing_keys.append({'keys': ' / '.join(keys), 'text': binding.get('text') or binding.get('name') or ''})
     return missing_controls, missing_keys
+
+
+def unknown_actions(model, schema):
+    """The app's actions that no interaction names, by the schema of its settings, which lists each one under `actions`.
+    None when that can't be read. This only reports: it may never stop a map."""
+    try:
+        actions = json.loads(Path(schema).read_text(encoding='utf-8'))['properties']['actions']['properties'].keys()
+        return sorted(actions - {i.get('action') for i in model['interactions']})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        evidence_results.warn("the app's actions could not be compared with the map: %s" % type(error).__name__, 'notice')
+        return None
 
 
 # ----------------------------------------------------------------- page
@@ -507,6 +521,9 @@ def build(args):
         source = {**source, 'rules': args.rules}
     data = build_page_data(model, args.catalog, output, embed=args.embed, label=getattr(args, 'label', '') or '',
                            releases=load_releases(args.coverage, model), rows=rows, recorded_at=source, failures=failures + more)
+    data['unknownActions'] = unknown_actions(model, getattr(args, 'schema', SCHEMA))
+    if data['unknownActions']:
+        evidence_results.warn('put.gd has actions that the map does not know: ' + ', '.join(data['unknownActions']), 'notice')
     detailed, index = render(data), getattr(args, 'index', False)
     texts = {'map.json': json.dumps(data, indent=1, sort_keys=True), 'details.html' if index else 'map.html': detailed}
     refuse_link_keys(texts)     # before the front page is drawn: when that fails, the detailed map takes its place
@@ -640,6 +657,7 @@ def main(argv=None):
     p.add_argument('--catalog', help='putgd-ui-catalog output directory')
     p.add_argument('--coverage', nargs='*', default=[], help='records of stable releases and results of automated runs')
     p.add_argument('--results', help='results of automated runs that evidence_results.py fetched; bad ones are skipped with a warning')
+    p.add_argument('--schema', default=SCHEMA, help="the app's settings schema, which names all its actions (%(default)s)")
     p.add_argument('--output', required=True)
     p.add_argument('--embed', action='store_true', help='inline the pictures (one portable file)')
     p.add_argument('--open', action='store_true', help='open the page in the browser after building')
