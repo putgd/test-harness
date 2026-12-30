@@ -173,7 +173,9 @@ def used(ctx):
                 in_turn.found(ctx, the_copy=facts)
                 ctx.frame('review')
                 ctx.expect(facts['sound tracks'] == 0, SILENT)
-            in_turn.act(ctx, lambda: ctx.click('reviewAudioCheck', window='review'), left_out, shows=SILENT, names=['review.include-microphone'])
+            # Mint's Qt keeps the names of the controls to itself, so there the box is found by what it says.
+            box = 'text:Include microphone' if ctx.profile.get('at_spi', {}).get('object_names') is False else 'reviewAudioCheck'
+            in_turn.act(ctx, lambda: ctx.click(box, window='review'), left_out, shows=SILENT, names=['review.include-microphone'])
         finally:
             if active := _call(ctx, 'recording.capabilities', cleanup=True).get('active'):
                 _cancel_record(ctx, active)

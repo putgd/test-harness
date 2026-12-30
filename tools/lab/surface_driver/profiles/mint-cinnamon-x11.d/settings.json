@@ -149,6 +149,7 @@
       "recordingFrameRate": {"name": "*", "role": "combo box", "label": "Frame rate"},
       "recordingMicrophoneDevice": {"name": "*", "role": "combo box", "label": "Microphone"},
       "recordingClickHighlights": {"name": "Draw a ring at each click", "role": "check box"},
+      "textRecognitionEngine": {"name": "*", "role": "combo box", "label": "Recognition engine"},
       "textRecognitionLanguage1": {"name": "*", "role": "combo box", "label": "Language"},
       "textRecognitionLanguage2": {"name": "*", "role": "combo box", "label": "Second language"},
       "textRecognitionLanguage3": {"name": "*", "role": "combo box", "label": "Third language"},
