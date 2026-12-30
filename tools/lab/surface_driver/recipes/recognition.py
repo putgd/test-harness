@@ -1,8 +1,8 @@
 """What the choices under Text recognition in Settings do to Copy text: which engine reads the screen, and in which languages.
 
-A German line tells them apart. Tesseract without German turns its letters into plain ones ("Strafe"); with German, and always with the PaddleOCR
-model that put.gd brings along, they come out as they are on the screen (Kubuntu, 2026-12-30). With English before German, Tesseract itself read "über"
-as "Uber" there, so a later language is judged by the words with an ß: English alone gives none.
+A German line tells them apart. Tesseract without German doesn't know the letter ß ("Strafe" on Kubuntu, "StraBe" on Ubuntu, 2026-12-30); with
+German, and always with the PaddleOCR model that put.gd brings along, the line comes out as it is on the screen. English alone still gives an accent
+here and there ("Gréf&e"), and with English before German Tesseract itself read "über" as "Uber". So only the ß tells whether German is in use.
 """
 from __future__ import annotations
 
@@ -84,8 +84,8 @@ def engine(ctx):
 
         _choose(ctx, [('textRecognitionEngine', ENGINES['tesseract']), (FIRST, page.entry('eng'))], {'textRecognitionEngine': 'tesseract', 'textRecognitionLanguages': ['eng']})
         history._close_window(ctx, 'settings')
-        shows = 'the copy has plain letters for the German ones, as Tesseract reads them in English'
-        plain = lambda got: ' '.join(got).isascii() and len(' '.join(got).split()) == len(' '.join(LINES).split())
+        shows = 'the copy has the six words without any ß, as Tesseract reads them in English'
+        plain = lambda got: 'ß' not in ' '.join(got) and len(' '.join(got).split()) == len(' '.join(LINES).split())
         in_turn.setting(ctx, {'preferences': {'textRecognitionEngine': 'paddle'}}, page.reads(shows, plain), shows=shows, names=['settings.text-engine'])
         page.language('settings.text-language', 'the copy is exactly the German text, with German as Language', lambda got: got == LINES,
                       [(FIRST, page.entry('deu'))], ['deu'])
