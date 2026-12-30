@@ -32,7 +32,7 @@ class FakeGuest(guest.Guest):
 
 
 def attempt(tmp_path, run, red=None, broken=False, needs=None):
-    check = argparse.Namespace(name='some.check', run=run, red=red, needs=needs, timeout=5, lent=False, interactions=['cli.version'], checks=['some.check'], code='x@1')
+    check = argparse.Namespace(name='some.check', run=run, red=red, needs=needs, timeout=5, interactions=['cli.version'], checks=['some.check'], code='x@1')
     g = FakeGuest(tmp_path)
     return guest.every_break(g, check) if broken else guest.attempt(g, check)
 
@@ -249,7 +249,7 @@ def test_a_failure_with_several_obstacles_counts_only_what_it_broke(tmp_path, mo
     g.read = lambda name: g.shown
     g.artifact = lambda: Path('x.deb')
     g.ask = lambda command, **_: [] if command == 'requests' else dict(code='code', message='the reason is told')
-    check = argparse.Namespace(name='update.refusals', run=run, red=says_nothing, needs=None, timeout=5, lent=False, interactions=[], checks=['update.refusals'], code='x@1')
+    check = argparse.Namespace(name='update.refusals', run=run, red=says_nothing, needs=None, timeout=5, interactions=[], checks=['update.refusals'], code='x@1')
     done = guest.every_break(g, check)
     assert done['result'] == result, done['reason']
     assert [m['shown_by'].rpartition(' ')[2] for m in proof.read(tmp_path / done['evidence'])['missed']] == missed
@@ -298,21 +298,14 @@ def test_the_debian_guest_gets_the_package_that_the_installer_picks_there(tmp_pa
 class TestRetiredNixImage:
     desktop = 'nixos-hyprland-wayland'
 
-    def test_only_existing_loans_can_find_the_old_image(self, monkeypatch, tmp_path):
-        from tools.lab.map_suite import proton
-
+    def test_the_old_image_is_not_found_and_not_started(self, monkeypatch, tmp_path):
         monkeypatch.setattr(guest, 'BASE', tmp_path)
-        monkeypatch.setattr(Path, 'home', lambda: tmp_path)
-        disk = tmp_path / 'putgd-lab/nixos-hyprland-image/disk.qcow2'
-        disk.parent.mkdir(parents=True)
+        disk = tmp_path / 'disk.qcow2'
         disk.touch()
-        plan = dict(desktop=self.desktop, package='appimage')
-        (tmp_path / 'run.json').write_text(json.dumps(plan))
         assert guest.rows() == {}
-        assert proton.planned(tmp_path)[1]['golden'] == str(disk)
         other = dict(desktop='ubuntu-gnome-wayland', golden=str(tmp_path / 'other'))
         (tmp_path / 'other').touch()
-        old = dict(plan, profile='nixos-hyprland', golden=str(disk))
+        old = dict(desktop=self.desktop, package='appimage', profile='nixos-hyprland', golden=str(disk))
         (tmp_path / 'guests.json').write_text(json.dumps([old, other]))
         assert guest.rows() == {other['desktop']: other}
         with pytest.raises(CouldntRun, match='retired'):
@@ -331,7 +324,7 @@ class TestRetiredNixImage:
         assert not args.run.exists()
 
     def test_historical_checks_remain_readable_without_building_a_system(self, monkeypatch):
-        from tools.lab.map_suite import nixos, proton
+        from tools.lab.map_suite import nixos
 
         monkeypatch.setattr(guest, 'published', lambda *_: pytest.fail('unexpected package lookup'))
         checks = set()
@@ -340,7 +333,6 @@ class TestRetiredNixImage:
             args = [TAG, '--desktop', self.desktop, '--package', package]
             assert guest.main(['run', *args, '--checks', 'nixos.*', '--list']) == 0
             assert guest.main(['run', *args, '--checks', 'nixos.*']) == 75
-            assert proton.main(['rehearse', *args]) == 75
         assert checks == {'nixos.appimage', 'nixos.appimage-run', 'nixos.flake'}
         with pytest.raises(CouldntRun, match='retired'):
             nixos.other_system(None, 'appimage-run')
