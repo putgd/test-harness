@@ -90,7 +90,8 @@ def test_the_map_names_the_apps_new_actions_and_never_stops_for_them(tmp_path, c
     assert found == ['levitate', 'teleport'] and 'does not know: levitate, teleport' in words.out + words.err
     found, words = said('region', 'albumimages')
     assert found == [] and 'does not know' not in words.out + words.err
-    for text in (None, 'not JSON', '[]', '{"properties": {}}'):
+    odd = ['{"properties": {"actions": {"properties": %s}}}' % value for value in ('[1, "teleport"]', '"teleport"', 'null', '7')]
+    for text in (None, 'not JSON', '[]', '{"properties": {}}', *odd):
         schema.unlink() if text is None else schema.write_text(text, encoding='utf-8')
         assert surface_map.main(['build', '--schema', str(schema), '--output', str(output)]) == 0
         assert json.loads((output / 'map.json').read_text(encoding='utf-8'))['unknownActions'] is None

@@ -37,7 +37,7 @@ from tools.lab.surface_map.release_checks import dropped_desktops  # noqa: E402
 
 MODEL_PATH = HERE / 'model.json'
 TEMPLATE_PATH = HERE / 'surface_map.html'
-SCHEMA = 'schemas/config.schema.json'      # of the build being drawn, whose checkout is the current folder
+SCHEMA = 'schemas/config.schema.json'      # in the put.gd checkout that is the current folder
 
 KINDS = ('button', 'menu-item', 'field', 'key', 'shortcut', 'gesture', 'state', 'cli', 'mcp', 'event', 'edge')
 PACKAGES = ('deb', 'rpm', 'appimage', 'arch', 'nix', 'source')
@@ -280,9 +280,9 @@ def unknown_actions(model, schema):
     """The app's actions that no interaction names, by the schema of its settings, which lists each one under `actions`.
     None when that can't be read. This only reports: it may never stop a map."""
     try:
-        actions = json.loads(Path(schema).read_text(encoding='utf-8'))['properties']['actions']['properties']
-        return sorted(set(actions) - {i.get('action') for i in model['interactions']})
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        actions = json.loads(Path(schema).read_text(encoding='utf-8'))['properties']['actions']['properties'].keys()
+        return sorted(actions - {i.get('action') for i in model['interactions']})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         evidence_results.warn("the app's actions could not be compared with the map: %s" % type(error).__name__, 'notice')
         return None
 
