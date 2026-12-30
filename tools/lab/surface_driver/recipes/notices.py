@@ -648,8 +648,7 @@ def desktop_setup(ctx):
         if notice:
             tray._drawn_notice(ctx, notice)
             ctx.frame('turned-off')
-        # #4252: put.gd took it that GNOME was still starting the extension. Any other failure here is a new one.
-        ctx.expect(bool(notice) and TURNED_OFF in notice.get('body', ''), told, issue=4252 if not notice and now == 'checking' else None)
+        ctx.expect(bool(notice) and TURNED_OFF in notice.get('body', ''), told)
     in_turn.act(ctx, lambda: turn('disable'), shown, shows=told)
 
     ready = 'put.gd says that the desktop is set up again'
