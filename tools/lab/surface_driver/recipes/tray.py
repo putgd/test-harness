@@ -1422,6 +1422,31 @@ def _new_operation(ctx, previous, action):
     return operation
 
 
+WINDOW_PICKER = 12579      # the first build with putgd/put.gd-desktop#4345
+
+
+def _asks_which_window(ctx):
+    """From that build on, "Capture window" in the tray asks on Hyprland which window, unless there is only one to offer."""
+    if (ctx.profile.get('compositor') or {}).get('kind') != 'hyprctl':
+        return False
+    build = re.match(r'\d+\.\d+\.(\d+)', ctx.call('ui.snapshot').get('build', {}).get('version') or '')
+    return bool(build) and int(build[1]) >= WINDOW_PICKER
+
+
+def _pick_window(ctx, operation, role):
+    """The screen freezes, and a click picks the outlined window under the pointer."""
+    asks = lambda: 'putgd-region-selector' in ctx.shell('hyprctl layers -j')['stdout']
+    ctx.wait(lambda: asks() or _recent_state(ctx, operation['id']) in TERMINAL, 'put.gd asks which window', timeout=15)
+    ctx.expect(asks(), 'put.gd asks which of the two windows to capture')
+    box = ctx.geometry(role)
+    time.sleep(.5)      # the frozen picture comes up
+    ctx.click_drawn(box['x'] + box['width'] // 2, box['y'] + box['height'] // 2, box.get('head', 0), lambda image: asks(), button=None)
+    time.sleep(.5)
+    _frame(ctx, 'pick-the-window')
+    ctx.click_drawn(box['x'] + box['width'] // 2, box['y'] + box['height'] // 2, box.get('head', 0), lambda image: asks())
+    ctx.note('put.gd asked which window, and the test window was clicked')
+
+
 def _settled(ctx, operation):
     settled = ctx.wait(lambda: (o if (o := ctx.call('operation.inspect', {'id': operation['id']}))
                                ['state'] in TERMINAL else None), 'operation settled', timeout=30)
@@ -1971,6 +1996,7 @@ def _action_recipe(interaction, action, shortcut=False):
     @recipe(interaction, desktop_drawn=True, timeout=300 if action == 'record' or not shortcut else 120, red=_undone)
     def action_recipe(ctx):
         role = 'trayFixture' if action == 'window' else 'settings'      # put.gd refuses to capture its own window
+        picks = False
         with _local(ctx, desktop_menu=not shortcut):
             if shortcut:
                 diagnostics = _bound(ctx, action)
@@ -1990,6 +2016,9 @@ def _action_recipe(interaction, action, shortcut=False):
                                     ') and omits binding: ' + action, 670)
                 ctx.expect(binding.get('bound'), 'test shortcut bound: ' + action)
             if action == 'window':
+                picks = not shortcut and _asks_which_window(ctx)
+                if picks:
+                    ctx.fixture('settings-focus-loss')      # a second window, or there is nothing to ask. The test window opens later and has the focus.
                 if role == 'trayFixture':
                     scene = ctx._tray_pattern = ctx.fixture('selector-desktop')
                     scene.command('freeze')
@@ -2066,6 +2095,8 @@ def _action_recipe(interaction, action, shortcut=False):
                            'the server has the text that was copied')
                 ctx.expect((ctx.clipboard_text() or '').strip() == ctx._agents['link'], 'the clipboard has the link')
             else:
+                if picks:
+                    _pick_window(ctx, operation, role)
                 settled = _settled(ctx, operation)
                 ctx.expect(settled['state'] == 'completed' and settled.get('items'), 'local action completed')
                 ctx.expect(all(i.get('uploadStatus') == 'local_only' and i.get('local', {}).get('status') == 'saved'
