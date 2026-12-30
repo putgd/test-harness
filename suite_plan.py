@@ -36,7 +36,7 @@ REFERENCE_REQUIRED = frozenset((*editor_input.RECIPES, 'history.categories'))
 # in normal mode, subject to the exclusions below. New lanes need review.
 LOCAL_LANES = set("""
     agents albums area_to_bar capture_routes capture_style destinations destinations_effects
-    dialogs editor error_log everyday history history_copy_delete history_view notices
+    dialogs editor entries error_log everyday history history_copy_delete history_view notices
     outcomes recording review scroll selector_owner selectors settings settings_pages
     shell_menus text tray
 """.split())
@@ -74,6 +74,7 @@ LOCAL_RECIPES = {
     'tray_rows.capture_delay': (),
     'tray_rows.capture_monitor': (),
     'tray_rows.edit_sources': (),
+    'tray_rows.monitor_hotkey': (),
     'tray_rows.recording_status': (),
     'tray_rows.repeat_hotkey': (),
     'tray_rows.repeat_region': (),

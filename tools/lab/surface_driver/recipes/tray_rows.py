@@ -72,6 +72,19 @@ def capture_monitor(ctx):
         tray._frame(ctx, 'after')
 
 
+@recipe('shortcut.capture-monitor', desktop_drawn=True, timeout=300, red=tray._undone)
+def monitor_hotkey(ctx):
+    """The same from the hotkey a person gave Capture monitor."""
+    with tray._local(ctx):
+        text.bind(ctx, ctx._fixture_manager.scope, 'monitor', text.CHORD)
+        tray._other_colours(ctx)
+        previous = {o['id'] for o in tray._recent(ctx)}
+        ctx.keys(text.CHORD)
+        picture = _saved(ctx, tray._new_operation(ctx, previous, 'monitor'))
+        tray._shows_window(ctx, picture, 'monitor')
+        tray._frame(ctx, 'after')
+
+
 def _first_again(ctx):
     """Red run: the repeat hands out the first picture once more."""
     done = ctx.shell('cp -- %s %s' % (shlex.quote(ctx._first), shlex.quote(ctx._tray[1][0])))
