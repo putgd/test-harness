@@ -133,6 +133,11 @@ class SuitePlanTests(unittest.TestCase):
         mixed = replace(ordinary, destinations=('local', 's3'))
         self.assertEqual('gated', planner.classify(mixed, MINT)[0])
 
+    def test_destinations_set_up_by_hand_are_in_the_rotation(self):
+        for name in ('webdav', 'sftp', 'nextcloud', 'r2_fields', 'encrypted_links'):
+            recipe, = run.discover('destination_cards.' + name)
+            self.assertEqual(('local', name), (planner.classify(recipe, MINT)[0], name))
+
     def test_reviewed_recipes_in_mixed_lanes(self):
         expected = {
             'history_links': {'forget_key'},
