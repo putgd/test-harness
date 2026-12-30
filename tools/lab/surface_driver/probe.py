@@ -4572,10 +4572,12 @@ def live_controls(query):
             if len(headings) > 1:
                 raise RuntimeError('ambiguous Settings section heading')
             anchors = sorted((a for a in anchors if headings and a[1] >= headings[0]), key=lambda a: a[1])[:1]
-        if len(anchors) > 1:
+        # A heading can have the words of a row below it (Encrypted links): nothing stands beside a heading.
+        beside = [found for x, y, width, height in anchors if (found := [
+            row for row in rows if row['rect'][0] >= x + width and row['rect'][1] <= y + height / 2 < row['rect'][1] + row['rect'][3]])]
+        if len(beside) > 1:
             raise RuntimeError('ambiguous Settings row label')
-        rows = [row for row in rows if any(row['rect'][0] >= x + width and row['rect'][1] <= y + height / 2 < row['rect'][1] + row['rect'][3]
-                                           for x, y, width, height in anchors)]
+        rows = beside[0] if beside else []
     return rows
 
 

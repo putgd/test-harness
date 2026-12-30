@@ -147,6 +147,12 @@ class RawAccessibility(unittest.TestCase):
         self.assertEqual(ask(under='Capture window'), [])
         with self.assertRaisesRegex(RuntimeError, 'ambiguous Settings row label'):
             ask()
+        # Destinations has a card Encrypted links with a row Encrypted links in it.
+        put('/4h', 'label', 'Encrypted links', 400)
+        self.assertEqual(ask(label='Encrypted links'), [])
+        put('/4l', 'label', 'Encrypted links', 440)
+        put('/4c', 'combo box', 'Off', 440)
+        self.assertEqual(ask(label='Encrypted links'), ['Off'])
         put('/3h', 'label', 'Capture output', 500)
         with self.assertRaisesRegex(RuntimeError, 'ambiguous Settings section heading'):
             ask(under='Capture output')

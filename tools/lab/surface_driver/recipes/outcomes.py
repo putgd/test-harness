@@ -599,7 +599,7 @@ _OCR_LOOKALIKES = {
 _DARK_FILE_CURVES = ((60, 100), (80, 120))
 
 
-def _file_manager_window(ctx, scope, manager, count=1, pictures=()):
+def _file_manager_window(ctx, scope, manager, count=1, pictures=(), environment=None):
     """The desktop's own file manager, in the private family, on `count` synthetic files, or on PICTURES (PNG bytes).
 
     A running one must go first, as the notice's restart does: a plugin loads
@@ -625,7 +625,7 @@ def _file_manager_window(ctx, scope, manager, count=1, pictures=()):
     if manager['process'] == 'dolphin' and count == FILE_MANAGER_FILES and not pictures:
         # Anchor the upload in the file view without opening a file on single-click desktops.
         target = ['--select', folder + '/' + name]
-    window = scope.launch(manager['command'] + target, name='file-manager')
+    window = scope.launch(manager['command'] + target, name='file-manager', environment=environment)
     role = 'outcome-file-manager'
     previous = ctx.profile.get('windows', {})
     ctx.profile['windows'] = {**previous, role: {'title': re.escape(label), **manager.get('window', {})}}
@@ -901,7 +901,7 @@ def _click_in_popup(ctx, popup, point, box, hover=False):
         ctx._popup = None
 
 
-def _click_menu_entry(ctx, scope, role, manager, clicked=None):
+def _click_menu_entry(ctx, scope, role, manager, clicked=None, entry=ENTRY):
     if manager.get('menu') == 'drawn':
         box = ctx.geometry(role)
         near = clicked[1] if clicked else None
@@ -915,17 +915,17 @@ def _click_menu_entry(ctx, scope, role, manager, clicked=None):
                 # submenu's row can cover an entry's first word and spoil the read (#2144).
                 # Back to the right-click: the popover's corner, clear of every label.
                 _click_in_popup(ctx, popup, near, box, hover=True)
-        menu, point = _drawn_entry(ctx, scope, box, near=near)
+        menu, point = _drawn_entry(ctx, scope, box, entry, near=near)
         ctx.frame('right-click-menu')
         _click_in_popup(ctx, {'pid': menu['pid'], 'rect': menu.get('rect', menu['frame'])}, point, box)
         return
-    query = {'owned': True, 'name': glob.escape(ENTRY), 'visible': True, 'showing': True, 'enabled': True,
+    query = {'owned': True, 'name': glob.escape(entry), 'visible': True, 'showing': True, 'enabled': True,
              **manager.get('accessible', {})}
     def entries():
         return [n for n in ctx.accessible(query) if n.get('rect') and min(n['rect'][2:]) > 0]
-    nodes = ctx.wait(entries, ENTRY + ' is in the right-click menu', timeout=15)
+    nodes = ctx.wait(entries, entry + ' is in the right-click menu', timeout=15)
     ctx.frame('right-click-menu')
-    ctx.expect(len(nodes) == 1, 'one ' + ENTRY + ' entry in the right-click menu')
+    ctx.expect(len(nodes) == 1, 'one ' + entry + ' entry in the right-click menu')
     box, point = _node_point(ctx, role, nodes[0])
     _click_in_popup(ctx, nodes[0].get('popup'), point, box)
 

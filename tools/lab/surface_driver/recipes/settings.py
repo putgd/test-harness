@@ -54,7 +54,7 @@ def at(document, path):
 
 # put.gd leaves a setting that is back at its default out of the file (config.schema.json names each default).
 DEFAULTS = {'preferences.linkFormat': 'link', 'preferences.regionSelectionMode': 'live',
-            'preferences.captureDelaySeconds': 0, 'preferences.captureStyle.enabled': False,
+            'preferences.captureDelaySeconds': 0, 'preferences.fileManagerFolders': 'zip', 'preferences.captureStyle.enabled': False,
             'preferences.launchAtLogin': False, 'preferences.unlockCredentialsAtStartup': True,
             'preferences.updates.check': True}
 

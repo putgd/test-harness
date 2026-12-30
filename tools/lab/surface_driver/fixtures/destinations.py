@@ -115,6 +115,25 @@ def loopback(scope):
                    control=lambda **values:control(scope,**values))
 
 
+def loopback_dav(scope):
+    """dav_server.py on this computer: a WebDAV address and a stand-in for Nextcloud. Its login is made up on the target."""
+    from . import dav_server
+    app=scope.ctx.fixture('app-profile')
+    scope.initialize()
+    root=scope.root+'/dav'
+    scope.python('import json,os,secrets\nos.mkdir(ROOT,0o700)\nopen(ROOT+"/control.json","w").write("{}")\n'
+                 'with os.fdopen(os.open(ROOT+"/fake-input.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:\n'
+                 ' json.dump(dict(accessKey="synthetic-user-"+secrets.token_hex(4),secretKey="synthetic-"+secrets.token_hex(16),sessionToken=""),f)\n'.replace('ROOT',repr(root)))
+    scope.write(root+'/dav_server.py',Path(dav_server.__file__).read_bytes())
+    process=scope.launch(['python3',root+'/dav_server.py',root],name='dav')
+    def port():
+        result=scope.ctx.shell('cat '+__import__('shlex').quote(root+'/port')+' 2>/dev/null')
+        return int(result['stdout']) if result['returncode']==0 and result['stdout'].strip().isdigit() else None
+    port=scope.ctx.wait(port,'guest loopback WebDAV listener',timeout=10)
+    return Fixture(private=True,loopback=True,endpoint='http://127.0.0.1:'+str(port),config_path=app.config_path,process=process,
+                   credentials_file=root+'/fake-input.json',account=dav_server.NAME,space=dav_server.SPACE)
+
+
 def control(scope, **values):
     scope.python('''import json,os,tempfile
 from pathlib import Path

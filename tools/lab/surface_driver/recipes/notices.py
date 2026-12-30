@@ -13,7 +13,7 @@ from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
 from tools.lab.surface_driver.fixtures import album_truth
 from tools.lab.surface_driver.fixtures.geometry import framebuffer
-from . import albums, history, in_turn, settings, shell_menus, text, tray
+from . import albums, history, in_turn, selectors, settings, shell_menus, text, tray
 from .history import _open, _wait_window, _window_buttons_ready
 from .settings_effects import _files, _script
 from .shell_menus import OFFERED, PICTURE
@@ -37,8 +37,8 @@ def _banner_places(ctx, image):
     return (top, bottom) if ctx.profile.get('notification_server') == 'cinnamon' else (top,)
 
 
-def _size_drawn(ctx):
-    """The size in the banner about the copied picture, as it stood on the screen within seven seconds, or None. All pictures are taken
+def _drawn(ctx, words):
+    """What the pattern WORDS finds in the banner, as it stood on the screen within seven seconds, or None. All pictures are taken
     first: Plasma shows the banner for some seconds only, and reading one can take as long (Debian, 2026-12-24)."""
     parts, until = [], time.monotonic() + 7
     while time.monotonic() < until:
@@ -52,10 +52,10 @@ def _size_drawn(ctx):
     # The last ones first would be those from after the banner; in the middle it is drawn in full.
     for part in sorted(parts[:14], key=lambda part: abs(parts.index(part) - len(parts) // 2)):
         for layout, uneven in ((6, False), (11, True)):
-            words = ' '.join(line['text'] for line in tray._ocr(ctx, part, layout=layout, uneven=uneven))
-            if size := SIZE.search(words):
+            read = ' '.join(line['text'] for line in tray._ocr(ctx, part, layout=layout, uneven=uneven))
+            if found := words.search(read):
                 in_turn.picture(ctx, 'the-banner', part)
-                return [int(size[1]), int(size[2])]
+                return [int(number) for number in found.groups()]
     for part in parts[:3]:
         in_turn.picture(ctx, 'no-banner-read', part)
     return None
@@ -88,7 +88,7 @@ def image_copied(ctx):
         now.update(notice=tray._notice(ctx, COPIED, exclude=known, timeout=20), size=None)
 
     def on_the_screen():
-        now['size'] = _size_drawn(ctx)
+        now['size'] = _drawn(ctx, SIZE)
         in_turn.found(ctx, size_read_in_the_notification=now['size'], words_sent_to_the_desktop=now['notice'].get('body'))
         ctx.expect(now['size'] is not None, told)
 
@@ -112,6 +112,58 @@ def image_copied(ctx):
         in_turn.look(ctx, lambda: shell_menus._copied(ctx, other), same_size, shows=right)
         tray._next_banner_can_come(ctx, now['notice'])
     ctx.expect(sizes[0] != sizes[1], 'the two copies have different sizes')
+    in_turn.end(ctx)
+
+
+TEXT_COPIED = re.compile(r'Copied\s+(\d{1,4})\s+char')
+SHORT_LINES = ('Lemons grow here', 'The kettle boils on the old stove')      # of different lengths, so that the number is that of this copy
+
+
+@recipe('notification.text-copied', needs=('proof-page',), desktop_drawn=True, timeout=480, red=in_turn.red)
+@in_turn.check
+def text_copied(ctx):
+    """After Copy text from region the desktop shows a notification with the number of characters that other programs now get. Twice, with lines of
+    different lengths. Red: no banner, and another program has copied something else."""
+    told = 'the desktop shows the notification that text was copied'
+    right = 'the number in the notification is that of the characters on the clipboard'
+    now, numbers = {}, []
+    with text.lane(ctx, notifications=True) as scope:
+        text.text_available(ctx)
+        tray._banners_on(ctx)
+        text.bind(ctx, scope, 'text', text.CHORD)
+        page = ctx.text.page = ctx.fixture('proof-page')
+
+        def copies():
+            tray._earlier_banners_away(ctx)
+            page.up()
+            ctx.text.lines, ctx.text.rect = [now['line']], _leaving_room(ctx, page, page.show(lines=[now['line']], font='Sans 24'))
+            text.click_page(ctx, page, ctx.text.rect)
+            before, known = text.sentinel(scope), [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
+            with selectors._portal_scope(ctx):
+                text.open_by(ctx, scope, 'hotkey')
+                text.select(ctx, ctx.text.rect, page)
+                now.update(notice=tray._notice(ctx, 'Copy text', exclude=known, timeout=40), number=None)
+            ctx.wait(lambda: text.clipboard(scope) != before, 'put.gd copied something')
+
+        def on_the_screen():
+            now['number'] = (_drawn(ctx, TEXT_COPIED) or [None])[0]
+            in_turn.found(ctx, number_read_in_the_notification=now['number'], words_sent_to_the_desktop=now['notice'].get('body'))
+            ctx.expect(now['number'] is not None, told)
+
+        def same_number():
+            pasted = (text.clipboard(scope) or b'').decode('utf-8', 'replace')
+            in_turn.found(ctx, number_read_in_the_notification=now['number'], text_on_the_clipboard=pasted, its_characters=len(pasted))
+            ctx.expect(pasted == now['line'] and now['number'] == len(pasted), right)
+
+        for line in SHORT_LINES:
+            now['line'] = line
+            copies()
+            in_turn.look(ctx, lambda: tray._banners_gone(ctx), on_the_screen, copies, shows=told)
+            ctx.frame('copied')
+            numbers.append(now['number'])
+            in_turn.look(ctx, lambda: text.sentinel(scope), same_number, shows=right)
+            tray._next_banner_can_come(ctx, now['notice'])
+    ctx.expect(numbers[0] != numbers[1], 'the two copies have different lengths')
     in_turn.end(ctx)
 
 
@@ -341,15 +393,7 @@ def show_sensitive(ctx):
         page = ctx.fixture('proof-page')
         page.up()
         rect = page.show(lines=albums.private_lines(), font='Sans 24')
-        # GNOME, Plasma and mako hold a banner back, or draw the window over it, while this page has the whole screen.
-        if text._hyprland(ctx):
-            # A second and a half after up() the page makes itself full screen once more, if it isn't. Under one Omarchy never shows a
-            # card: it closes the notification at once (Omarchy, 2026-12-24).
-            time.sleep(2)
-            text._leaves_full_screen(ctx, page.role)
-            rect = page.now(rect)
-        else:
-            rect = _over_the_panel(ctx, page, page.beside_panel())
+        rect = _leaving_room(ctx, page, rect)
         tray._earlier_banners_away(ctx)
         known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
         before = albums.writes(ctx, scope, service)
@@ -410,10 +454,22 @@ def show_sensitive(ctx):
     in_turn.end(ctx)
 
 
+def _leaving_room(ctx, page, rect):
+    """The full-screen PAGE as a window beside the panel, and where its text RECT is then. GNOME, Plasma and mako hold a banner back, or draw the
+    window over it, while a page has the whole screen."""
+    if text._hyprland(ctx):
+        # A second and a half after up() the page makes itself full screen once more, if it isn't. Under one Omarchy never shows a
+        # card: it closes the notification at once (Omarchy, 2026-12-24).
+        time.sleep(2)
+        text._leaves_full_screen(ctx, page.role)
+        return page.now(rect)
+    return _over_the_panel(ctx, page, page.beside_panel())
+
+
 def _over_the_panel(ctx, page, rect):
     """RECT where the text really is. The page takes it that the desktop's panel is at the top, and Cinnamon has it at the bottom: the
-    selection lay a panel's height too low (Mint, 2026-12-24)."""
-    if ctx.profile.get('notification_server') != 'cinnamon':
+    selection lay a panel's height too low (Mint, 2026-12-24). So has Plasma."""
+    if ctx.profile.get('notification_server') != 'cinnamon' and not tray._plasma(ctx):
         return rect
     window = ctx.geometry(page.role)
     below = seen.screen(ctx).height - window['y'] - window['height']

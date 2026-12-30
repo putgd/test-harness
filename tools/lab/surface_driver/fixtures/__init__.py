@@ -30,6 +30,7 @@ FACTORIES={
     'locked-keyring':destinations.locked_keyring,
     'open-wallet':open_wallet,
     'loopback-s3':destinations.loopback,
+    'loopback-dav':destinations.loopback_dav,
     'upload':uploads.upload,
     'linked-upload':lambda scope:scope.ctx.fixture('upload'),
     'notification_upload':notifications.notification_upload,

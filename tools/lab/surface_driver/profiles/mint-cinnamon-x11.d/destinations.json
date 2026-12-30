@@ -66,6 +66,8 @@
     }
   },
   "live_controls": {
+    "webdavCreateFolder": {"name": "Create folder", "role": "push button"},
+    "s3EndpointValue": {"name": "https://*.r2.cloudflarestorage.com", "role": "label"},
     "destinationList": {
       "name": "Destinations",
       "role": "list"
@@ -161,6 +163,16 @@
   },
   "settings": {
     "live_controls": {
+      "webdavAddress": {"name": "Folder address", "role": "text"},
+      "webdavLinkBase": {"name": "Link address", "role": "text"},
+      "webdavCreateFolder": {"name": "Create folder", "role": "push button"},
+      "nextcloudServer": {"name": "Server", "role": "text"},
+      "nextcloudFolder": {"name": "Folder", "role": "text"},
+      "nextcloudSignIn": {"name": "Sign in\u2026", "role": "push button"},
+      "nextcloudSignOut": {"name": "Sign out", "role": "push button"},
+      "r2AccountId": {"name": "Account ID", "role": "text"},
+      "r2Jurisdiction": {"name": "*", "role": "combo box", "label": "Jurisdiction"},
+      "encryptedLinksMode": {"name": "*", "role": "combo box", "label": "Encrypted links"},
       "s3Service": {
         "name": "*",
         "role": "combo box",
