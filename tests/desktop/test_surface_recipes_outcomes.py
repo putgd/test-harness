@@ -382,6 +382,19 @@ class LogWhenItFails(unittest.TestCase):
         self.assertFalse(self.kept.exists())
         self.assertEqual(self.ctx.notes, ["put.gd's log is not known: the program that reads it failed"])
 
+    def test_copy_text_keeps_the_log_before_the_cleanup_also_when_only_a_banner_is_wrong(self):
+        (self.logs / 'putgd-1-1-1.jsonl').write_text('{"time": "2026-12-30T14:00:00.000Z", "message": "synthetic"}\n')
+        self.ctx.destination, self.ctx.fixture = 'local', Mock()
+        kept = []
+        scope = Mock(close=Mock(side_effect=lambda: kept.append(self.kept.exists())))
+        for wrong, banners in ((Mock(side_effect=RecipeFailed('no copy')), []), (Mock(), ['Text recognition failed'])):
+            self.kept.unlink(missing_ok=True)
+            self.ctx.app_error_banners = Mock(return_value=banners)
+            with self.subTest(banners), patch.multiple(outcomes, disposable=Mock(return_value=True), Scope=Mock(return_value=scope),
+                                                       _frame=Mock(), _copy_text=wrong, _quick_redact=Mock()), self.assertRaises(RecipeFailed):
+                outcomes.copy_text(self.ctx)
+        self.assertEqual(kept, [True, True])
+
     def test_a_check_that_passes_or_is_stopped_is_asked_nothing(self):
         with outcomes._log_when_it_fails(self.ctx):
             pass

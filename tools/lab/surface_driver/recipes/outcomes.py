@@ -5,7 +5,7 @@ no live credentials, preuploaded results, or production desktop are admitted.
 The frozen player's independent VNC frame is the capture oracle, taken before
 invoking capture. Pixel tolerance is zero (these runs require scale 1).
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import base64
 import glob
 import hashlib
@@ -84,7 +84,7 @@ def _frame(ctx, label):
 
 
 @contextmanager
-def _lane(ctx):
+def _lane(ctx, *, keep_log=False):
     ctx.expect(ctx.destination == 'local' and disposable(ctx),
                'Phase A uses only an owned disposable guest or container and synthetic loopback destination')
     service = ctx.fixture('loopback-s3')
@@ -96,8 +96,9 @@ def _lane(ctx):
                  'archive': {'keepUploads': True},
                  'preferences': {'uploadClipboardBehavior': 'each_link'}})
     try:
-        yield scope, service
-        no_app_error_banner(ctx)
+        with _log_when_it_fails(ctx) if keep_log else nullcontext():
+            yield scope, service
+            no_app_error_banner(ctx)
     except BaseException:
         note_app_error_banners(ctx)
         try:
@@ -1792,6 +1793,6 @@ def _quick_redact(ctx, scope):
 
 @recipe('mcp.perform-action', 'mcp.editor', desktop_drawn=True, timeout=360)
 def copy_text(ctx):
-    with _lane(ctx) as (scope, service), _log_when_it_fails(ctx):
+    with _lane(ctx, keep_log=True) as (scope, service):
         _copy_text(ctx, scope)
         _quick_redact(ctx, scope)
