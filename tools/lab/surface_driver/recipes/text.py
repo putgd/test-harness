@@ -707,7 +707,8 @@ from pathlib import Path
 program=os.path.realpath(shutil.which('tesseract') or '/')
 source=Path(program).parent.parent/'share/tessdata/LANGUAGE.traineddata'
 folder=Path.home()/'.local/share/putgd/tessdata'
-good=program.startswith('/nix/store/') and source.is_file() and not os.path.lexists(folder/source.name)
+nixos=not {'ID=nixos','ID="nixos"'}.isdisjoint(Path('/etc/os-release').read_text().splitlines())
+good=nixos and program.startswith('/nix/store/') and source.is_file() and not os.path.lexists(folder/source.name)
 print(json.dumps(dict(source=str(source),copy=str(folder/source.name),made=[str(p) for p in (folder,*folder.parents) if not p.exists()]) if good else None))
 """.replace('LANGUAGE', language))
     if not found:
