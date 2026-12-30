@@ -818,7 +818,8 @@ def _right_click_file(ctx, role, name, manager, select_all=False, scope=None):
             return [n for n in ctx.accessible(query) if n.get('rect') and min(n['rect'][2:]) > 0]
         nodes = ctx.wait(files, 'the file is visible in ' + manager['process'], timeout=30)
         # A row and its label both name the file; the smallest is on the name itself.
-        node = min(nodes, key=lambda n: n['rect'][2] * n['rect'][3])
+        # Dolphin's status bar says it too, with the type and size, once the file is selected (Kubuntu, 2026-12-30).
+        node = min([n for n in nodes if n.get('name') == name] or nodes, key=lambda n: n['rect'][2] * n['rect'][3])
         box, point = _node_point(ctx, role, node)
     ctx.focus(role, raise_window=False)
     if select_all:
