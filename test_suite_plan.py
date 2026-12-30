@@ -137,6 +137,7 @@ class SuitePlanTests(unittest.TestCase):
         expected = {
             'history_links': {'forget_key'},
             'menu_shortcut': {'closes_tray_menu'},
+            'recording_sound': {'cancel_export', 'microphone'},
             'scroll_inside': {'no_room'},
             'settings_effects': {
                 'archive_root', 'capture_after_upload', 'capture_keep_copies', 'capture_link_format',
@@ -146,14 +147,14 @@ class SuitePlanTests(unittest.TestCase):
             },
             'settings_folders': {'config_file', 'saved_package'},
             'shell_window': set(),
-            'tray_rows': {'capture_delay', 'capture_monitor', 'edit_sources', 'recording_status', 'repeat_region'},
+            'tray_rows': {'capture_delay', 'capture_monitor', 'edit_sources', 'recording_status',
+                          'repeat_hotkey', 'repeat_region'},
         }
         for lane, actions in expected.items():
             self.assertEqual({lane + '.' + action for action in actions},
                              {name for name in self.local if name.startswith(lane + '.')}, lane)
         for name in ('settings_effects.shortcut_chord', 'settings_effects.launch_at_login',
                      'settings_effects.package_names', 'settings_effects.package_save',
-                     'recording_sound.microphone', 'recording_sound.cancel_export',
                      'recording_long.whole_monitor', 'tray_rows.tooltip', 'tray_rows.attention'):
             self.assertEqual('unsafe', self.recipes[name]['category'], name)
         for name in ('settings_effects.update_toggle', 'tray_rows.update_row'):

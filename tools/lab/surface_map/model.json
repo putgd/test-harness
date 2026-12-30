@@ -68,6 +68,7 @@
   {"id": "shortcut.scroll", "surface": "shortcuts", "kind": "shortcut", "label": "Capture scrolling region; pressed again during a capture: Done (keeps the image)", "method": "action.invoke", "to": "scrollbar", "source": "src/app/ScrollCaptureService.cpp"},
   {"id": "shortcut.scrolledit", "surface": "shortcuts", "kind": "shortcut", "label": "Capture scrolling region & edit (unbound by default); pressed again during a capture: Done (opens the editor)", "method": "action.invoke", "to": "scrollbar", "source": "src/core/Settings.cpp"},
   {"id": "shortcut.clipboard", "surface": "shortcuts", "kind": "shortcut", "label": "Upload clipboard (unbound by default)", "method": "action.invoke", "source": "src/core/Settings.cpp"},
+  {"id": "shortcut.repeat", "surface": "shortcuts", "kind": "shortcut", "label": "Repeat last region (unbound by default)", "method": "action.invoke", "source": "src/core/Settings.cpp"},
   {"id": "shortcut.over-open-menu", "surface": "shortcuts", "kind": "shortcut", "label": "Fires while another client holds the keyboard (X11 raw XI2, GNOME POPUP mode)", "source": "src/platform/x11/X11Shortcuts.cpp"},
   {"id": "shortcut.ignored-while-recording", "surface": "shortcuts", "kind": "shortcut", "label": "Ignored while the Settings shortcut recorder is active", "source": "src/main.cpp"},
   {"id": "shortcut.locked-session", "surface": "shortcuts", "kind": "shortcut", "label": "Ignored while the session is locked", "visual": false, "source": "src/platform/x11/X11RawKeyMatcher.h"},
@@ -192,6 +193,7 @@
   {"id": "notification.resident-close", "surface": "notifications", "kind": "state", "label": "Notifications with buttons are resident (timeout 0) off GNOME/Plasma and closed by put.gd after use", "source": "src/ui/NativeTray.cpp"},
   {"id": "notification.preference-off", "surface": "notifications", "kind": "state", "label": "Notifications preference off suppresses operation toasts", "source": "src/ui/TrayController.cpp"},
   {"id": "notification.in-flight-limit", "surface": "notifications", "kind": "state", "label": "At most 8 notifications in flight", "source": "src/ui/NativeTray.cpp"},
+  {"id": "notification.desktop-setup", "surface": "notifications", "kind": "state", "label": "Desktop setup: put.gd's GNOME extension is turned off, and how to turn it on", "source": "src/ui/TrayController.cpp"},
 
   {"id": "shell.app-menu", "surface": "shell", "kind": "button", "label": "Application menu: How capture actions work, Check for updates, About put.gd, Quit put.gd", "control": "applicationMenu", "source": "src/ui/MainWindow.cpp"},
   {"id": "shell.app-menu-check-updates", "surface": "shell", "kind": "menu-item", "label": "Check for updates (opens Updates and clicks Check now)", "to": "settings-general", "method": "update.check", "source": "src/ui/MainWindow.cpp"},
