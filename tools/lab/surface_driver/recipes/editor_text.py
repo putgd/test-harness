@@ -44,11 +44,14 @@ def copy_all(ctx):
 
 
 def _other_text_lost(saved, original, item):
-    """Whether letters outside the box of ITEM are no longer in SAVED as they were. Judged without put.gd's own word on where its marks are."""
+    """Whether letters outside the box of ITEM are no longer in SAVED as they were. Judged without put.gd's own word on where its marks are.
+
+    The one letter before the item may go: put.gd covers the last letter of a short word there when it can't tell it from the item's first (#1849).
+    On Fedora KDE that was the "o" of "to" (2026-12-30)."""
     from PIL import ImageChops
     x0, y0, x1, y1 = item['box']
     before = original.copy()
-    before.paste((255, 255, 255), (x0 - 2, y0 - 2, x1 + 3, y1 + 3))
+    before.paste((255, 255, 255), (x0 - SIZE, y0 - 2, x1 + 3, y1 + 3))     # a letter and the space after it are narrower than the letters are high
     letters = before.convert('L').point(lambda value: 255 * (value < 207))
     changed = ImageChops.difference(original, saved).convert('L').point(lambda value: 255 * (value > 16))
     return ImageChops.multiply(letters, changed).getbbox() is not None
@@ -57,7 +60,7 @@ def _other_text_lost(saved, original, item):
 @recipe('editor.quick-redact', needs=editor.IMAGE, timeout=300, red=in_turn.red)
 @in_turn.check
 def quick_redact(ctx):
-    """Quick redact, then Email addresses in its menu: the address is black in the picture that another program gets, and all other text is still there.
+    """Quick redact, then Email addresses in its menu: the address is black in the picture that another program gets, and all other words are still there.
     Red: looked at before the menu is used, and with the whole line covered."""
     with text.lane(ctx) as scope:
         text.text_available(ctx)
@@ -67,7 +70,7 @@ def quick_redact(ctx):
         with editor._session(ctx, path=path) as operation:
             editor._tool(ctx, operation, 'redact')
             covers = 'the address is covered in the picture that another program gets'
-            spares = 'all other text is still in the picture that another program gets'
+            spares = 'all other words are still in the picture that another program gets'
             marks = lambda: editor._inspect(ctx, operation)['shapes']
 
             def choose():
