@@ -395,6 +395,9 @@ def show_sensitive(ctx):
         rect = page.show(lines=albums.private_lines(), font='Sans 24')
         rect = _leaving_room(ctx, page, rect)
         tray._earlier_banners_away(ctx)
+        cinnamon = ctx.profile.get('notification_server') == 'cinnamon'
+        if cinnamon:
+            _banners_stay(ctx, scope)
         known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
         before = albums.writes(ctx, scope, service)
         text.click_page(ctx, page, rect)
@@ -421,7 +424,6 @@ def show_sensitive(ctx):
                 return False
             return True
 
-        cinnamon = ctx.profile.get('notification_server') == 'cinnamon'
         # At once: a banner stays for some seconds only. GNOME, Cinnamon and Budgie keep it while the pointer rests on it (Fedora and Mint, 2026-12-24).
         omarchy = tray._cut_short(ctx)
         if omarchy:     # it keeps a card for eight seconds, and longer only while the pointer rests on it
@@ -439,6 +441,8 @@ def show_sensitive(ctx):
             _moved_to(ctx, *title)
         elif tray._budgie(ctx):     # after six seconds it is gone, but not while the pointer rests on it
             title = tray._click_title(ctx, FOUND_TEXT, button=None, beside=True)
+        elif ctx.red and tray._plasma(ctx):     # after ten seconds it is gone, and a red run looks for eight before it clicks
+            tray._pointer_on_banner(ctx, notice)
         ctx.wait(lambda: not in_front(), 'the other window covers the question')
         if omarchy:     # in_front() says there only which window has the keyboard
             ctx.wait(lambda: _over_the_middle(ctx, 'sensitive') not in (None, NOWHERE), 'the other window lies over the middle of the question')
@@ -452,6 +456,16 @@ def show_sensitive(ctx):
         ctx.click('text:Cancel', window='sensitive')
         albums.gone(ctx, 'sensitive', 'the question to close')
     in_turn.end(ctx)
+
+
+def _banners_stay(ctx, scope):
+    """Cinnamon's own setting for how long a banner stays, 4 seconds as it comes. On a slow machine the pointer was only on it after ten: the
+    banner had gone, and with it the button (Mint, four runs of nine, 2026-12-30)."""
+    native = 'XDG_CONFIG_HOME="$HOME/.config" XDG_RUNTIME_DIR="$PIPEWIRE_RUNTIME_DIR" gsettings %s org.cinnamon.desktop.notifications notification-duration'
+    before = ctx.shell(native % 'get')['stdout'].strip()
+    ctx.expect(before.isdigit(), 'Cinnamon says how long its banners stay')
+    scope.defer('how long banners stay', lambda: ctx.shell(native % 'set' + ' ' + before, cleanup=True))
+    ctx.expect(ctx.shell(native % 'set' + ' 30')['returncode'] == 0, 'Cinnamon keeps its banners for longer')
 
 
 def _leaving_room(ctx, page, rect):
