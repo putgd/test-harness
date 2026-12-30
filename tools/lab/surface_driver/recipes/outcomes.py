@@ -22,10 +22,11 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..api import RecipeBlocked, RecipeFailed, recipe
+from ..api import RecipeBlocked, RecipeFailed, Stopped, beside_the_failure, recipe
 from ..browser import default_browser, open_and_verify
 from ..catalog import image_modules
 from ..fixtures.base import Scope, disposable
+from ..receipts import write_json
 from . import editor, history, selectors, tray
 
 
@@ -1646,6 +1647,41 @@ def _normal(text):
     return [' '.join(line.split()) for line in text.strip().splitlines() if line.strip()]
 
 
+# put.gd's newest log records, as JSON: ctx.shell takes any other output for a secret.
+_LOG_TAIL = """import glob, json, os
+rows = []
+for path in glob.glob(os.environ['XDG_STATE_HOME'] + '/putgd/logs/putgd-*.jsonl'):
+    with open(path, errors='replace') as log:
+        for line in log:
+            try:
+                row = json.loads(line)
+                rows.append((row['time'], row))
+            except (ValueError, KeyError, TypeError):
+                continue
+rows.sort(key=lambda row: str(row[0]))
+print(json.dumps([row for _, row in rows[-60:]]))
+"""
+
+
+@contextmanager
+def _log_when_it_fails(ctx):
+    """Keeps put.gd's newest log records beside the receipt of a check that fails, before the cleanup removes the log.
+
+    A file and not a note: the nightly reads a verdict out of the note's words and keeps only its end."""
+    try:
+        yield
+    except Stopped:
+        raise
+    except Exception:
+        with beside_the_failure(ctx, "put.gd's log"):
+            read = ctx.shell('python3 -c ' + shlex.quote(_LOG_TAIL))
+            ctx.expect(read['returncode'] == 0, 'the program that reads it failed')
+            records = json.loads(read['stdout'])
+            write_json(ctx.evidence.out / 'putgd-log.json', records, redactor=ctx.evidence.redactor)
+            ctx.note('putgd-log.json holds %d log records' % len(records))
+        raise
+
+
 def _copy_text(ctx, scope):
     from ..fixtures.clipboard import owner
     caps = ctx.call('capabilities').get('text', {})
@@ -1674,6 +1710,8 @@ def _copy_text(ctx, scope):
                                  in ('completed', 'failed', 'cancelled') else None), 'text recognition ended', timeout=60)
     ctx.note('copy_text=' + json.dumps({k: done.get(k) for k in ('state', 'copyStatus', 'characterCount', 'timings')},
                                        sort_keys=True))
+    if error := done.get('error'):
+        ctx.note('copy_text_error=' + json.dumps({k: error.get(k) for k in ('code', 'details', 'message')}, sort_keys=True))
     ctx.expect(done['state'] == 'completed' and done.get('copyStatus') == 'copied', 'Copy text completed and copied')
     copied = _clipboard_bytes(scope, 'text/plain')
     ctx.expect(copied is not None and _normal(copied.decode('utf-8', 'replace')) == lines,
@@ -1754,6 +1792,6 @@ def _quick_redact(ctx, scope):
 
 @recipe('mcp.perform-action', 'mcp.editor', desktop_drawn=True, timeout=360)
 def copy_text(ctx):
-    with _lane(ctx) as (scope, service):
+    with _lane(ctx) as (scope, service), _log_when_it_fails(ctx):
         _copy_text(ctx, scope)
         _quick_redact(ctx, scope)

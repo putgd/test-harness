@@ -1,6 +1,8 @@
 """Fault-injection checks for Tier 1's independent result oracles."""
 from contextlib import contextmanager, nullcontext
 import io
+import json
+import os
 import re
 from pathlib import Path
 import sys
@@ -16,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.lab.lab import FIXTURE_RGB
 from tools.lab.surface_driver.recipes.outcomes import edited_pixels, pattern_visible, pixels_equal
 from tools.lab.surface_driver.recipes import outcomes
-from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed, Stopped
+from tools.lab.surface_driver.receipts import Evidence
 
 
 def original():
@@ -335,6 +338,56 @@ class ClipboardContext:
 
     def blocked(self, message):
         raise RecipeBlocked(message)
+
+
+class LogWhenItFails(unittest.TestCase):
+    """putgd/put.gd-desktop#4296: Copy text failed now and then, and the receipt did not say why."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.logs = self.root / 'state/putgd/logs'
+        self.logs.mkdir(parents=True)
+        self.ctx = ClipboardContext()
+        self.ctx.evidence = Evidence(self.root / 'run')
+        self.ctx.shell = Mock(side_effect=lambda script: dict(zip(('returncode', 'stdout'), (
+            (done := subprocess.run(['sh', '-c', script], env={**os.environ, 'XDG_STATE_HOME': str(self.root / 'state')},
+                                    capture_output=True, text=True)).returncode, done.stdout))))
+        self.kept = self.root / 'run/putgd-log.json'
+
+    def fail(self, error):
+        with self.assertRaises(type(error)) as raised, outcomes._log_when_it_fails(self.ctx):
+            raise error
+        self.assertIs(raised.exception, error)
+
+    def test_the_newest_records_of_every_log_file_are_kept_in_order_without_secrets(self):
+        row = lambda n, **more: json.dumps({'time': '2026-12-30T14:%02d:00.000Z' % n, 'message': 'record %d' % n, **more})
+        # The later file name holds the older records, and the last line was cut short.
+        (self.logs / 'putgd-2-1-1.jsonl').write_text('\n'.join(row(n) for n in range(30)) + '\nnot json\n[]\n')
+        (self.logs / 'putgd-1-1-1.jsonl').write_text(
+            '\n'.join(row(n) for n in range(30, 59)) + '\n' + row(59, fields={'token': 'Synthetic-9f2c-value'}) + '\n'
+            + row(60, category='putgd.capture') + '\n{"time": "2026')
+        self.fail(RecipeFailed('Copy text completed and copied'))
+        kept = json.loads(self.kept.read_text())
+        self.assertEqual([r['message'] for r in kept], ['record %d' % n for n in range(1, 61)])
+        self.assertEqual(kept[-1]['category'], 'putgd.capture')
+        self.assertNotIn('Synthetic-9f2c-value', self.kept.read_text())
+        self.assertEqual(self.ctx.notes, ['putgd-log.json holds 60 log records'])
+        self.assertTrue(self.ctx.evidence.scan()['passed'])
+
+    def test_a_log_that_cannot_be_read_does_not_take_the_place_of_the_failure(self):
+        self.ctx.shell = Mock(return_value={'returncode': 1, 'stdout': ''})
+        self.fail(RecipeFailed('Copy text completed and copied'))
+        self.assertFalse(self.kept.exists())
+        self.assertEqual(self.ctx.notes, ["put.gd's log is not known: the program that reads it failed"])
+
+    def test_a_check_that_passes_or_is_stopped_is_asked_nothing(self):
+        with outcomes._log_when_it_fails(self.ctx):
+            pass
+        self.fail(Stopped('over'))
+        self.ctx.shell.assert_not_called()
+        self.assertFalse(self.kept.exists())
 
 
 class TrayOracle(unittest.TestCase):
