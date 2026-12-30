@@ -48,6 +48,8 @@ LOCAL_RECIPES = {
     'hyprland.record_region': ('every-monitor',),
     'hyprland.record_window': ('every-monitor',),
     'menu_shortcut.closes_tray_menu': (),
+    'recording_sound.cancel_export': ('file-dialog-fallback', 'counter-desktop'),
+    'recording_sound.microphone': ('counter-desktop', 'private-sound'),
     'scroll_inside.no_room': ('scroll',),
     **{name: ("scroll",) for name in scroll_pane.TRIALS | scroll_dolphin.TRIALS},
     'settings_effects.archive_root': ('diagnostics-upload',),
