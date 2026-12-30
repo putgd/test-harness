@@ -179,6 +179,19 @@ class MintGivesNoObjectNames(unittest.TestCase):
             review._press_button(ctx, 'playSpeed')
             ctx.click.assert_called_once_with(found, window='review')
 
+    def test_the_trim_rows_button_is_told_from_the_one_above_the_list_by_its_row(self):
+        above = {'objectName': '', 'name': 'Reset trim', 'rect': [900, 100, 60, 30], 'ancestors': [{'name': 'Edits panel'}]}
+        on_row = {**above, 'rect': [1000, 300, 28, 28], 'ancestors': [{'name': 'Edits panel'}, {'name': 'Trim, 1 second to 4 seconds'}]}
+        for desktop, at_spi, spoken in (('mint-cinnamon-x11', {'object_names': False}, True), ('ubuntu-budgie-x11', {}, True), ('fedora-kde-wayland', {}, False)):
+            ctx = SimpleNamespace(profile={'desktop': desktop, 'at_spi': at_spi}, package='deb', geometry=lambda window: {'pid': 1}, click=Mock(), click_at=Mock(),
+                                  environment={'target': {'session_type': 'x11', 'os': {'ID': 'ubuntu', 'VERSION_ID': '24.04'}}},
+                                  accessible=lambda query: [above, on_row], wait=lambda ready, words: ready())
+            review._reset_on_the_row(ctx)
+            if spoken:
+                ctx.click_at.assert_called_once_with(1014, 314)
+            else:
+                ctx.click.assert_called_once_with('reviewPanelRowVerb', window='review')
+
     def test_those_names_are_what_put_gd_tells_screen_readers(self):
         import re
         window = (ROOT / 'src/record/ReviewWindow.cpp').read_text()
