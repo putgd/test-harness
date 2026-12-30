@@ -255,7 +255,7 @@ class PageOfNumbers(unittest.TestCase):
         @contextlib.contextmanager
         def lane(_ctx):
             yield mock.Mock(root='/r')
-        with mock.patch.multiple(text, lane=lane, lend_german=mock.DEFAULT, public_files=lambda *a: lambda name: name, documents=lambda *a: {},
+        with mock.patch.multiple(text, lane=lane, lend_language=mock.DEFAULT, public_files=lambda *a: lambda name: name, documents=lambda *a: {},
                                  document=lambda _ctx, path: self.NUMBERS if path.endswith('truth.json') else [] if path.endswith('g.json') else json.loads(json.dumps(documents)),
                                  use_engine=lambda *a: {'languages': [{'id': 'deu'}]}, evidence_frame=mock.DEFAULT,
                                  on_target=lambda _ctx, _scope, _do, items, timeout: {i['id']: row for i in items},
@@ -296,16 +296,19 @@ class PageOfNumbers(unittest.TestCase):
 class GermanOnNixOS(unittest.TestCase):
     """#3436: put.gd doesn't look inside NixOS's Tesseract, so the check copies the German data to the person's own folder."""
 
-    def lend(self, home, store):
+    def lend(self, home, store, system='nixos'):
         """What the check leaves in HOME while it runs, and after it."""
+        release = store.parent / 'os-release'
+        release.write_text('NAME=Linux\nID=%s\nID_LIKE=nixos\n' % system)
+
         def python(code, **_):
-            code = code.replace("'/nix/store/'", repr(str(store) + '/'))
+            code = code.replace("'/nix/store/'", repr(str(store) + '/')).replace("'/etc/os-release'", repr(str(release)))
             return subprocess.run([sys.executable, '-c', code], env={'HOME': str(home), 'PATH': str(store / 'tesseract/bin')},
                                   capture_output=True, text=True, check=True).stdout
         scope, deferred = mock.Mock(), []
         scope.python.side_effect, scope.json.side_effect = python, lambda code: json.loads(python(code))
         scope.defer.side_effect = lambda _label, function: deferred.append(function)
-        text.lend_german(mock.Mock(), scope)
+        text.lend_language(mock.Mock(), scope)
         files = lambda: sorted(str(p.relative_to(home)) for p in home.rglob('*'))
         during = files()
         for function in deferred:
@@ -336,8 +339,21 @@ class GermanOnNixOS(unittest.TestCase):
 
     def test_any_other_tesseract_changes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
-            (home := Path(folder)).joinpath('usr').mkdir()
-            self.assertEqual(self.lend(home, home / 'nothing'), (['usr'], ['usr']))
+            (home := Path(folder) / 'home').joinpath('usr').mkdir(parents=True)
+            self.assertEqual(self.lend(home, Path(folder) / 'nothing'), (['usr'], ['usr']))
+
+    def test_nixs_tesseract_on_another_system_changes_nothing(self):
+        """There a language that the distribution's package lacks must stay missing."""
+        with tempfile.TemporaryDirectory() as folder:
+            store, home = Path(folder).resolve() / 'store', Path(folder) / 'home'
+            home.mkdir()
+            for name in ('bin/tesseract', 'share/tessdata/deu.traineddata'):
+                (store / 'tesseract' / name).parent.mkdir(parents=True)
+                (store / 'tesseract' / name).write_text(name)
+            (store / 'tesseract/bin/tesseract').chmod(0o755)
+            for system in ('fedora', 'debian'):
+                self.assertEqual(self.lend(home, store, system), ([], []))
+            self.assertNotEqual(self.lend(home, store)[0], [])
 
 
 class Codes(unittest.TestCase):

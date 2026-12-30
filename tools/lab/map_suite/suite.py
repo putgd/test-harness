@@ -349,6 +349,8 @@ def asset_name(package, release=Path('/etc/os-release'), ostree=Path('/run/ostre
     elif 'ubuntu' in [name] + system.get('ID_LIKE', '').split() and system.get('UBUNTU_CODENAME') == 'noble':
         kind, asset = 'deb', 'ubuntu24.04-x86_64.deb'   # also Linux Mint 22
     else:
+        if name == 'hml' and system.get('ID_LIKE') == 'debian':     # Hannah Montana Linux has a version number of its own
+            name, version = 'debian', system.get('DEBIAN_VERSION_FULL', '')
         name, version = {'kubuntu': 'ubuntu'}.get(name, name), version.split('.')[0] if name == 'debian' else version
         kind = {'debian': 'deb', 'ubuntu': 'deb', 'fedora': 'rpm'}.get(name)
         asset = '%s%s-x86_64.%s' % (name, version, kind)
