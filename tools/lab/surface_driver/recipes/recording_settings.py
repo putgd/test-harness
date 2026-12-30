@@ -54,7 +54,7 @@ SHOWS = {
     'capture.click-rings': ('the saved file shows a ring at each of the three clicks',
                             lambda facts: len(facts['rings']) == CLICKS and all(ring['seconds'] < 1.2 for ring in facts['rings'])),
 }
-SILENT = 'without Include microphone the saved copy has no sound'
+SILENT = 'without Microphone ticked the saved copy has no sound'
 
 
 def _by_button(ctx):
@@ -96,7 +96,7 @@ def _copy(ctx, rid, name):
 @in_turn.check
 def used(ctx):
     """60 frames per second, another microphone than the system's and a ring at each click, chosen in Settings: the next recording has all three, and
-    Include microphone in the review window leaves the sound out of the copy. Red: put.gd records with the settings from before; the box stays ticked."""
+    the box Microphone in the review window leaves the sound out of the copy. Red: put.gd records with the settings from before; the box stays ticked."""
     Microphone(ctx)
     other, now = Microphone(ctx, default=False), {}
     settings.opened(ctx, 1, fixture='app-profile')
@@ -174,7 +174,7 @@ def used(ctx):
                 ctx.frame('review')
                 ctx.expect(facts['sound tracks'] == 0, SILENT)
             # Mint's Qt keeps the names of the controls to itself, so there the box is found by what it says.
-            box = 'text:Include microphone' if ctx.profile.get('at_spi', {}).get('object_names') is False else 'reviewAudioCheck'
+            box = 'text:Microphone' if ctx.profile.get('at_spi', {}).get('object_names') is False else 'reviewAudioCheck'
             in_turn.act(ctx, lambda: ctx.click(box, window='review'), left_out, shows=SILENT, names=['review.include-microphone'])
         finally:
             if active := _call(ctx, 'recording.capabilities', cleanup=True).get('active'):
