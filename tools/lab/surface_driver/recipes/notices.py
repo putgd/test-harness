@@ -485,6 +485,28 @@ def _cover(ctx, page):
 EXTENSION = 'putgd@put.gd'
 SETUP = 'Desktop setup'
 TURNED_OFF = 'The put.gd extension is turned off.'
+WITNESS = 'putgd-lab-witness@put.gd'
+ANSWERS = ('gdbus call --session --dest org.gnome.Shell --object-path /org/putgd/LabWitness '
+           '--method org.putgd.LabWitness.Desktop | grep -q overviewVisible')
+
+
+def _extensions_back(ctx, turn):
+    """put.gd's extension is on for the checks after this one, and so is the lab's own, which tells them where the windows are. GNOME
+    restarts every extension it loaded after the one that is turned off, and once the lab's no longer answered (Fedora 45, 2026-12-30)."""
+    turn('enable', cleanup=True)
+    answers = lambda: ctx.shell(ANSWERS, cleanup=True)['returncode'] == 0
+    time.sleep(2)
+    if answers():
+        return
+    ctx.note("the lab's extension no longer answers and is started again")
+    for how in 'disable', 'enable':
+        ctx.shell('gnome-extensions %s %s' % (how, WITNESS), cleanup=True)
+        time.sleep(1)
+    until = time.monotonic() + 10
+    while not answers():
+        if time.monotonic() > until:
+            raise DriverFailed("the lab's extension does not answer after the check")
+        time.sleep(.5)
 
 
 @recipe('notification.desktop-setup', needs=('app-profile',), desktop_drawn=True, timeout=300, red=in_turn.red)
@@ -499,8 +521,7 @@ def desktop_setup(ctx):
 
     def turn(how, **more):
         ctx.expect(ctx.shell('gnome-extensions %s %s' % (how, EXTENSION), **more)['returncode'] == 0, 'GNOME takes the command to %s the extension' % how)
-    # The checks after this one need it as well.
-    scope.defer("put.gd's GNOME extension on", lambda: turn('enable', cleanup=True))
+    scope.defer("the desktop's extensions", lambda: _extensions_back(ctx, turn), guest_only=True)
     tray._earlier_banners_away(ctx)
     known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
     told = 'the desktop shows the notification that the extension is turned off'
