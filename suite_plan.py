@@ -35,10 +35,10 @@ REFERENCE_REQUIRED = frozenset((*editor_input.RECIPES, 'history.categories'))
 # Only these lanes use private test data and local or loopback destinations
 # in normal mode, subject to the exclusions below. New lanes need review.
 LOCAL_LANES = set("""
-    agents albums area_to_bar capture_routes capture_style destinations destinations_effects
-    dialogs editor entries error_log everyday history history_copy_delete history_view notices
-    outcomes recording review scroll selector_owner selectors settings settings_pages
-    shell_menus text tray
+    agents albums area_to_bar capture_routes capture_style destinations destinations_effects dialogs
+    editor entries error_log everyday history history_copy_delete history_view notices outcomes
+    recognition recording recording_settings review scroll selector_owner selectors settings
+    settings_pages shell_menus text tray
 """.split())
 # Mixed lanes need an exact ID and the declared fixtures we reviewed. An
 # empty tuple can still use the driver's private app profile at run time.

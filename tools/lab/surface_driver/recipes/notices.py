@@ -10,7 +10,7 @@ import shlex
 import time
 
 from tools.lab.surface_driver import seen
-from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, recipe
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
 from tools.lab.surface_driver.fixtures import album_truth
 from tools.lab.surface_driver.fixtures.geometry import framebuffer
 from . import albums, history, in_turn, settings, shell_menus, text, tray
@@ -285,6 +285,42 @@ def scroll_height(ctx):
         ctx.expect(picture.height == TYPED, ends)
         s.expect_rows(height=TYPED)
     in_turn.setting(ctx, {'preferences': {'scrollCaptureMaxHeight': 30000}}, seen_height, shows=ends)
+    in_turn.end(ctx)
+
+
+@recipe('capture.auto-scroll', needs=('scroll',), timeout=480, red=in_turn.red)
+@in_turn.check
+def auto_scroll(ctx):
+    """Start with auto-scroll switched on in Settings: the next scrolling capture scrolls the page by itself, nobody touches the mouse, and the picture
+    holds the whole page. Red: put.gd goes on with the switch off."""
+    s = ctx.fixture('scroll')
+    s.open(rows=40)             # before the click: getting the page ready also switches auto-scroll off
+    settings.opened(ctx, 1, fixture='app-profile')
+    ctx.focus('settings', raise_window=True)
+    ctx.expect(not settings.get(ctx)['document']['preferences'].get('scrollCaptureAutoScroll'), 'the switch is off before')
+    settings.live_click(ctx, 'scrollCaptureAutoScroll')
+    settings.saved(ctx, 'preferences.scrollCaptureAutoScroll', True, 1)
+    settings.frame(ctx, 'switched-on', 1)
+    history._close_window(ctx, 'settings')
+    whole = 'put.gd scrolls by itself, and the picture holds the whole page'
+
+    def scrolls():
+        s.again()
+        s.begin(None)       # as the button and the hotkey ask: put.gd's setting says who scrolls
+        top = s.poll()['state']['y']
+        try:
+            ctx.wait(lambda: s.poll()['state']['y'] > top, whole, timeout=12)
+        except RecipeFailed:
+            in_turn.found(ctx, the_page_moved=False)
+            ctx.call('scroll.cancel', {'id': s.id})
+            s.until(lambda v: v['state'] not in ('ready', 'capturing', 'finishing'), 15, 'the capture ends')
+            raise
+        s.by_itself()
+        picture = s.saved()
+        in_turn.picture(ctx, 'the-capture', picture)
+        in_turn.found(ctx, the_page_moved=True, height_of_the_saved_picture=picture.height)
+        s.expect_rows()
+    in_turn.setting(ctx, {'preferences': {'scrollCaptureAutoScroll': False}}, scrolls, shows=whole)
     in_turn.end(ctx)
 
 

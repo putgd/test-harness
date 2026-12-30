@@ -56,15 +56,16 @@ LATE = "the simulated microphone was removed while put.gd's recorder may still h
 
 
 class Microphone:
-    """The only input that put.gd may open here, and what is played into it."""
+    """An input that put.gd may open here, and what is played into it. Unless DEFAULT it is one beside the default input, which has to be simulated too."""
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, default=True):
         self.ctx, self.scope, self.player = ctx, ctx._fixture_manager.scope, None
         output = ctx.fixture('private-sound')       # also starts put.gd anew, with the desktop's sound server
         self.server, self.tone = output.server, output.tone
-        self.program, self.state = self.scope.root + '/virtual_mic.py', self.scope.root + '/microphone.json'
-        self.scope.defer('simulated microphone', self._remove, priority=70)
-        made = self._run('create --default --name putgd_mic_' + self.scope.token[:8])
+        which = '' if default else '2'
+        self.program, self.state = self.scope.root + '/virtual_mic.py', self.scope.root + '/microphone%s.json' % which
+        self.scope.defer('simulated microphone' + which, self._remove, priority=70)
+        made = self._run('create %s--name putgd_mic%s_%s' % ('--default ' if default else '', which, self.scope.token[:8]))
         if made['returncode']:
             ctx.blocked('no simulated microphone can be made on this desktop: ' + (made['stderr'] or '').strip()[-120:])
         made = json.loads(made['stdout'])
