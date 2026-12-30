@@ -3076,7 +3076,13 @@ def x11_foreground(query):
         hit = x11_hit(query['point'])
         if 'gnome_tray' in query:
             return gnome_tray_hit(query, hit)
-        return {'ok': hit['pid'] == query['desktop_node']['pid'], 'backend':'x11-hit-test',
+        node = query['desktop_node']
+        if (hit['pid'] is None and not hit.get('client') and hit['name'] == 'unnamed X11 window'
+                and fnmatch.fnmatchcase(node.get('application', ''), 'gnome-shell*')):
+            # GNOME Shell draws its panel and menus on a layer of its own over all X11 windows, which has no name and no process.
+            # Only the shell can tell what is there.
+            return shell_witness_hit(dict(query, compositor={'kind': 'gnome-lab-witness'}, shell_application='gnome-shell*'))
+        return {'ok': hit['pid'] == node['pid'], 'backend':'x11-hit-test',
                 'obscuring_window':hit['name'], 'obscuring_window_id':hit['path'][-1] if hit['path'] else None}
     target = query['geometry']
     wid = str(target['window_id'])

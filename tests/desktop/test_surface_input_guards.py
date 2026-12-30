@@ -1,4 +1,5 @@
 """Input and observation regressions; fake desktops are never live evidence."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -574,6 +575,39 @@ class GnomeWitness(unittest.TestCase):
         script = Path(__file__).with_name('surface_gnome_witness.mjs')
         output = subprocess.check_output(['node', str(script)], text=True, timeout=10)
         self.assertIn('GNOME tray ownership and occlusion refusals passed', output.splitlines())
+
+
+class GnomeLayerOnX11(unittest.TestCase):
+    """GNOME Shell's own layer lies over every X11 window and has no name and no process, so the shell is asked what it shows."""
+    NODE = {'application': 'gnome-shell', 'pid': 2299, 'name': 'put.gd', 'role': 'menu', 'rect': [1800, 4, 40, 24]}
+    LAYER = {'path': ['7'], 'pid': None, 'name': 'unnamed X11 window', 'client': None}
+
+    def at_the_icon(self, hit, pick, node=NODE):
+        def witness(method, *args):
+            self.assertEqual((method, args), ('Pick', (1820, 16)))
+            return json.dumps(pick)
+        with patch.object(probe, 'x11_hit', return_value=hit), patch.object(probe, 'gnome_witness', side_effect=witness) as asked,\
+             patch.object(probe, 'native_shell_role', return_value='menu'):
+            return probe.x11_foreground({'desktop_node': node, 'point': [1820, 16]}), asked.called
+
+    def test_only_what_the_shell_itself_shows_there_may_be_clicked(self):
+        icon = {'accessible': 'put.gd', 'role': 1, 'rect': [1800, 4, 40, 24]}
+        shown = {'pid': 2299, 'window': None, 'shell_nodes': [icon]}
+        self.assertTrue(self.at_the_icon(self.LAYER, shown)[0]['ok'])
+        for other in ({'window': {'title': 'Files'}}, {'pid': 1}, {'shell_nodes': []}, {'shell_nodes': [dict(icon, accessible='Clock')]},
+                      {'shell_nodes': [dict(icon, rect=[0, 0, 40, 24])]}):
+            with self.subTest(other=other):
+                self.assertFalse(self.at_the_icon(self.LAYER, dict(shown, **other))[0]['ok'])
+
+    def test_a_window_with_an_owner_still_covers_the_icon(self):
+        for hit in (dict(self.LAYER, name='Files', pid=77), dict(self.LAYER, client='7')):
+            with self.subTest(hit=hit):
+                result, asked = self.at_the_icon(hit, None)
+                self.assertFalse(result['ok'] or asked)
+
+    def test_the_layer_covers_what_is_not_the_shells(self):
+        result, asked = self.at_the_icon(self.LAYER, None, dict(self.NODE, application='putgd'))
+        self.assertFalse(result['ok'] or asked)
 
 
 class StageOverlay(unittest.TestCase):
