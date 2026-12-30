@@ -960,6 +960,7 @@ class DriverContext(Context):
             # As rfb.RFB.click does: krfb behind x11vnc loses a press that arrives together with a move.
             self.target.pointer(x,y,w,h,head=head)
             time.sleep(.05)
+        self._pointer_arrived(x,y,head)
         if self._click_count > 1 and self.target.physical:
             with self.target.one_gesture():
                 began = time.monotonic()
@@ -969,6 +970,28 @@ class DriverContext(Context):
                 raise RecipeBlocked('the lab clicked too slowly for a double-click')
         else:
             self._clicks(x,y,w,h,button,head)
+
+    def _pointer_arrived(self,x,y,head,move=False):
+        """The development version of Plasma in KDE neon Unstable leaves its pointer where it is when the lab moves the mouse
+        through VNC. A press would then land there, and put.gd would get the blame for a click that never reached it.
+        KWin says where the pointer is. Without its answer nothing is known, and the check goes on. MOVE is for the wheel, which
+        VNC turns at its place without a move before it."""
+        if (getattr(self, 'host', None) != 'container' or self.profile.get('desktop') != 'neon-unstable-kde-wayland'
+                or self.target._kwin_buttons or self.target._virtual_outputs is not None):
+            return
+        if move:
+            self.target.pointer(x,y,*self._dimensions(head),head=head)
+            time.sleep(.05)
+        expected = self._global_point(x,y,head)
+        for wait in (.2, .5, 0):
+            cursor = self._probe('compositor_windows', {'compositor': self.profile['compositor']}).get('cursor')
+            if not isinstance(cursor, list) or len(cursor) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in cursor):
+                return
+            if all(abs(a - b) <= 1 for a, b in zip(cursor, expected)):
+                return
+            time.sleep(wait)
+        raise RecipeBlocked("the lab's mouse doesn't work on KDE neon Unstable: its pointer stayed at %d, %d and never reached %d, %d"
+                            % (*cursor, *expected))
 
     def _clicks(self,x,y,w,h,button,head):
         for index in range(self._click_count):
@@ -1062,6 +1085,7 @@ class DriverContext(Context):
                 if getattr(self, 'host', None) == 'container':
                     self.target.pointer(*start,w,h,head=head)
                     time.sleep(.05)
+                self._pointer_arrived(*start,head)
                 self._press(*start,w,h,button,head)
                 self._drag_motion(start,end,w,h,button,head,steps,unmanaged,require_resize,
                                   resize_before,resize_target,last,through,source)
@@ -1260,6 +1284,7 @@ class DriverContext(Context):
                 self._guard(point=self._global_point(x, y, head))
                 self._still_at(x, y, head)
                 return self.target.kwin_wheel(clicks)
+            self._pointer_arrived(x,y,head,move=True)
             self.target.scroll_vnc(x,y,clicks)
         else:
             self.target.pointer(x,y,w,h,head=head)
@@ -1750,6 +1775,7 @@ asyncio.run(main())
                     raise RecipeBlocked('wheel input on a drawn target is for guests and containers only')
                 if head:
                     raise RecipeBlocked('physical VNC scroll supports only the configured head')
+                self._pointer_arrived(x, y, head, move=True)
                 return self.target.scroll_vnc(x, y, wheel)
             self.target.pointer(x, y, w, h, head=head)
             button = 'wheel-up' if wheel > 0 else 'wheel-down'
@@ -1787,6 +1813,7 @@ asyncio.run(main())
             try:
                 self.target.pointer(*start, w, h, head=head)
                 time.sleep(.1)
+                self._pointer_arrived(*start, head)
                 if after_key:
                     with input_release(self.review, label='a key chord'):
                         self.target.key(qcodes(after_key))
