@@ -32,6 +32,8 @@ class _Page:
     def __init__(self, ctx, scope, needed):
         self.ctx, self.scope = ctx, scope
         text.bind(ctx, scope, 'text', text.CHORD)
+        for language in needed:
+            text.lend_language(ctx, scope, language)
         state = text.text_available(ctx)
         self.languages = [language['id'] for language in state.get('languages', [])]
         if missing := set(needed) - set(self.languages):

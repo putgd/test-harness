@@ -707,9 +707,10 @@ class Package(unittest.TestCase):
                      pick('deb', 'VERSION_ID="13"', 'ID=debian'),
                      pick('deb', 'VERSION_ID="26.04"', 'ID=ubuntu', 'ID_LIKE=debian', 'UBUNTU_CODENAME=resolute'),
                      pick('rpm', 'ID=fedora', 'VERSION_ID=45', 'VARIANT_ID=workstation'),
-                     pick('arch', 'ID=omarchy', 'ID_LIKE=arch')]
+                     pick('arch', 'ID=omarchy', 'ID_LIKE=arch'),
+                     pick('deb', 'ID=hml', 'ID_LIKE=debian', 'VERSION_ID="26.0"', 'DEBIAN_VERSION_FULL=13.5')]
             self.assertEqual(found, ['ubuntu24.04-x86_64.deb', 'debian13-x86_64.deb', 'ubuntu26.04-x86_64.deb',
-                                     'fedora45-x86_64.rpm', 'archlinux-x86_64.pkg.tar.zst'])
+                                     'fedora45-x86_64.rpm', 'archlinux-x86_64.pkg.tar.zst', 'debian13-x86_64.deb'])
             self.assertLessEqual(set(found), released)
             with self.assertRaisesRegex(CouldntRun, 'no rpm package'):
                 pick('rpm', *mint)

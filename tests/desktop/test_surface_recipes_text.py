@@ -255,7 +255,7 @@ class PageOfNumbers(unittest.TestCase):
         @contextlib.contextmanager
         def lane(_ctx):
             yield mock.Mock(root='/r')
-        with mock.patch.multiple(text, lane=lane, lend_german=mock.DEFAULT, public_files=lambda *a: lambda name: name, documents=lambda *a: {},
+        with mock.patch.multiple(text, lane=lane, lend_language=mock.DEFAULT, public_files=lambda *a: lambda name: name, documents=lambda *a: {},
                                  document=lambda _ctx, path: self.NUMBERS if path.endswith('truth.json') else [] if path.endswith('g.json') else json.loads(json.dumps(documents)),
                                  use_engine=lambda *a: {'languages': [{'id': 'deu'}]}, evidence_frame=mock.DEFAULT,
                                  on_target=lambda _ctx, _scope, _do, items, timeout: {i['id']: row for i in items},
@@ -305,7 +305,7 @@ class GermanOnNixOS(unittest.TestCase):
         scope, deferred = mock.Mock(), []
         scope.python.side_effect, scope.json.side_effect = python, lambda code: json.loads(python(code))
         scope.defer.side_effect = lambda _label, function: deferred.append(function)
-        text.lend_german(mock.Mock(), scope)
+        text.lend_language(mock.Mock(), scope)
         files = lambda: sorted(str(p.relative_to(home)) for p in home.rglob('*'))
         during = files()
         for function in deferred:
