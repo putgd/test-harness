@@ -97,6 +97,30 @@ class Submenu(unittest.TestCase):
             self.assertEqual(ctx.click_drawn.call_count, clicks, (server, told))
 
 
+class PointerBeforeTheMenu(unittest.TestCase):
+    """Off the bar, the pointer rests in the middle of the screen, or on the window that has to keep the focus (Hyprland)."""
+
+    WINDOW = {'x': 482, 'y': 18, 'width': 472, 'height': 516, 'scale': 2, 'head': 0}
+
+    def rests(self, front=None, **place):
+        from PIL import Image
+        ctx = SimpleNamespace(profile={'tray': {'pixels': {}}}, _tray_by_pixels=True, click_drawn=mock.Mock(),
+                              target=SimpleNamespace(capture_image=lambda head: Image.new('RGB', (1920, 1080))),
+                              geometry={'trayFixture': dict(self.WINDOW, **place)}.__getitem__)
+        with mock.patch.object(tray, '_icon', return_value={}):
+            tray._watch_for_menu(ctx, front)
+        (point, how), = [(call.args[:3], call.kwargs) for call in ctx.click_drawn.call_args_list]
+        self.assertEqual(how, {'button': None})
+        return point
+
+    def test_it_rests_on_the_window_that_keeps_the_focus(self):
+        self.assertEqual(self.rests('trayFixture'), (1436, 552, 0))
+        self.assertEqual(self.rests(), (960, 540, 0))
+
+    def test_a_window_on_the_second_monitor_is_found_there(self):
+        self.assertEqual(self.rests('trayFixture', x=1920 + 482, screen_x=1920, screen_y=0, head=1), (1436, 552, 1))
+
+
 class OmarchyReplacementMenu(unittest.TestCase):
     """A dark card on dark Settings leaves only its outline and words in the bare-screen difference."""
 
