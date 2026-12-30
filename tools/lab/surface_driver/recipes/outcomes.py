@@ -625,7 +625,7 @@ def _file_manager_window(ctx, scope, manager, count=1, pictures=(), environment=
     if manager['process'] == 'dolphin' and count == FILE_MANAGER_FILES and not pictures:
         # Anchor the upload in the file view without opening a file on single-click desktops.
         target = ['--select', folder + '/' + name]
-    window = scope.launch(manager['command'] + target, name='file-manager', environment=environment)
+    window = scope.launch(manager['command'] + target, name='file-manager', **({'environment': environment} if environment else {}))
     role = 'outcome-file-manager'
     previous = ctx.profile.get('windows', {})
     ctx.profile['windows'] = {**previous, role: {'title': re.escape(label), **manager.get('window', {})}}
