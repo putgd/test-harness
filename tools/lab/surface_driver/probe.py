@@ -702,6 +702,7 @@ const list = workspace.stackingOrder;
 const windows = [];
 for (let i = 0; i < list.length; i++) {
     const w = list[i];
+    if (w.deleted) continue;    // closed already, and drawn only until it has faded away
     if (w.internalId.toString() === ACTIVATE) workspace.activeWindow = w;
     windows.push({id: w.internalId.toString(), title: w.caption, pid: w.pid, wm_class: w.resourceClass,
                   frame: rect(w.frameGeometry), content: rect(w.clientGeometry), focus: w.active, attention: !!w.demandsAttention,
