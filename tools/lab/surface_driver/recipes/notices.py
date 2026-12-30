@@ -484,7 +484,7 @@ def _cover(ctx, page):
 
 EXTENSION = 'putgd@put.gd'
 SETUP = 'Desktop setup'
-TURNED_OFF = 'The put.gd extension is turned off.'
+TURNED_OFF = 'The put.gd extension is turned off. Turn it back on in the Extensions app to use capture.'
 WITNESS = 'putgd-lab-witness@put.gd'
 ANSWERS = ('gdbus call --session --dest org.gnome.Shell --object-path /org/putgd/LabWitness '
            '--method org.putgd.LabWitness.Desktop | grep -q overviewVisible')
@@ -524,7 +524,7 @@ def desktop_setup(ctx):
     scope.defer("the desktop's extensions", lambda: _extensions_back(ctx, turn), guest_only=True)
     tray._earlier_banners_away(ctx)
     known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
-    told = 'the desktop shows the notification that the extension is turned off'
+    told = 'the desktop shows the notification that the extension is turned off and how to turn it on'
 
     def shown():
         until, notice = time.monotonic() + 20, None
