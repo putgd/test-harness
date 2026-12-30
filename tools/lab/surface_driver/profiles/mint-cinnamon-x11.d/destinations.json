@@ -67,6 +67,9 @@
   },
   "live_controls": {
     "webdavCreateFolder": {"name": "Create folder", "role": "push button"},
+    "sftpCreateFolder": {"name": "Create folder", "role": "push button"},
+    "sftpTrustKey": {"name": "Trust the host key *", "role": "push button"},
+    "sftpPassword": {"name": "Password", "role": "password text"},
     "s3EndpointValue": {"name": "https://*.r2.cloudflarestorage.com", "role": "label"},
     "destinationList": {
       "name": "Destinations",
@@ -166,6 +169,13 @@
       "webdavAddress": {"name": "Folder address", "role": "text"},
       "webdavLinkBase": {"name": "Link address", "role": "text"},
       "webdavCreateFolder": {"name": "Create folder", "role": "push button"},
+      "sftpServer": {"name": "Server", "role": "text"},
+      "sftpUser": {"name": "User", "role": "text"},
+      "sftpFolder": {"name": "Folder on server", "role": "text"},
+      "sftpKeyFile": {"name": "SSH key", "role": "text"},
+      "sftpPassword": {"name": "Password", "role": "password text"},
+      "sftpCreateFolder": {"name": "Create folder", "role": "push button"},
+      "sftpTrustKey": {"name": "Trust the host key *", "role": "push button"},
       "nextcloudServer": {"name": "Server", "role": "text"},
       "nextcloudFolder": {"name": "Folder", "role": "text"},
       "nextcloudSignIn": {"name": "Sign in\u2026", "role": "push button"},
@@ -299,7 +309,7 @@
         "role": "push button"
       },
       "testDestination": {
-        "name": "Test upload and link",
+        "name": "Test upload*",
         "role": "push button",
         "label": "Connection test"
       }

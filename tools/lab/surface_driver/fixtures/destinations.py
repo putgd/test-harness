@@ -134,6 +134,38 @@ def loopback_dav(scope):
                    credentials_file=root+'/fake-input.json',account=dav_server.NAME,space=dav_server.SPACE)
 
 
+SFTP='/sftp'   # where the lab's job puts the folders of storage_servers/sftp-beside.sh
+
+
+def sftp_server(scope):
+    """The SSH server that the lab starts beside this desktop, in a container of its own. Its keys and password were made for this run."""
+    app=scope.ctx.fixture('app-profile')
+    scope.initialize()
+    root=scope.root+'/sftp'
+    # The password goes from file to file on the target; the recipe types it as it types every other made-up login.
+    there=scope.json('''import json,os,socket,time
+from pathlib import Path
+client=Path(SFTP)/'client'
+def answers():
+    try:
+        with socket.create_connection(('127.0.0.1',2222),timeout=2) as s:
+            s.settimeout(5)
+            return s.recv(8)==b'SSH-2.0-'
+    except OSError:return False
+until=time.monotonic()+20
+while not (up:=(client/'ready').exists() and answers()) and client.exists() and time.monotonic()<until:time.sleep(.5)
+if up:
+    os.mkdir(ROOT,0o700)
+    with os.fdopen(os.open(ROOT+'/fake-input.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as f:
+        json.dump(dict(accessKey='putgd-pw',secretKey=(client/'password').read_text(),sessionToken=''),f)
+print(json.dumps(dict(up=up,fingerprint=(client/'fingerprint').read_text().strip() if up else None)))
+'''.replace('SFTP',repr(SFTP)).replace('ROOT',repr(root)))
+    if not there['up']:
+        raise RecipeBlocked('no SFTP server runs beside this desktop',issue=2982)
+    return Fixture(private=True,loopback=True,server='127.0.0.1:2222',fingerprint=there['fingerprint'],key_user='putgd-key',password_user='putgd-pw',
+                   key_file=SFTP+'/client/id_ed25519',files=SFTP+'/files',config_path=app.config_path,credentials_file=root+'/fake-input.json')
+
+
 def control(scope, **values):
     scope.python('''import json,os,tempfile
 from pathlib import Path
