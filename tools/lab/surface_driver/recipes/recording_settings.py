@@ -10,13 +10,14 @@ import shlex
 import time
 
 from tools.lab.surface_driver.api import DriverFailed, recipe
-from tools.lab.surface_driver.fixtures import consent
+from tools.lab.surface_driver.fixtures import consent, recordings
 from . import in_turn, settings
 from .history import _click_history_node, _command_control, _open, _window_buttons_ready
 from .recording_sound import Microphone, _on, _click as _click_microphone
 from .selectors import RECORDS, _bar_click, _call, _cancel_record, _choose, _env, _focus_selector, _inspect, _local, _state
 
 CLICKS = 3
+FAST = 40       # pictures a second that the desktop itself has to draw: from fewer, no file can show more than 30
 SPOT = (160, 176)       # in the middle of the pattern's flat bright panel, where nothing moves
 OLD = {'preferences': {'recordingFrameRate': 30, 'recordingMicrophoneDevice': '', 'recordingClickHighlights': False}}
 # The saved file, read without put.gd: how often its picture changes, how much of it has the tone, and when something is drawn round the clicked place.
@@ -110,6 +111,11 @@ def used(ctx):
     settings.saved(ctx, 'preferences.recordingClickHighlights', True, 1)
     settings.frame(ctx, 'chosen', 1)
     new = {'preferences': {'recordingFrameRate': 60, 'recordingMicrophoneDevice': other.source, 'recordingClickHighlights': True}}
+    # The first seconds of the pattern, before a window lay over it, or the next ones where a slow start spoiled those.
+    drawn = max(recordings.drawn(ctx, .5, 2), recordings.drawn(ctx, 2, 4))
+    if drawn < FAST:
+        ctx.blocked('this desktop draws the pattern only %s times a second, also with nothing recording: too slow to tell 60 frames per second from 30' % drawn)
+    ctx.note('the desktop drew the pattern %s times a second before anything was recorded' % drawn)
     x, y = (round(_env(ctx)['rect'][i] + SPOT[i]) for i in (0, 1))
 
     def record(name):
@@ -120,6 +126,7 @@ def used(ctx):
         if not _on(ctx, rid):       # put.gd remembers the box from the last recording
             _click_microphone(ctx)
         ctx.wait(lambda: _on(ctx, rid), 'the box Microphone is ticked')
+        recordings.whole_again(ctx)     # Hyprland takes the pattern out of the full screen when a window of put.gd's opens
         other.play()
         _bar_click(ctx, 'record', window='bar-ready')
         _state(ctx, rid, 'recording')
