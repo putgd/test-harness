@@ -1,6 +1,6 @@
-"""Destinations beside S3, set up by hand on their own cards: WebDAV, Nextcloud, Cloudflare R2, and the setting Encrypted links.
+"""Destinations beside S3, set up by hand on their own cards: WebDAV, SFTP, Nextcloud, Cloudflare R2, and the setting Encrypted links.
 
-WebDAV and Nextcloud are played by dav_server.py on this computer. Cloudflare is not asked for anything: that check is about its fields only.
+WebDAV and Nextcloud are played by dav_server.py on this computer. For SFTP the lab starts a real OpenSSH server beside the desktop. Cloudflare is not asked for anything: that check is about its fields only.
 """
 from __future__ import annotations
 
@@ -127,6 +127,117 @@ def webdav(ctx):
     in_turn.setting(ctx, {'profiles': [{**old[0], 'settings': {**old[0]['settings'], 'linkBase': None}}]}, link, shows=opens)
     _frame(ctx, 'after')
     in_turn.end(ctx)
+
+
+WHOSE = '''import hashlib, json, os, sys
+try:
+    with open(sys.argv[1], 'rb') as file:
+        print(json.dumps([hashlib.sha256(file.read()).hexdigest(), os.fstat(file.fileno()).st_uid]))
+except FileNotFoundError:
+    print('[null, null]')
+'''
+BY_KEY, BY_PASSWORD = 1001, 1002    # the server's two accounts, storage_servers/sftp-entrypoint.sh
+
+
+@recipe('destinations.sftp', destinations=('local',), timeout=720, red=in_turn.red)
+@in_turn.check
+@page._failure_frame
+def sftp(ctx):
+    """SFTP set up by hand: server, user, SSH key and folder. put.gd shows the server's real fingerprint and signs in once Trust key is pressed, Create
+    folder makes the folder, and an upload lands there. Then the same with a user and a password. Red: looked at before Trust key, Create folder and
+    the password, and with another folder."""
+    label, typed = 'SFTP here', '/upload/captures'
+    identity = _card(ctx, 'sftp', label, {'server': '', 'user': '', 'folder': '', 'publicUrlBase': None, 'hostKeyFingerprint': None})
+    server = ctx.fixture('sftp-server')
+    _typed(ctx, 'sftpServer', 'server', server.server)
+    _typed(ctx, 'sftpUser', 'user', server.key_user)
+    _typed(ctx, 'sftpFolder', 'folder', typed)
+
+    def looked_up(user, key):
+        # About a second after such a field is left, put.gd looks up how it will connect and switches the sign-in fields off meanwhile. What is typed
+        # into them then is lost: putgd/put.gd-desktop#4337. So nothing goes in before the line says the new way.
+        said = lambda end: ctx.accessible({'owned': True, 'name': 'Connects to %s as %s %s' % (server.server, user, end), 'visible': True})
+        ctx.wait(lambda: said('*') and bool(said('*id_ed25519')) == key, 'put.gd says how it will connect', timeout=20)
+    looked_up(server.key_user, key=False)
+    # Typed, not pasted: the program that fills the clipboard takes the keyboard for a moment, and then the lookup starts as well.
+    _field(ctx, 'sftpKeyFile')
+    ctx.keys('Ctrl+A')
+    ctx.type_text(server.key_file)
+    ctx.keys('Tab')
+    now = lambda: settings.get(ctx)['document']['profiles'][0]['settings']
+    ctx.wait(lambda: now().get('keyFile') == server.key_file, 'the key file is saved as typed')
+
+    def offered(control, name):
+        _click(ctx, 'testDestination')
+        ctx.wait(lambda: ctx.accessible({'owned': True, 'name': name, 'visible': True, 'enabled': True}), 'put.gd offers ' + control, timeout=45)
+
+    def uncovered(name):
+        # put.gd's message about the last step can lie over the button Test upload. It goes away by itself after a few seconds.
+        message = lambda: ctx.accessible({'owned': True, 'name': name, 'visible': True, 'showing': True})
+        _by(ctx, message, 3)
+        ctx.wait(lambda: not message(), "put.gd's message no longer covers Test upload", timeout=30)
+    trusted = "Trust key keeps the server's real fingerprint"
+
+    def known():
+        kept = _by(ctx, lambda: now()['hostKeyFingerprint'], 30)
+        in_turn.found(ctx, a_fingerprint_is_kept=kept, it_is_the_servers=kept and now()["hostKeyFingerprint"] == server.fingerprint)
+        ctx.expect(kept and now()["hostKeyFingerprint"] == server.fingerprint, trusted)
+    # The button is called after the fingerprint that the page shows: only the server's own will do.
+    offered('Trust key for the real fingerprint', 'Trust the host key ' + server.fingerprint)
+    _frame(ctx, 'unknown-server')
+    in_turn.act(ctx, lambda: _click(ctx, 'sftpTrustKey'), known, shows=trusted)
+    uncovered('Host key * trusted.*')
+
+    made = 'after Create folder the folder is on the server'
+
+    def there():
+        found = _by(ctx, lambda: _script(ctx, 'import os, sys; print(os.path.isdir(sys.argv[1]))', server.files + typed).strip() == 'True', 20)
+        in_turn.found(ctx, the_folder_is_on_the_server=found)
+        ctx.expect(found, made)
+    offered('Create folder', 'Create folder')
+    in_turn.act(ctx, lambda: _click(ctx, 'sftpCreateFolder'), there, shows=made)
+    uncovered('Folder * created.*')
+    _connected(ctx, label)
+    _frame(ctx, 'connected')
+
+    def lands(folder, account, shows):
+        _, path = _sent(ctx, identity, state=None)
+        digest, owner = json.loads(_script(ctx, WHOSE, server.files + folder + '/' + path.rpartition('/')[2]))
+        same = digest == _digests(ctx, [path])[0][path]
+        in_turn.found(ctx, the_upload_is_in_the_typed_folder=digest is not None, with_the_same_bytes=same, sent_by_the_right_account=owner == account)
+        ctx.expect(same and owner == account, shows)
+    kept = 'an upload with the SSH key is in the typed folder on the server'
+    old = settings.get(ctx)['document']['profiles']
+    in_turn.setting(ctx, {'profiles': [{**old[0], 'settings': {**old[0]['settings'], 'folder': '/upload'}}]}, lambda: lands(typed, BY_KEY, kept), shows=kept)
+
+    let_in = 'an upload with the typed user name and password is on the server'
+    secret = page._synthetic_credentials(ctx, server)['secretKey']
+    _typed(ctx, 'sftpUser', 'user', server.password_user)
+    _typed(ctx, 'sftpFolder', 'folder', '/upload')      # the other folder belongs to the first account
+    _emptied(ctx, 'sftpKeyFile')
+    ctx.wait(lambda: not now().get('keyFile'), 'no key file is saved any more')
+    looked_up(server.password_user, key=False)
+    _edit_secret(ctx, 'sftpPassword', secret)
+
+    def store():
+        _click(ctx, 'storeCredentials')
+        ctx.wait(lambda: page._hint(ctx, identity).get('available'), 'put.gd has the password')
+    in_turn.act(ctx, store, lambda: lands('/upload', BY_PASSWORD, let_in), shows=let_in)
+    _frame(ctx, 'after')
+    in_turn.end(ctx)
+
+
+def _field(ctx, control):
+    if ctx.profile.get('session') == 'wayland':
+        from .settings_input import field_click
+        field_click(ctx, control)
+    else:
+        _click(ctx, control)
+
+
+def _emptied(ctx, control):
+    _field(ctx, control)
+    ctx.keys('Ctrl+A', 'Delete', 'Tab')
 
 
 @contextmanager
