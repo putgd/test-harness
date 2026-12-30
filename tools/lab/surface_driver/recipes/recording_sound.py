@@ -254,7 +254,7 @@ def _has_none(ctx, saved):
     ctx.expect(not facts['tracks'], NONE + ('; it has a sound track, with the tone in %d %% of it' % round(facts.get('tone', 0) * 100) if facts['tracks'] else ''))
 
 
-@recipe('bar.microphone', needs=RECORDS + ('private-sound',), timeout=1200, red=in_turn.red)
+@recipe('bar.microphone', needs=RECORDS + ('private-sound',), timeout=600, red=in_turn.red)
 @in_turn.check
 def microphone(ctx):
     """The box opens the microphone: its level follows the sound, and the saved file has it. With the box off the file has none."""

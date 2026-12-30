@@ -478,3 +478,56 @@ def _cover(ctx, page):
     if box['x'] - 12 <= left:
         ctx.blocked('the question leaves no part of the page free on its left')
     ctx.click_drawn(*framebuffer(window, (left, window['y'] + window['height'] * 2 // 3)), 0, lambda image: True)
+
+
+# --- Desktop setup
+
+EXTENSION = 'putgd@put.gd'
+SETUP = 'Desktop setup'
+TURNED_OFF = 'The put.gd extension is turned off.'
+
+
+@recipe('notification.desktop-setup', needs=('app-profile',), desktop_drawn=True, timeout=300, red=in_turn.red)
+@in_turn.check
+def desktop_setup(ctx):
+    """put.gd's GNOME extension is turned off while put.gd runs, and a notification says so and what to do. Turned on again, put.gd
+    is ready again. Red: looked at before the extension is turned off, and before it is turned on again."""
+    tray._banners_on(ctx)
+    scope = ctx._fixture_manager.scope
+    state = lambda: ctx.call('desktop.setup').get('state')
+    ctx.wait(lambda: state() == 'ready', 'put.gd says that the desktop is set up', timeout=20)
+
+    def turn(how, **more):
+        ctx.expect(ctx.shell('gnome-extensions %s %s' % (how, EXTENSION), **more)['returncode'] == 0, 'GNOME takes the command to %s the extension' % how)
+    # The checks after this one need it as well.
+    scope.defer("put.gd's GNOME extension on", lambda: turn('enable', cleanup=True))
+    tray._earlier_banners_away(ctx)
+    known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
+    told = 'the desktop shows the notification that the extension is turned off'
+
+    def shown():
+        until, notice = time.monotonic() + 20, None
+        while not notice and time.monotonic() < until:
+            notice = next((n for n in ctx.notifications() if n.get('id') not in known and n.get('summary') == SETUP), None)
+            time.sleep(.2)
+        in_turn.found(ctx, title=notice and notice['summary'], words_sent_to_the_desktop=notice and notice.get('body'))
+        if notice:
+            tray._drawn_notice(ctx, notice)
+            ctx.frame('turned-off')
+        ctx.expect(bool(notice) and TURNED_OFF in notice.get('body', ''), told)
+    in_turn.act(ctx, lambda: turn('disable'), shown, shows=told)
+
+    ready = 'put.gd says that the desktop is set up again'
+
+    def again():
+        until = time.monotonic() + 20
+        while (now := state()) != 'ready' and time.monotonic() < until:
+            time.sleep(.2)
+        in_turn.found(ctx, desktop_setup=now)
+        ctx.expect(now == 'ready', ready)
+    in_turn.act(ctx, lambda: turn('enable'), again, shows=ready)
+    in_turn.end(ctx)
+
+
+# suite.py asks. Only GNOME on Wayland has put.gd's extension.
+desktop_setup.made_for = lambda desktop, having: desktop.endswith('-gnome-wayland')

@@ -8,7 +8,7 @@ from datetime import datetime
 
 from tools.lab.surface_driver import seen, tray_pixels
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
-from tools.lab.surface_driver.recipes import in_turn, tray
+from tools.lab.surface_driver.recipes import in_turn, text, tray
 
 
 def _open(ctx, *rows):
@@ -78,33 +78,48 @@ def _first_again(ctx):
     ctx.expect(done['returncode'] == 0, 'the first picture lies in the place of the second')
 
 
+def _repeat(ctx, press):
+    """A region is captured, the same place then shows something else, and PRESS asks for the last region again."""
+    box = ctx.geometry('settings')   # not a full-screen window: it would hide the tray
+    scale = 1 if ctx.profile.get('session') == 'x11' else box.get('scale', 1)
+    x, y, width, height = (round(v * scale) for v in (box['x'] + box['width'] / 4, box['y'] + box['height'] / 4, box['width'] / 2, box['height'] / 2))
+    previous = {o['id'] for o in tray._recent(ctx)}
+    ctx.keys(tray.CHORDS['region'])
+    first = tray._new_operation(ctx, previous, 'region')
+    ctx.wait(lambda: _selector(ctx), 'the selector is on the screen')
+    tray._focus(ctx, 'region')
+    ctx.drag((x, y), (x + width, y + height))
+    settled = tray._settled(ctx, first)
+    ctx.expect(settled['state'] == 'completed', 'a first region was captured')
+    ctx._first = tray._saved_paths(ctx, settled)[0]
+    original = seen.picture(ctx, ctx._first)
+    # The same place shows something else by the time of the repeat.
+    tray._other_colours(ctx)
+    previous.add(first['id'])
+    press()
+    again = _saved(ctx, tray._new_operation(ctx, previous, 'region'))   # put.gd records a repeat as a region capture
+    ctx.expect(again.size == original.size, 'the repeated capture has the first one\'s size')
+    seen.shows(ctx, again, seen.screen(ctx), (x, y), 'the repeated capture is what the same part of the screen shows now')
+    tray._frame(ctx, 'after')
+
+
 @recipe('tray.menu-repeat', desktop_drawn=True, timeout=300, red=_first_again)
 def repeat_region(ctx):
     """Repeat last region saves the same part of the screen again, without a selector."""
-    with tray._local(ctx):
-        box = ctx.geometry('settings')   # not a full-screen window: it would hide the tray
-        scale = 1 if ctx.profile.get('session') == 'x11' else box.get('scale', 1)
-        x, y, width, height = (round(v * scale) for v in (box['x'] + box['width'] / 4, box['y'] + box['height'] / 4, box['width'] / 2, box['height'] / 2))
-        previous = {o['id'] for o in tray._recent(ctx)}
-        ctx.keys(tray.CHORDS['region'])
-        first = tray._new_operation(ctx, previous, 'region')
-        ctx.wait(lambda: _selector(ctx), 'the selector is on the screen')
-        tray._focus(ctx, 'region')
-        ctx.drag((x, y), (x + width, y + height))
-        settled = tray._settled(ctx, first)
-        ctx.expect(settled['state'] == 'completed', 'a first region was captured')
-        ctx._first = tray._saved_paths(ctx, settled)[0]
-        original = seen.picture(ctx, ctx._first)
-        # The same place shows something else by the time of the repeat.
-        tray._other_colours(ctx)
-        previous.add(first['id'])
+    def press():
         _open(ctx, 'other-captures')
         tray._menu_frame(ctx, 'before')
         tray._press(ctx, 'Repeat last region', 'menu item')
-        again = _saved(ctx, tray._new_operation(ctx, previous, 'region'))   # put.gd records a repeat as a region capture
-        ctx.expect(again.size == original.size, 'the repeated capture has the first one\'s size')
-        seen.shows(ctx, again, seen.screen(ctx), (x, y), 'the repeated capture is what the same part of the screen shows now')
-        tray._frame(ctx, 'after')
+    with tray._local(ctx):
+        _repeat(ctx, press)
+
+
+@recipe('shortcut.repeat', desktop_drawn=True, timeout=300, red=_first_again)
+def repeat_hotkey(ctx):
+    """The same from the hotkey a person gave Repeat last region."""
+    with tray._local(ctx):
+        text.bind(ctx, ctx._fixture_manager.scope, 'repeat', text.CHORD)
+        _repeat(ctx, lambda: ctx.keys(text.CHORD))
 
 
 def _no_delay(ctx):

@@ -73,6 +73,7 @@ LOCAL_RECIPES = {
     'tray_rows.capture_monitor': (),
     'tray_rows.edit_sources': (),
     'tray_rows.recording_status': (),
+    'tray_rows.repeat_hotkey': (),
     'tray_rows.repeat_region': (),
 }
 GATED = {
