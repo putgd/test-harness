@@ -205,7 +205,7 @@ def show_qr(ctx):
     links = {item['receipt']['directUrl']: which for which, item in items.items()}
     ctx.expect(len(links) == 2 and items['chosen']['name'] != items['other']['name'], 'the two uploads have different names and links')
     ctx.profile['windows'] = {**ctx.profile.get('windows', {}), 'qr': {'title': text.QR_TITLE}}
-    take, picture = ['chosen'], scope.root + '/screen.png'
+    take, pictures = ['chosen'], []
     shows = 'two other programs read the link of the chosen upload from the screen'
     history._open(ctx)
 
@@ -216,8 +216,9 @@ def show_qr(ctx):
         read = {}
 
         def both():
-            scope.write(picture, text.png(seen.screen(ctx)))
-            read.update({name: found for name, found in text.other_decoders(ctx, picture).items() if found})
+            pictures.append(scope.root + '/screen-%d.png' % len(pictures))       # a file of a check is written only once
+            scope.write(pictures[-1], text.png(seen.screen(ctx)))
+            read.update({name: found for name, found in text.other_decoders(ctx, pictures[-1]).items() if found})
             return len(read) == 2
         try:
             ctx.wait(both, 'two other programs read a code on the screen', timeout=20, interval=1)
