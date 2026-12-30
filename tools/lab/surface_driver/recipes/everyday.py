@@ -1,4 +1,4 @@
-"""Things people do every day: drag an item of History into another program, use the buttons under its filmstrip, and press the Error log's next steps."""
+"""Things people do every day: drag an item of History into another program, use the buttons beside an item and under its filmstrip, and press the Error log's next steps."""
 from __future__ import annotations
 
 import contextlib
@@ -8,7 +8,7 @@ import shlex
 
 from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import recipe
-from . import error_log, history, in_turn, settings, settings_effects
+from . import error_log, history, in_turn, settings, settings_effects, text
 from .albums import beside
 from .breaks import python, write_clipboard
 from .destinations_effects import _asked
@@ -16,6 +16,7 @@ from .history_copy_delete import _another_item, _copied, _delete
 from .settings_input import click as live_click
 
 LIST, STRIP, DESTINATIONS = 'History items and upload activity', 'Filmstrip view', 'Destinations'
+ONLY = 'Remove from History only*'
 DROP, DROP_TITLE = 'drop-target', 'putgd drop target'
 # An ordinary GTK program that takes files. It knows nothing of put.gd: it opens what it was given and says what it read.
 TARGET = '''import hashlib, json, os, sys
@@ -140,6 +141,152 @@ def drag_out(ctx):
         in_turn.look(ctx, lambda: take.__setitem__(0, other), received, lambda: take.__setitem__(0, wanted), shows=shows)
         ctx.frame('dropped-from-the-' + where)
         ctx.expect(digest(files[wanted]) == wanted, "put.gd's own copy is still there, unchanged")
+    in_turn.end(ctx)
+
+
+# --- The buttons beside an item
+
+def _choose(ctx, item):
+    """Click ITEM in the list; the details beside it are then its own."""
+    ctx.focus('history', raise_window=False)
+    point, head = _shown_item(ctx, LIST, item['name'])
+    ctx.click_at(*point, head=head)
+    ctx.wait(lambda: history._state(ctx)['selectedIds'] == [item['id']], 'the click chooses the item')
+
+
+def _saved(ctx, path):
+    """The picture at PATH as an item of History that has a copy on this machine."""
+    from tools.lab.surface_driver.fixtures.uploads import TERMINAL, track
+    operation = history._result(ctx.call('editor.open', {'source': 'file', 'path': path}))['operationId']
+    track(ctx._fixture_manager.scope, 'editor.cancel', operation)
+    ctx.wait(lambda: ctx.call('editor.inspect', {'id': operation}), 'the editor has the picture', timeout=30)
+    ctx.call('editor.submit', {'id': operation})
+    done = ctx.wait(lambda: (o if (o := history._result(ctx.call('operation.inspect', {'id': operation})))['state'] in TERMINAL else None), 'the picture is saved', timeout=60)
+    ctx.expect(done['state'] == 'completed', 'the picture is saved without an error')
+    rows = history._result(ctx.call('history.list', {'limit': 100}))['records']
+    return history._result(ctx.call('history.detail', {'id': next(row['id'] for row in rows if row.get('operationId') == operation)}))
+
+
+@recipe('history.copy-text', needs=('history-row',), timeout=360, red=in_turn.red)
+@in_turn.check
+def copy_text(ctx):
+    """Copy text beside a picture in History puts exactly the lines in that picture on the clipboard. Red: the picture beside it is chosen."""
+    ctx.fixture('history-row')
+    scope = ctx._fixture_manager.scope
+    settings.patch(ctx, {'preferences': {'notifications': False}})      # a banner could cover the button
+    text.text_available(ctx)
+    lines = {which: text.fresh_lines() for which in ('chosen', 'other')}
+    items = {which: _saved(ctx, text.ordinary_lines(ctx, scope, which, lines[which])) for which in lines}
+    ctx.expect(items['chosen']['name'] != items['other']['name'], 'the two items have different names')
+    take, shows = ['chosen'], 'the clipboard holds exactly the lines in the chosen picture'
+    history._open(ctx)
+
+    def copied():
+        _choose(ctx, items[take[0]])
+        write_clipboard(ctx, 'text from before')
+        _button(ctx, 'Copy text from image')
+        ctx.wait(lambda: ctx.clipboard_text() != 'text from before', 'put.gd copied something', timeout=60)
+        got = ctx.clipboard_text()
+        in_turn.found(ctx, the_clipboard_holds={'\n'.join(lines[which]): 'the lines of the %s picture' % which for which in lines}.get(got, 'something else'))
+        ctx.frame('copied', window='history')
+        ctx.expect(got == '\n'.join(lines['chosen']), shows)
+    in_turn.look(ctx, lambda: take.__setitem__(0, 'other'), copied, lambda: take.__setitem__(0, 'chosen'), shows=shows)
+    in_turn.end(ctx)
+
+
+@recipe('history.show-qr', needs=('history_delete',), destinations=('local',), timeout=360, red=in_turn.red)
+@in_turn.check
+def show_qr(ctx):
+    """QR code beside an upload in History: two other programs read the link of that upload from the code on the screen. Red: another upload is chosen."""
+    from tools.lab.surface_driver.fixtures import uploads
+    scope = ctx._fixture_manager.scope
+    detail = lambda row: history._result(ctx.call('history.detail', {'id': row['id']}))
+    items = {'chosen': detail(ctx.fixture('history_delete')), 'other': detail({'id': uploads.submit(scope, remote=True).id})}
+    links = {item['receipt']['directUrl']: which for which, item in items.items()}
+    ctx.expect(len(links) == 2 and items['chosen']['name'] != items['other']['name'], 'the two uploads have different names and links')
+    ctx.profile['windows'] = {**ctx.profile.get('windows', {}), 'qr': {'title': text.QR_TITLE}}
+    take, pictures = ['chosen'], []
+    shows = 'two other programs read the link of the chosen upload from the screen'
+    history._open(ctx)
+
+    def shown():
+        _choose(ctx, items[take[0]])
+        _button(ctx, 'Show QR code')
+        history._wait_window(ctx, 'qr')
+        read = {}
+
+        def both():
+            pictures.append(scope.root + '/screen-%d.png' % len(pictures))       # a file of a check is written only once
+            scope.write(pictures[-1], text.png(seen.screen(ctx)))
+            read.update({name: found for name, found in text.other_decoders(ctx, pictures[-1]).items() if found})
+            return len(read) == 2
+        try:
+            ctx.wait(both, 'two other programs read a code on the screen', timeout=20, interval=1)
+        finally:
+            in_turn.found(ctx, **{name + '_reads': [links.get(one, 'something else') for one in read.get(name, ())] for name in ('zbar', 'zxing')})
+        ctx.frame('qr-code', window='qr')
+        ctx.focus('qr')
+        ctx.keys('Esc')
+        ctx.wait(lambda: not ctx.windows({'title': text.QR_TITLE}), 'the window with the code closes')
+        ctx.expect(all([links.get(one) for one in found] == ['chosen'] for found in read.values()), shows)
+    in_turn.look(ctx, lambda: take.__setitem__(0, 'other'), shown, lambda: take.__setitem__(0, 'chosen'), shows=shows)
+    in_turn.end(ctx)
+
+
+@recipe('history.view-filmstrip', needs=('history-row',), timeout=240, red=in_turn.red)
+@in_turn.check
+def view_filmstrip(ctx):
+    """The third view button shows the items as a filmstrip, with the item in it, and the list isn't there any more. Red: looked at before the click."""
+    item = history._result(ctx.call('history.detail', {'id': ctx.fixture('history-row').row['id']}))
+    history._open(ctx)
+    ctx.frame('list', window='history')
+    shows = 'the filmstrip shows the item, and the list is gone'
+
+    def strip():
+        there = lambda view: [node for node in ctx.accessible({'owned': True, 'visible': True, 'showing': True, 'pid': ctx.geometry('history')['pid'], 'name': view})
+                              if node.get('rect') and node['rect'][2] > 200]
+        right = lambda: bool(there(STRIP)) and not there(LIST)
+        try:
+            ctx.wait(right, shows, timeout=5)
+        finally:
+            in_turn.found(ctx, the_filmstrip_is_shown=bool(there(STRIP)), the_list_is_shown=bool(there(LIST)))
+        _shown_item(ctx, STRIP, item['name'])
+    in_turn.act(ctx, lambda: ctx.click('historyFilmstripMode', window='history'), strip, shows=shows)
+    ctx.frame('filmstrip', window='history')
+    in_turn.end(ctx)
+
+
+@recipe('history.remove-only', needs=('history_delete',), destinations=('local',), timeout=420, red=in_turn.red)
+@in_turn.check
+def remove_only(ctx):
+    """The destination of an upload was removed from Settings. Remove from History only beside the item asks first, then the item is gone from History and the file is still on the server. Red: looked at before."""
+    row = history._row(ctx, 'history_delete')
+    before = history._result(ctx.call('history.detail', {'id': row['id']}))
+    ctx.expect(history._object(ctx, before) == 'same', 'the server has the file')
+    local = {'destination': 'local', 'profileId': None, 'publicationMode': 'default'}
+    settings.patch(ctx, {'profiles': [], 'actions': {'edit': local}, 'captureDefaults': local})
+    history._row(ctx, 'history_delete')     # chosen again: the details are read anew
+    question, button = 'destination-removed', {'name': ONLY, 'role': 'push button'}
+    ctx.profile['windows'] = {**ctx.profile.get('windows', {}), question: {'title': '^Destination removed \u2014 put\\.gd$'}}
+    listed = lambda: row['id'] in [item['id'] for item in history._result(ctx.call('history.list', {'limit': 50}))['records']]
+    shows = 'the item is gone from History, and the file is still on the server'
+
+    def remove():
+        history._scroll_details_to_end(ctx, button, (button, history.RECEIPT_TOGGLE, history.PREVIEW))
+        _button(ctx, ONLY)
+        history._wait_window(ctx, question)
+        ctx.frame('question', window=question)
+        ctx.expect(listed(), 'the item is still in History while put.gd asks')
+        _button(ctx, ONLY, question)
+
+    def removed():
+        state = lambda: (listed(), history._object(ctx, before))
+        try:
+            ctx.wait(lambda: state() == (False, 'same'), shows, timeout=5 if ctx.red else 20)
+        finally:
+            in_turn.found(ctx, History_lists_it=state()[0], the_file_on_the_server=state()[1])
+    in_turn.act(ctx, remove, removed, shows=shows)
+    ctx.frame('removed', window='history')
     in_turn.end(ctx)
 
 
