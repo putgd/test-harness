@@ -495,7 +495,7 @@ def _copy_and_paste(ctx, scope, way, whole=False):
     return got, test
 
 
-@recipe('tray.menu-copy-text', 'shell.command-copy-text', desktop_drawn=True, timeout=360,
+@recipe('shortcut.copy-text', 'tray.menu-copy-text', 'shell.command-copy-text', desktop_drawn=True, timeout=360,
         checks=('text.three-ways',), red=_change_page)
 def three_ways(ctx):
     with lane(ctx) as scope:
@@ -504,7 +504,7 @@ def three_ways(ctx):
         bind(ctx, scope, 'text', CHORD)
         proofs = Proofs(ctx)
         older = _copy_and_paste(ctx, scope, 'hotkey', whole=True)[0] if ctx.red else None
-        for way, names, words in (('hotkey', ['text.three-ways'], 'the hotkey'), ('window', ['shell.command-copy-text', 'text.three-ways'], 'the command in the window'),
+        for way, names, words in (('hotkey', ['shortcut.copy-text', 'text.three-ways'], 'the hotkey'), ('window', ['shell.command-copy-text', 'text.three-ways'], 'the command in the window'),
                                   ('tray', ['tray.menu-copy-text', 'text.three-ways'], 'the tray entry')):
             got, test = _copy_and_paste(ctx, scope, way)
             words = 'another application pastes exactly the text on screen after ' + words
@@ -550,20 +550,25 @@ def _change_picture(ctx):
     changed = ctx.text.picture.copy()
     red, green, blue = changed.getpixel((0, 0))
     changed.paste((red ^ 128, green ^ 128, blue ^ 128), (0, 0, 12, 12))
+    corner = lambda: ctx.target.capture_image(0).convert('RGB').getpixel((ctx.text.rect[0] + 6, ctx.text.rect[1] + 6))
+    before = corner()
     ctx.text.rect = ctx.text.page.show(png=png(changed), top=True)
+    # The screen shows it a moment later. What looked at the screen in between saw the page change by itself (Kubuntu, 2026-12-30).
+    ctx.wait(lambda: corner() != before, 'the screen shows the other colour', timeout=5, interval=.1)
 
 
-@recipe('tray.menu-copy-image', 'shell.region-menu-copy-image', desktop_drawn=True, timeout=360, red=_change_picture)
+@recipe('shortcut.copy-image', 'tray.menu-copy-image', 'shell.region-menu-copy-image', desktop_drawn=True, timeout=480, red=_change_picture)
 def copy_image(ctx):
-    """Copy image from region, from the main window's menu and the tray: another application gets the same pixels."""
+    """Copy image from region, by its hotkey, from the main window's menu and from the tray: another application gets the same pixels."""
     with lane(ctx) as scope:
         tray._begin(ctx, show_ui=False)
+        bind(ctx, scope, 'copyimage', CHORD)
         page, paste = ctx.fixture('proof-page'), ctx.fixture('paste-target')
         proofs, older = Proofs(ctx), None
         rows = lambda: len(ctx.call('history.list', {'limit': 100}).get('records', []))
         kept = lambda: int(ctx.shell('find ' + shlex.quote(ctx.call('settings.get')['document']['archive']['root']) + ' -type f 2>/dev/null | wc -l')['stdout'])
         at_first = rows(), kept()
-        ways = [('window', 'shell.region-menu-copy-image'), ('tray', 'tray.menu-copy-image')]
+        ways = [('hotkey', 'shortcut.copy-image'), ('window', 'shell.region-menu-copy-image'), ('tray', 'tray.menu-copy-image')]
         for way, name in ways[:1] * bool(ctx.red) + ways:       # a failure run needs a picture from before its first test
             page.up()
             ctx.text.page, ctx.text.picture = page, fresh_picture()

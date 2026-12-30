@@ -147,8 +147,8 @@ class SuitePlanTests(unittest.TestCase):
             },
             'settings_folders': {'config_file', 'saved_package'},
             'shell_window': set(),
-            'tray_rows': {'capture_delay', 'capture_monitor', 'edit_sources', 'recording_status',
-                          'repeat_hotkey', 'repeat_region'},
+            'tray_rows': {'capture_delay', 'capture_monitor', 'edit_sources', 'monitor_hotkey',
+                          'recording_status', 'repeat_hotkey', 'repeat_region'},
         }
         for lane, actions in expected.items():
             self.assertEqual({lane + '.' + action for action in actions},
