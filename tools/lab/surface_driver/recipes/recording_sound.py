@@ -296,7 +296,7 @@ def microphone(ctx):
     in_turn.end(ctx)
 
 
-LONG = 52                       # seconds of recording. put.gd makes an animated WebP of 60 at most, and the cut takes two away
+LONG = 26                       # seconds of recording. With 52 an export took 41 seconds and the whole check 689 (Kubuntu, 2026-12-30)
 ENOUGH = 5                      # so many seconds must an export take that is to be cancelled in its first one
 SURE = 1                        # if it was still written so many seconds after the button went down, the click did not come too late
 WHOLE = .9                      # a copy that plays less than this share of the uncancelled one was cut short, whenever it was finished
@@ -497,7 +497,7 @@ def _right(ctx, path, source):
     ctx.expect(not problems, RIGHT + ('; ' + '; '.join(problems) if problems else ''))
 
 
-@recipe('review.cancel-export', needs=('file-dialog-fallback', *RECORDS), timeout=1500, red=in_turn.red)
+@recipe('review.cancel-export', needs=('file-dialog-fallback', *RECORDS), timeout=600, red=in_turn.red)
 @in_turn.check
 def cancel_export(ctx):
     """Cancel while a copy is written stops it and leaves no half file. The recording and its edits stay, and the next copy is right."""
