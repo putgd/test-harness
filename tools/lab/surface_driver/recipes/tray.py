@@ -991,12 +991,13 @@ def _gnome_panel(ctx):
     ctx._gnome_tray = target
 
 
-def _menu(ctx):
+def _menu(ctx, front=None):
+    """Open the tray menu. The window FRONT, if one is named, keeps the focus while the pointer goes to the icon."""
     if _profile(ctx).get('panel_witness') == 'gnome-x11':
         _gnome_panel(ctx)
         return _node(ctx, 'Open put.gd', 'menu item', timeout=30)
     if _by_pixels(ctx):
-        return _menu_by_pixels(ctx)
+        return _menu_by_pixels(ctx, front)
     ctx._tray_rows_drawn, plasma = False, (_profile(ctx).get('icon') or {}).get('application', '').startswith('plasmashell')
     if ctx.recipe.name.startswith('outcomes'):
         plasma = False      # Tier 1's own check stays as it was
@@ -1031,12 +1032,18 @@ def _drawn_beside_the_tree(ctx):
     return menu
 
 
-def _watch_for_menu(ctx):
+def _watch_for_menu(ctx, front=None):
     """Remember the screen without a menu, where only pixels can tell that one opened. Returns the icon."""
     from .monitors import Menu
     if _by_pixels(ctx):         # a pointer over the bar draws over the icon
         width, height = ctx.target.capture_image(0).size
-        ctx.click_drawn(width // 2, height // 2, 0, lambda image: True, button=None)
+        x, y, head = width // 2, height // 2, 0
+        if front:
+            # Hyprland gives the focus to the window under the pointer. In the middle of the screen that was put.gd's own (Omarchy, 2026-12-30).
+            box = ctx.geometry(front)
+            x, y = ((box[at] + box[size] / 2 - box.get('screen_' + at, 0)) * box.get('scale', 1) for at, size in (('x', 'width'), ('y', 'height')))
+            head = box.get('head', 0)
+        ctx.click_drawn(x, y, head, lambda image: True, button=None)
     icon = _icon(ctx)
     if icon.get('by_pixels'):
         menu = ctx._tray_drawn = Menu(ctx)
@@ -1059,9 +1066,9 @@ def _pointer_beside(ctx, menu, box):
     ctx.click_drawn(x, y, 0, lambda image: True, button=None)
 
 
-def _menu_by_pixels(ctx):
+def _menu_by_pixels(ctx, front=None):
     """The menu of an icon that no accessibility tree has: a real right-click on its pixels; its rows are read off the screen."""
-    icon = _watch_for_menu(ctx)
+    icon = _watch_for_menu(ctx, front)
     panel, glyphs = icon['by_pixels']
     x, y, w, h = icon['rect']
     menu = ctx._tray_drawn
@@ -2007,7 +2014,7 @@ def _action_recipe(interaction, action, shortcut=False):
             previous = {o['id'] for o in _recent(ctx)}
             shown = seen.screen(ctx)
             if not shortcut:
-                _menu(ctx)
+                _menu(ctx, front=role if action == 'window' else None)
             _menu_frame(ctx, 'before')
             if shortcut:
                 ctx.keys(CHORDS[action])
