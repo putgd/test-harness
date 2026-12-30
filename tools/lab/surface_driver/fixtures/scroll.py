@@ -546,8 +546,8 @@ t.write_text(TEXT);t.replace(p)
         return [round(v * scale) for v in self.rect]
 
     def begin(self, driver="user", *, max_height=None, start=True):
-        """Prepare a capture of the page's rows. The page is then watched, or scrolled by put.gd."""
-        options = {"rect": self.region, "driver": driver, **({"maxHeight": max_height} if max_height else {})}
+        """Prepare a capture of the page's rows. The page is then watched, or scrolled by put.gd. DRIVER None: what put.gd's settings say."""
+        options = {"rect": self.region, **({"driver": driver} if driver else {}), **({"maxHeight": max_height} if max_height else {})}
         able = self.ctx.call("scroll.capabilities")
         self.expect(able.get("available"), "scrolling capture is available", f"{able.get('reason')}: {able.get('message')}")
         self.asks()

@@ -5,11 +5,11 @@ import json
 import shlex
 import time
 
-from tools.lab.surface_driver import seen
+from tools.lab.surface_driver import marker, seen
 from tools.lab.surface_driver.api import recipe
 from tools.lab.surface_driver.target import input_release, qcodes
 from .breaks import other_clipboard, write_clipboard
-from .history import (_capture_settings, _dragged_back, _resize_point, _click_history_node, _command_control, _new_operation, _nodes, _open, _recent, _result, _settle,
+from .history import (_capture_settings, _dragged_back, _is_picture, _resize_point, _click_history_node, _command_control, _new_operation, _nodes, _open, _recent, _result, _settle,
                       _wait_menu, _wait_window, _window_buttons_ready, _window_node)
 from . import editor, in_turn, settings
 from .settings import persisted
@@ -476,3 +476,84 @@ def narrow_labels(ctx):
     middles = [r[1] + r[3] / 2 for r in narrow.values()]
     ctx.expect(max(middles) - min(middles) <= 4, 'every command is still on one row')
     ctx.frame('narrow', window='history')
+
+
+# --- What Settings makes of these buttons
+
+SCOPES = ('Capture region', 'Capture window', 'Capture monitor', 'Capture desktop', 'Capture scrolling region')
+
+
+def _lead(ctx):
+    """The names of the capture buttons at the top of put.gd's window. The menus are closed, so there is one: the main part."""
+    ctx.view('ui.show', {'view': 'history'})
+    box = _wait_window(ctx, 'history')
+    there = lambda: sorted({node['name'] for node in ctx.accessible({'owned': True, 'pid': box['pid'], 'visible': True, 'showing': True, 'enabled': True,
+                                                                     'within': [box['x'], box['y'], box['width'], 140], 'name': 'Capture *'})} & set(SCOPES))
+    ctx.wait(there, 'there is a capture button at the top of the window')
+    time.sleep(1)
+    return there()
+
+
+@recipe('capture.main-action', needs=NEEDS, timeout=360, red=in_turn.red)
+@in_turn.check
+def main_action(ctx):
+    """Default action in Settings: with Capture desktop chosen there, that is the button at the top of the window, and one click on it saves the whole desktop.
+    Red: put.gd goes on with the action it had."""
+    settings.opened(ctx, 1, fixture='app-profile')
+    ctx.fixture('selector-desktop').command('raise')
+    ctx.view('ui.show', {'view': 'settings'})
+    ctx.focus('settings', raise_window=True)
+    settings.choose(ctx, 'mainCaptureAction', 4)
+    settings.saved(ctx, 'preferences.mainCaptureAction', 'desktop', 1)
+    settings.frame(ctx, 'chosen', 1)
+    shows = 'the button at the top is Capture desktop, and it saves the whole desktop'
+
+    def button():
+        names, size = _lead(ctx), None
+        screen = ctx.fixture('selector-desktop').screens[0][2:]
+        ctx.frame('main-button', window='history')
+        if names == ['Capture desktop']:
+            previous = {row['id'] for row in _recent(ctx)}
+            _button(ctx, _command_control('desktop'))
+            size = _is_picture(ctx, _one(ctx, _next(ctx, previous)['id']))
+        in_turn.found(ctx, buttons_at_the_top=names, saved_picture=size and list(size), the_screen=list(screen))
+        ctx.expect(bool(size) and size[0] >= screen[0] and size[1] >= screen[1], shows)
+    in_turn.setting(ctx, {'preferences': {'mainCaptureAction': 'region'}}, button, shows=shows)
+    in_turn.end(ctx)
+
+
+@recipe('capture.delay', needs=('app-profile',), timeout=360, red=in_turn.red)
+@in_turn.check
+def delay_in_settings(ctx):
+    """3 seconds chosen as Wait before capturing in Settings: the page changes a second and a half after the click on Capture desktop, and the
+    picture shows the changed page. Red: put.gd goes on without a delay."""
+    settings.opened(ctx, 1, fixture='app-profile')
+    settings.patch(ctx, {'preferences': {'mainCaptureAction': 'desktop', 'notifications': False}})
+    ctx.focus('settings', raise_window=True)
+    settings.choose(ctx, 'captureDelaySeconds', 1)
+    settings.saved(ctx, 'preferences.captureDelaySeconds', 3, 1)
+    settings.frame(ctx, 'chosen', 1)
+    shows = 'the picture shows the page as it was after the wait, not as it was at the click'
+
+    def waited():
+        with marker.window(ctx, full=True) as page, marker.fresh(ctx, page) as mark:
+            at_the_click = mark.value
+            ctx.view('ui.show', {'view': 'history'})
+            ctx.focus('history', raise_window=True)
+            previous = {row['id'] for row in _recent(ctx)}
+            _button(ctx, _command_control('desktop'))
+            clicked = time.monotonic()
+            time.sleep(1.5)
+            later = mark.change(on_screen=False)
+            changed = time.monotonic() - clicked
+            if changed > 2.8:
+                ctx.blocked('the lab took %.1f s to change its page, longer than the wait lasts' % changed)
+            picture = seen.picture(ctx, _one(ctx, _next(ctx, previous)['id']))
+            in_turn.picture(ctx, 'the-capture', picture)
+            shown = sorted(marker.read(picture))
+            in_turn.found(ctx, number_on_the_page_at_the_click=at_the_click, number_seconds_later=[later, round(changed, 1)], numbers_in_the_picture=shown)
+            ctx.expect(shown == [later], shows)
+            mark.check(picture)
+    in_turn.setting(ctx, {'preferences': {'captureDelaySeconds': 0}}, waited, shows=shows)
+    in_turn.look(ctx, lambda: marker.older(ctx), waited, lambda: marker.older(ctx, False), shows=marker.MARKER)
+    in_turn.end(ctx)
