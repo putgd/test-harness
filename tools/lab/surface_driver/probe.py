@@ -2968,8 +2968,10 @@ def x11_beside_panel(panel, window):
     except subprocess.CalledProcessError:
         return False        # closed since it was listed
     kept = re.search(r'_NET_WM_STRUT_PARTIAL\(CARDINAL\) = ([\d, ]+)', about)
+    if '_NET_WM_WINDOW_TYPE_DOCK' not in about or not kept or not any(int(v) for v in kept[1].split(',')[:4]):
+        return False
     area = re.search(r'_NET_WORKAREA\(CARDINAL\) = (\d+), (\d+), (\d+), (\d+)', run('xprop', '-root', '_NET_WORKAREA'))
-    if '_NET_WM_WINDOW_TYPE_DOCK' not in about or not kept or not area or not any(int(v) for v in kept[1].split(',')[:4]):
+    if not area:
         return False
     x, y, width, height = map(int, area.groups())
     return (x <= window['x'] and window['x'] + window['width'] <= x + width and
