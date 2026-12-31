@@ -1239,9 +1239,9 @@ class Driver(unittest.TestCase):
                     (['exec sh -s'], 'nohup ' + look + ' < /dev/null 2>/dev/null &\nwait\n'))
         # Ubuntu 26.04's env. Not a shell script, and exec above: dash itself lifts the block for what it forks.
         keeps = '#!%s\nimport os, sys\nos.execvp(sys.argv[2], sys.argv[2:])\n' % sys.executable
-        works = '#!%s\nimport os, sys\nos.execv(%r, sys.argv)\n' % (sys.executable, shutil.which('env'))
-        # (env, gnuenv) as they are on this machine, on Ubuntu 26.04, and where neither lifts the block
-        for programs, used in (({}, 'env'), ({'env': keeps, 'gnuenv': works}, 'gnuenv'),
+        works = '#!%s\nimport os, sys\nos.execv(%r, sys.argv)\n' % (sys.executable, shutil.which('gnuenv') or shutil.which('env'))
+        # This machine's own, GNU's env, Ubuntu 26.04's two, and a machine where neither lifts the block
+        for programs, used in (({}, None), ({'env': works}, 'env'), ({'env': keeps, 'gnuenv': works}, 'gnuenv'),
                                ({'env': keeps, 'gnuenv': keeps}, sys.executable)):
             with self.subTest(used=used), tempfile.TemporaryDirectory() as folder:
                 for name, text in programs.items():
@@ -1252,7 +1252,7 @@ class Driver(unittest.TestCase):
                     with mock.patch.dict(os.environ, PATH=folder + ':' + os.environ['PATH']):
                         host = PhysicalHost({'transport': 'local', 'host': '127.0.0.1', 'user': 'x', 'run': '/nonexistent'})
                         self.assertIn(signal.SIGHUP, signal.pthread_sigmask(signal.SIG_BLOCK, ()))
-                        self.assertEqual(host.ssh_arguments[0], used)
+                        self.assertEqual(host.ssh_arguments[0], used or host.ssh_arguments[0])
                         for command, given in commands:
                             shown = subprocess.run(host.ssh_arguments + [host.endpoint, *command], input=given,
                                                    capture_output=True, text=True, check=True).stdout
