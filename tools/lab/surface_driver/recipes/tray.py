@@ -158,7 +158,15 @@ def _node(ctx, name, role=None, timeout=10):
                                or (role == 'menu item' and _profile(ctx).get('panel_witness') == 'gnome-x11')):
             ctx.blocked('Desktop selector needs ownership/notification scoping: %s at %s' % (name, json.dumps(places)), 670)
         return found[0] if found else None
-    return ctx.wait(find, 'visible desktop node: ' + name, timeout=timeout)
+    try:
+        return ctx.wait(find, 'visible desktop node: ' + name, timeout=timeout)
+    except Stopped:
+        raise
+    except DriverFailed:
+        if role == 'menu item' and getattr(ctx, '_tray_drawn', None):
+            with beside_the_failure(ctx, 'what the menu reads'):
+                ctx.note('the menu reads: ' + ' | '.join(line['text'] for line in ctx._tray_drawn._lines()[1]))
+        raise
 
 
 def _point(ctx, node):
