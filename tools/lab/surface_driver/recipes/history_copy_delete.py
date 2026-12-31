@@ -390,7 +390,7 @@ def _choose_saved(ctx, row):
 @recipe('history.delete-local', 'confirm.delete-local', needs=('history-row',), timeout=420, red=in_turn.red)
 @in_turn.check
 def delete_local(ctx):
-    """Delete… in the menu of a saved item, and the Delete key on another one, name the file and ask. After Cancel all is as it was; after Delete the item is gone from History and the file is in the trash, whole. Red: looked at before."""
+    """Delete… in the menu of a saved item, and the Delete key on another one, name the file and ask. After Cancel all is as it was; after Delete the item is gone from History and the file is in the trash, whole. Red: the picture is moved away after Cancel, and Delete is looked at before it is pressed."""
     from ..fixtures.uploads import submit
     scope = ctx._fixture_manager.scope
     ctx.fixture('history-row')
@@ -419,7 +419,15 @@ def delete_local(ctx):
         ctx.frame('question-' + way, window=LOCAL_QUESTION)
         history._confirm_button(ctx, LOCAL_QUESTION, LOCAL_CANCEL)
         ctx.wait(lambda: not ctx.windows({'title': '^Delete from this computer'}), 'the question closes')
-        ctx.expect(listed(row) and _here_and_trash(ctx, item.path) == whole, 'after Cancel the item and its picture are as they were')
+        kept = 'after Cancel the item and its picture are as they were (' + way + ')'
+
+        def untouched():
+            in_turn.found(ctx, History_lists_it=listed(row), the_files=_here_and_trash(ctx, item.path))
+            ctx.expect(listed(row) and _here_and_trash(ctx, item.path) == whole, kept)
+        # Red: the picture is no longer in its folder.
+        path = shlex.quote(item.path)
+        moved = lambda *names: ctx.expect(ctx.shell('mv -n -- %s %s' % names)['returncode'] == 0, 'the picture is moved')
+        in_turn.look(ctx, lambda: moved(path, path + '.away'), untouched, lambda: moved(path + '.away', path), shows=kept, names=['confirm.delete-local'])
 
         def delete():
             _choose_saved(ctx, row)
@@ -433,6 +441,6 @@ def delete_local(ctx):
                 ctx.wait(lambda: state() == (False, {'here': None, 'trash': whole['here']}), shows, timeout=5 if ctx.red else 20)
             finally:
                 in_turn.found(ctx, History_lists_it=state()[0], the_files=state()[1])
-        in_turn.act(ctx, delete, deleted, shows=shows, names=['history.delete-local', 'confirm.delete-local'])
+        in_turn.act(ctx, delete, deleted, shows=shows, names=['history.delete-local'])
         ctx.frame('deleted-' + way, window='history')
     in_turn.end(ctx)
