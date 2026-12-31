@@ -1,80 +1,126 @@
 """What a person clicks while put.gd still starts isn't lost.
 
 For some seconds after each start put.gd reads its saved logins from the keyring. All other checks wait until that is over (context.py,
-_app_started); these two click just then. The keyring that keeps the made-up login is held still meanwhile, as on a very busy computer:
-otherwise a check that takes a second longer would click too late and show nothing."""
+_app_started); these two click just then. The keyring service that keeps the made-up login is held still meanwhile, as on a very busy
+computer: otherwise a check that takes a second longer would click too late and show nothing."""
 from __future__ import annotations
 
+import base64
 import contextlib
 from hashlib import sha256
 import time
 
-from tools.lab.surface_driver.api import recipe
+from tools.lab.surface_driver.api import RecipeBlocked, recipe
 from tools.lab.surface_driver.fixtures import album_truth
-from . import albums, entries, history, in_turn, text, tray
-from .settings_effects import _files
+from . import albums, entries, history, in_turn, text
+from .notices import INSTEAD
+from .settings_effects import _files, _script
 
 # put.gd's question to the keyring ends unanswered after 25 seconds (GLib's limit), and it asks about three seconds after its start.
 HELD, IN_TIME = 40, 22
+ENDED = ('completed', 'cancelled', 'failed', 'partial', 'interrupted')
 
-# The keyring service by the name that put.gd asks: only a gnome-keyring-daemon of this user, by its number and the time it started.
-KEEPER = '''import json,os,select,signal,subprocess,sys
+# A program of its own holds the service and lets it go on, whatever happens to the check: when it is told to, or when its time is over.
+HOLDER = '''import json,os,signal,sys,time
+from pathlib import Path
+pid,start,folder,seconds=int(sys.argv[1]),sys.argv[2],Path(sys.argv[3]),float(sys.argv[4])
+def state():
+ try:fields=Path('/proc/%d/stat'%pid).read_text().rsplit(') ',1)[1].split()
+ except OSError:return None
+ return fields[0] if fields[19]==start else None
+signal.signal(signal.SIGTERM,lambda *_:sys.exit())
+fd,until,held=os.pidfd_open(pid),time.monotonic()+seconds,False
+if state() is None:sys.exit('the keyring service has ended')
+try:
+ signal.pidfd_send_signal(fd,signal.SIGSTOP)
+ while not (folder/'go').exists() and time.monotonic()<until:
+  if not held and state()=='T':
+   held=True;(folder/'held').touch()
+  time.sleep(.02)
+ held=held and state()=='T' and time.monotonic()<until
+finally:
+ try:signal.pidfd_send_signal(fd,signal.SIGCONT)
+ except ProcessLookupError:pass
+ (folder/'part').write_text(json.dumps(dict(held=held)));(folder/'part').rename(folder/'ended')
+'''
+# The service by the name that put.gd asks. Only a gnome-keyring-daemon of this user: the login was made with one.
+HOLD = '''import os,subprocess,sys,time
 from pathlib import Path
 from gi.repository import Gio,GLib
 bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
 ask=lambda method,name,kind:bus.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus',method,
  GLib.Variant('(s)',(name,)),GLib.VariantType(kind),Gio.DBusCallFlags.NONE,5000,None).unpack()[0]
 pid=ask('GetConnectionUnixProcessID',ask('GetNameOwner',NAME,'(s)'),'(u)')
-fd,proc=os.pidfd_open(pid),Path('/proc/%d'%pid)
+proc,folder=Path('/proc/%d'%pid),Path(FOLDER)
+start=(proc/'stat').read_text().rsplit(') ',1)[1].split()[19]
 assert proc.stat().st_uid==os.getuid() and (proc/'comm').read_text().strip()=='gnome-keyring-d'
-# It goes on by itself in any case, also when the whole check is stopped.
-LATER="""import signal,sys,time
-time.sleep(float(sys.argv[2]))
-signal.pidfd_send_signal(int(sys.argv[1]),signal.SIGCONT)
-"""
-helper=subprocess.Popen([sys.executable,'-c',LATER,str(fd),str(HELD)],pass_fds=[fd],start_new_session=True,
+(folder/'launched').touch()
+subprocess.Popen([sys.executable,str(folder/'holder.py'),str(pid),start,FOLDER,SECONDS],start_new_session=True,
  stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-signal.pidfd_send_signal(fd,signal.SIGSTOP)
-print(json.dumps(dict(pid=pid,start=(proc/'stat').read_text().rsplit(') ',1)[1].split()[19])))
+until=time.monotonic()+5
+while not (folder/'held').exists():
+ assert time.monotonic()<until,'the keyring service could not be held'
+ time.sleep(.02)
 '''
-GOES_ON = '''import json,os,signal
+GOES_ON = '''import time
 from pathlib import Path
-pid,start=KEEPER
-said=dict(there=False)
-try:
- fd=os.pidfd_open(pid);state=Path('/proc/%d/stat'%pid).read_text().rsplit(') ',1)[1].split()
- if state[19]==start:
-  said=dict(there=True,held=state[0]=='T')
-  signal.pidfd_send_signal(fd,signal.SIGCONT)
-except (ProcessLookupError,FileNotFoundError):pass
-print(json.dumps(said))
+folder=Path(FOLDER)
+(folder/'go').touch()
+if not (folder/'launched').exists():print('{"held": false}')
+else:
+ until=time.monotonic()+5
+ while not (folder/'ended').exists():
+  assert time.monotonic()<until,'the keyring service was not let go'
+  time.sleep(.02)
+ print((folder/'ended').read_text())
 '''
+
+
+class _Start:
+    """One start of put.gd that lasts until let_go()."""
+
+    def __init__(self, ctx, scope, service):
+        self.ctx, self.scope, self.service = ctx, scope, service
+        self.folder, self.begun, self.click, self.said, self.judged = scope.root + '/held', None, None, None, False
+
+    def hold(self):
+        self.scope.write(self.folder + '/holder.py', HOLDER.encode())
+        self.begun = time.monotonic()       # from here on something may be held, also if this step is cut short
+        self.scope.python(HOLD.replace('NAME', repr(self.service.keyring.bus_name)).replace('FOLDER', repr(self.folder)).replace('SECONDS', repr(str(HELD))))
+
+    def goes_on(self):
+        """The keyring service runs again. Asked again until it is known."""
+        if self.begun is not None and self.said is None:
+            self.said = self.scope.json(GOES_ON.replace('FOLDER', repr(self.folder)))
+        return self.said
+
+    def clicked(self):
+        self.click = time.monotonic()
+
+    def let_go(self, waits):
+        """The keyring answers at last. The click was in time if the service was still held; and what WAITS needs an answer that put.gd still hears."""
+        if self.judged:
+            return
+        held, now = self.goes_on()['held'], time.monotonic()
+        took = (now if waits else self.click) - self.begun
+        if not held or took > IN_TIME:
+            self.ctx.blocked('put.gd may not have been starting any more: %.0f s after its start' % took)
+        self.judged = True
+        self.ctx.note('put.gd was held at reading its saved logins for %.1f s' % (now - self.begun))
 
 
 @contextlib.contextmanager
 def _starts(ctx, scope, service):
-    """put.gd starts, and as long as this lasts it is still reading its saved logins. LET_GO() is the keyring answering at last."""
     scope.patch({'preferences': {'unlockCredentialsAtStartup': True}})
-    held, begun = [], []
-
-    def hold():
-        held.append(scope.json(KEEPER.replace('NAME', repr(service.keyring.bus_name)).replace('HELD', str(HELD))))
-        begun.append(time.monotonic())
-
-    def goes_on():
-        if held:
-            keeper = held.pop()
-            return scope.json(GOES_ON.replace('KEEPER', repr((keeper['pid'], keeper['start']))))
-
-    def let_go():
-        said, took = goes_on(), time.monotonic() - begun[0]
-        if not said['there'] or not said['held'] or took > IN_TIME:
-            ctx.blocked('the click came too late to be sure that put.gd was still starting: %.0f s after its start' % took)
-        ctx.note('put.gd was held at reading its saved logins for %.1f s' % took)
-    scope.defer('the keyring goes on', goes_on, priority=1000)
+    start = _Start(ctx, scope, service)
+    scope.defer('the keyring goes on', start.goes_on, priority=1000)
     with ctx.while_starting():
-        ctx._fixture_manager.scope.restart({}, before=hold)
-        yield let_go
+        try:
+            ctx._fixture_manager.scope.restart({}, before=start.hold)
+            yield start
+        finally:
+            with contextlib.suppress(RecipeBlocked):      # tried again in the cleanup, which says so if it fails
+                start.goes_on()
 
 
 def _known(ctx):
@@ -84,37 +130,54 @@ def _known(ctx):
 
 def _taken(ctx, before):
     """The upload that put.gd made of what was clicked, and what it does with it; or nothing if it forgot it."""
-    new = phase = None
+    new, now = None, {}
     until = time.monotonic() + 6
-    while phase != 'queued' and time.monotonic() < until:
+    while now.get('phase') != 'queued' and now.get('state') not in ENDED and time.monotonic() < until:
         time.sleep(.2)
         new = next(iter(_known(ctx) - before), None)
-        phase = new and history._result(ctx.call('operation.inspect', {'id': new})).get('phase')
-    return new, phase
+        now = history._result(ctx.call('operation.inspect', {'id': new})) if new else {}
+    return new, now
 
 
-def _then_uploaded(ctx, before, let_go, same, shows):
-    """What was clicked waits in put.gd at once, and is on the server when the logins are read."""
-    operation, phase = _taken(ctx, before)
+def _then_uploaded(ctx, start, click, same, alter, what):
+    """CLICK while put.gd starts: that waits in put.gd at once and is uploaded when the logins are read; and the server has the SAME.
+    A red run cancels it while it waits, clicks again, and then has the server ALTER it."""
+    before = _known(ctx)
+    click()
+    start.clicked()
+    operation, now = _taken(ctx, before)
     ctx.frame('still-starting')
-    if operation and phase != 'queued':
-        ctx.blocked('put.gd took the upload and did not wait with it (%s), so it was not starting any more' % phase)
+    if operation and now['state'] not in ENDED and now['phase'] != 'queued':
+        ctx.blocked('put.gd took the upload and did not wait with it (%s), so it was not starting any more' % now['phase'])
+    arrives, right = what + ' while put.gd starts is uploaded once it has started', what + ' while put.gd starts is what the server then has'
 
     def link():
-        return next((albums.link_of(r) for r in ctx.call('history.list', {'limit': 50})['records'] if r.get('operationId') == operation), None)
+        return ctx.wait(lambda: next((albums.link_of(row) for row in ctx.call('history.list', {'limit': 50})['records']
+                                      if row.get('operationId') == operation and albums.link_of(row)), None), 'the upload has a link')
 
-    def seen():
-        let_go()
+    def arrived():
+        start.let_go(waits=bool(operation))
         ended = history._settle(ctx, operation)['state'] if operation else None
-        right = ended == 'completed' and same(ctx.wait(link, 'the upload has a link'))
-        in_turn.found(ctx, taken_while_put_gd_started=bool(operation), and_waited=phase == 'queued', the_upload=ended, the_same_on_the_server=right)
-        ctx.expect(right, shows)
+        in_turn.found(ctx, taken_while_put_gd_started=bool(operation), and_waited=now.get('phase') == 'queued', the_upload=ended)
+        ctx.expect(ended == 'completed', arrives)
 
     def cancelled():
         if not operation:
             ctx.blocked('put.gd forgot what was clicked, so nothing is left to cancel')
         ctx.call('operation.cancel', {'id': operation})
-    in_turn.look(ctx, cancelled, seen, shows=shows)
+
+    def again():
+        nonlocal operation
+        known = _known(ctx)
+        click()
+        operation = _taken(ctx, known)[0]
+
+    def compared():
+        equal = same(link())
+        in_turn.found(ctx, the_same_on_the_server=equal)
+        ctx.expect(equal, right)
+    in_turn.look(ctx, cancelled, arrived, again, shows=arrives)
+    in_turn.look(ctx, lambda: alter(link()), compared, shows=right)
     ctx.frame('uploaded')
 
 
@@ -122,19 +185,20 @@ def _then_uploaded(ctx, before, let_go, same, shows):
 @in_turn.check
 def upload_files(ctx):
     """Upload files… while put.gd still starts: the file chosen waits in put.gd and is on the server once the saved logins are read, byte for byte.
-    Red: the waiting upload is cancelled."""
+    Red: the waiting upload is cancelled, and something else is on the server."""
     with text.lane(ctx) as scope:
-        tray._begin(ctx, show_ui=False)
         ctx.fixture('file-dialog-fallback')
         service = albums.server(ctx, scope)
         scope.patch({'captureDefaults': {'destination': 'upload', 'profileId': service.profile_id, 'publicationMode': 'default'}})
         path, = _files(ctx, 'chosen', early__txt=12)
-        wanted, before = sha256(text.read_file(ctx, path)).hexdigest(), _known(ctx)
-        with _starts(ctx, scope, service) as let_go:
+        wanted = sha256(text.read_file(ctx, path)).hexdigest()
+
+        def click():
             entries._from_menu(ctx, history.COMMAND_LABELS['clipboard'], entries.FILES)
             entries._choose(ctx, scope, 'uploadFiles', [path])
-            _then_uploaded(ctx, before, let_go, lambda link: sha256(albums.download(ctx, scope, link)).hexdigest() == wanted,
-                           'the file chosen while put.gd starts is uploaded once it has started, byte for byte')
+        with _starts(ctx, scope, service) as start:
+            _then_uploaded(ctx, start, click, lambda link: sha256(albums.download(ctx, scope, link)).hexdigest() == wanted,
+                           lambda link: _script(ctx, INSTEAD, link, 'other'), 'the file chosen')
     in_turn.end(ctx)
 
 
@@ -142,18 +206,22 @@ def upload_files(ctx):
 @in_turn.check
 def share_album(ctx):
     """Share album while put.gd still starts: the album waits in put.gd and is on the server once the saved logins are read, with its picture.
-    Red: the waiting album is cancelled."""
+    Red: the waiting album is cancelled, and one byte of the picture changes on the server."""
     with text.lane(ctx) as scope:
         service = albums.server(ctx, scope, 'region')
         albums.tested(ctx, service)
         item, = albums.files(ctx, scope, 1)
         ctx.call('page.addToDraft', {'paths': [item['path']]})
-        before = _known(ctx)
-        with _starts(ctx, scope, service) as let_go:
+
+        def click():
             albums.open_album(ctx)
             ctx.wait(lambda: albums.composer(ctx)['shareEnabled'], 'the album can be shared', timeout=10)
             ctx.click('text:Share album', window='album')
-            _then_uploaded(ctx, before, let_go, lambda link: not album_truth.differences(albums.shared(ctx, scope, link), '', [item]),
-                           'the album shared while put.gd starts is uploaded once it has started, with its picture')
-    in_turn.end(ctx)
 
+        def alter(link):
+            text.on_target(ctx, scope, 'replace', url=link.partition('#')[0], timeout=60,
+                           data=base64.b64encode(album_truth.flip(albums.download(ctx, scope, link))).decode())
+        with _starts(ctx, scope, service) as start:
+            _then_uploaded(ctx, start, click, lambda link: not album_truth.differences(albums.shared(ctx, scope, link), '', [item]),
+                           alter, 'the album shared')
+    in_turn.end(ctx)
