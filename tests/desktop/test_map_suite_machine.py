@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
 from tools.lab import lab  # noqa: E402
-from tools.lab.map_suite import guest, login, machine, nixos, suite  # noqa: E402
+from tools.lab.map_suite import guest, login, machine, nixos, results, suite  # noqa: E402
 from tools.lab.map_suite.api import COULDNT_RUN, CouldntRun, FAILED, PASSED  # noqa: E402
 
 
@@ -80,6 +80,12 @@ class Guests(unittest.TestCase):
     def test_one_guest_serves_all_and_goes_back_after_a_recipe_that_did_not_pass(self):
         code, did, _ = self.execute({'a': (PASSED, 'x'), 'b': (FAILED, 'x'), 'c': (PASSED, 'x')})
         self.assertEqual((code, did), (0, ['new', 'a', 'b', 'back', 'c']))
+
+    def test_a_guest_goes_back_after_a_pass_whose_cleanup_failed(self):
+        reason = 'x; ' + results.CLEANUP_FAILED + 'the private folder is still there'
+        code, did, kept = self.execute({'a': (PASSED, reason), 'b': (PASSED, 'x')})
+        self.assertEqual((code, did), (0, ['new', 'a', 'back', 'b']))
+        self.assertEqual(kept, [('a', PASSED), ('b', PASSED)])
 
     def test_a_guest_that_dies_costs_only_its_own_recipe(self):
         code, did, results = self.execute({'a': (COULDNT_RUN, 'the session was lost'), 'b': (PASSED, 'x')}, dies={'a'})
