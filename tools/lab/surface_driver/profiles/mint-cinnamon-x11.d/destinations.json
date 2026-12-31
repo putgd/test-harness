@@ -308,8 +308,10 @@
         "role": "push button"
       },
       "testDestination": {
-        "name": "Test upload*",
-        "role": "push button"
+        "name": "Test *",
+        "role": "push button",
+        "label": "Connection test",
+        "reach": 60
       }
     }
   }

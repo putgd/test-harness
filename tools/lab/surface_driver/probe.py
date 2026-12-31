@@ -4640,8 +4640,11 @@ def live_controls(query):
                 raise RuntimeError('ambiguous Settings section heading')
             anchors = sorted((a for a in anchors if headings and a[1] >= headings[0]), key=lambda a: a[1])[:1]
         # A heading can have the words of a row below it (Encrypted links): nothing stands beside a heading.
+        # A row that grows by a message moves its button down, away from the label on its first line: REACH says how far (Connection test).
+        reach = wanted.get('reach', 0)
         beside = [found for x, y, width, height in anchors if (found := [
-            row for row in rows if row['rect'][0] >= x + width and row['rect'][1] <= y + height / 2 < row['rect'][1] + row['rect'][3]])]
+            row for row in rows if row['rect'][0] >= x + width and
+            row['rect'][1] - reach <= y + height / 2 < row['rect'][1] + row['rect'][3] + reach])]
         if len(beside) > 1:
             raise RuntimeError('ambiguous Settings row label')
         rows = beside[0] if beside else []

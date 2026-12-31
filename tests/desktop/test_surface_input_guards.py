@@ -504,6 +504,8 @@ class SettingsWithoutIds(unittest.TestCase):
             return options['live_controls'][control] if options.get('foreground_script') else None      # without it click() doesn't ask for them
 
         self.assertEqual(words(), sharing)
+        # "Test upload and link" also stands on a button under Encrypted links, and a server without links has "Test upload".
+        self.assertEqual(words('testDestination'), {'name': 'Test *', 'role': 'push button', 'label': 'Connection test', 'reach': 60})
         self.assertIsNone(words('archiveRoot'))             # a field has a name of its own
         self.assertIsNone(words('annotationTool'))
         with patch.dict(ctx.profile, settings={'live_controls': {'annotationTool': {'name': '*', 'role': 'combo box', 'label': 'Tool'}}}):
@@ -536,6 +538,17 @@ class SettingsWithoutIds(unittest.TestCase):
             self.assertIn('getactivewindow', steps[1])
             self.assertFalse([step for step in steps if 'windowactivate' in step or 'windowraise' in step])
         self.assertEqual([call.args for call in ctx.click_at.call_args_list], [(330, 215)] * 2)
+
+    def test_a_button_whose_words_end_in_a_fingerprint_is_known_by_their_start(self):
+        for desktop in ('ubuntu-gnome-x11', 'ubuntu-budgie-x11'):
+            ctx = self.ctx
+            ctx._probe = Mock()
+            with patch.object(ctx, 'profile', load_profile(desktop)):
+                ctx._live_control('sftpTrustKey', 'destinations', ctx.geometry('settings'), [])
+            query = ctx._probe.call_args.args[1]
+            row = {'objectName': '', 'name': 'Trust the host key SHA256:made-up', 'role': 'push button'}
+            self.assertEqual(probe.selector_matches(row, query['selector'], []), 1)
+            self.assertIsNone(probe.selector_matches({**row, 'name': 'Trust key'}, query['selector'], []))
 
     def test_missing_owner_stops_before_the_walk(self):
         self.ctx._probe = Mock()
