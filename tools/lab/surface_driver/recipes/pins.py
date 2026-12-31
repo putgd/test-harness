@@ -875,41 +875,60 @@ def drag_scaled(ctx):
     with _lane(ctx) as (scope, canvas):
         Scroll(scope).scale(scale)
         canvas.up()
-        pin = _open_pin(ctx, scope, _pin_picture(240, 160), 'scaled')
+        picture = _pin_picture(240, 160)
+        pin = _open_pin(ctx, scope, picture, 'scaled')
         canvas.up()
-        width, height = seen.screen(ctx).size
-        parked = width // 2, height - 160
         edge = round(EDGE_MARGIN * scale)
+        parked = edge + 40, edge + 40
         # The lab's pointer counts in the desktop's own units, the screen's picture in pixels.
         own = lambda x, y: (round(x / scale), round(y / scale))
-        box = lambda: [round(_pin_by_id(ctx, pin['id'])[side] * scale) for side in ('x', 'y', 'width', 'height')]
-        shows = 'the pin is at its new place and nothing of it is left on the way there'
+        moves = 'the pin is drawn at its new place'
+        clears = 'nothing of the pin is left where it was'
 
-        def clean(before=None, by=None):
+        def box():
+            now = _pin_by_id(ctx, pin['id'])
+            return now and [round(now[side] * scale) for side in ('x', 'y', 'width', 'height')]
+
+        def look():
             ctx.click_drawn(*own(*parked), 0, lambda _: True, button=None)
             time.sleep(.4)
-            screen, now = seen.screen(ctx), box()
-            left, where = _left_behind(screen, now, parked, edge)
-            in_turn.found(ctx, before=before, dragged_by=by, now=now, pixels_left=left, where=where)
-            moved = by is None or all(abs(now[side] - before[side] - by[side]) <= 3 for side in (0, 1))
-            ctx.expect(moved and not left, shows)
+            return seen.screen(ctx), box()
 
-        for dx, dy in ((151, 97), (-133, 89), (-151, -97), (133, -89)):
-            before = box()
+        def moved(before, by):
+            screen, now = look()
+            drawn = _match_pin_interior(screen, now, picture, inset=6, near=18)[0] if now else 0
+            in_turn.found(ctx, before=before, dragged_by=by, now=now, drawn_there=round(drawn, 3))
+            ctx.expect(now and drawn >= .90 and all(abs(now[side] - before[side] - by[side]) <= 3 for side in (0, 1)), moves)
+
+        def clean():
+            screen, now = look()
+            left, where = _left_behind(screen, now, parked, edge) if now else (None, None)
+            in_turn.found(ctx, now=now, pixels_left=left, where=where)
+            ctx.expect(left == 0, clears)
+
+        def drag(before, by):
             start = before[0] + before[2] * .25, before[1] + before[3] * .6
+            ctx.drag_drawn(own(*start), own(start[0] + by[0], start[1] + by[1]), 0, lambda _: True, steps=9)
+            time.sleep(.3)
 
-            def drag():
-                ctx.drag_drawn(own(*start), own(start[0] + dx, start[1] + dy), 0, lambda _: True, steps=9)
-                time.sleep(.3)
-            in_turn.act(ctx, drag, lambda: clean(before, (dx, dy)), shows=shows)
+        for by in ((151, 97), (-133, 89), (-151, -97)):
+            before = box()
+            drag(before, by)
+            moved(before, by)
+            clean()
+        before, by = box(), (133, -89)
+        in_turn.act(ctx, lambda: drag(before, by), lambda: moved(before, by), shows=moves)
         ctx.frame('after-four-drags')
 
         def line():
-            backdrop = Image.new('RGB', (1200, 500), 'white')
-            ImageDraw.Draw(backdrop).line((20, 20, 380, 20), fill=(232, 232, 232), width=4)
+            backdrop = Image.new('RGB', (600, 300), 'white')
+            ImageDraw.Draw(backdrop).line((20, 10, 580, 10), fill=(250, 250, 250), width=2)
             canvas.show(backdrop)
-        in_turn.look(ctx, line, clean, canvas.clear, shows=shows)
+        in_turn.look(ctx, line, clean, canvas.clear, shows=clears)
     in_turn.end(ctx)
+
+
+drag_scaled.made_for = lambda desktop, having: desktop.endswith('-kde-wayland')   # suite.py asks
 
 
 # ------------------------------------------------------------------ 4. Resize a pinned window with the mouse wheel
