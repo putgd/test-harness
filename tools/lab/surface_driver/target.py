@@ -1203,7 +1203,9 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             prepare(self, cleanup=True)
         except RecipeBlocked as error:
             record('exact mirrored KWin entry cleanup refused; private session retained', only_unreachable(error))
-        if getattr(self, '_created_root', False) and not errors and not self.started:
+        if getattr(self, '_created_root', False) and not self.started:
+            # After an earlier error the folder stays. Whether put.gd ended is looked at all the same.
+            keep=bool(errors)
             # Never remove another session or recurse through a retained mount.
             # Wait for the private process family, including fixture helpers, and for the folder to be at rest:
             # what is still being written there makes its removal fail, and is tried again until the time is up.
@@ -1240,6 +1242,7 @@ while (live:=running('putgd')):
  if time.monotonic()>until:refused('still running: '+live,5)
  time.sleep(.1)
 info=root.lstat()
+if KEEP:raise SystemExit(0)
 if not(root.resolve()==root and stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700):refused('it is not the folder this run made',5)
 pending=sorted(p.name for p in root.glob('fx-*'))
 if pending:
@@ -1253,7 +1256,7 @@ while True:
    why=type(error).__name__+' at '+inside(error.filename)+'; its processes: '+(running() or 'none')
  if time.monotonic()>until:refused(why)
  time.sleep(.2)
-'''.replace('SECONDS',repr(self.CLEANUP_SECONDS)).replace('ROOT',repr(self.root))
+'''.replace('SECONDS',repr(self.CLEANUP_SECONDS)).replace('KEEP',repr(keep)).replace('ROOT',repr(self.root))
             try:
                 result=self.execute("python3 - <<'SD_CLEANUP'\n"+code+'\nSD_CLEANUP\n',timeout=self.CLEANUP_SECONDS+10)
                 if result['returncode']==3:
@@ -1276,7 +1279,7 @@ while True:
                     from .fixtures.base import kind_of_error
                     errors.append('private session root cleanup refused'+kind_of_error(result['stderr']))
                     doubts.append(errors[-1])       # it never got to see that put.gd ended and that the folder is ours
-                else:
+                elif not keep:
                     self._created_root=False
                     self._owns_root=False
                     self.private_cleanup = 'resident-log-and-state-root-removed'

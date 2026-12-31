@@ -271,7 +271,15 @@ class Running(unittest.TestCase):
         self.assertEqual(target.close(),['private session root cleanup refused: still running: putgd-record'])
         self.assertEqual(target.cleanup_doubts,['private session root cleanup refused: still running: putgd-record'])
         self.assertTrue(Path(target.root).exists())
-        late.kill()
+        # An earlier step that failed keeps the folder. Whether put.gd ended is looked at all the same.
+        def closed():
+            target._rfb=Mock(close=Mock(side_effect=OSError))
+            return target.close()
+        self.assertEqual(closed(),['VNC connection cleanup failed','private session root cleanup refused: still running: putgd-record'])
+        self.assertEqual(target.cleanup_doubts,['private session root cleanup refused: still running: putgd-record'])
+        late.kill();late.wait()
+        self.assertEqual((closed(),target.cleanup_doubts),(['VNC connection cleanup failed'],[]))
+        self.assertTrue(Path(target.root).exists() and target._created_root)
         # A file that can't be removed is named without the folder this check runs in; rmtree tells its last part alone, or its folder.
         made();state=Path(target.root)/'state';state.mkdir();(state/'session.sock').touch();state.chmod(0o500)
         beside('kio-worker','while :; do sleep .1; done')

@@ -474,7 +474,7 @@ def verdict(out, recipe):
             status = 'not_run'
         more = {'memory': idle_reading(rows)} if recipe == 'outcomes.idle_memory' else {}
         if status == 'green' and env.get('cleanup_errors'):
-            more['cleanupFailed'] = True
+            more['cleanupFailed'] = str(env['cleanup_errors'][0])[:200]     # told, and in the receipt in full
         return cell(status, assertion[-1800:], terminal=terminal, observedBuild=observed['gitCommit'],
                     observations=list(dict.fromkeys((r.get('note') or '')[-1800:] for r in rows)),
                     receiptSha256=digest(Path(out)/'receipt.json'), receipt=str(Path(out)/'receipt.json'), **more)

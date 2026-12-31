@@ -1475,7 +1475,7 @@ class NightlyTests(unittest.TestCase):
                 found = nightly.verdict(root, 'outcomes.region_upload')
                 self.assertEqual((found['status'], found['green']), (status, status == 'green'))
                 self.assertEqual(found['assertion'], '' if status == 'green' else 'private target cleanup failed')
-                self.assertEqual(found.get('cleanupFailed'), True if status == 'green' else None)
+                self.assertEqual(found.get('cleanupFailed'), folder_left if status == 'green' else None)
                 self.assertEqual(results.verdict(root, 'outcomes.region_upload', BUILD)[0] == results.PASSED, found['green'])
         for functional in ('failed', 'blocked'):    # as before: no failure of put.gd is counted after a failed cleanup
             with self.subTest(functional), tempfile.TemporaryDirectory() as tmp:
