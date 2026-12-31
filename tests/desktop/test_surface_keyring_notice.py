@@ -585,7 +585,7 @@ class ChecksJob(unittest.TestCase):
                     checks.guard(self.run, self.target)
             seed.assert_not_called()
 
-            for desktop in ('fedora-gnome-wayland', 'kubuntu-kde-wayland'):
+            for desktop in ('fedora-gnome-wayland', 'kubuntu-kde-wayland', 'neon-kde-wayland', 'nixos-hyprland-wayland'):
                 seed.reset_mock()
                 self.run.desktop = self.target.info['profile'] = desktop
                 batch = dict(profile=self.run.desktop, recipes='settings.about_details,history.categories',
@@ -601,6 +601,19 @@ class ChecksJob(unittest.TestCase):
                               'history.categories,' + checks.RECIPE):
                     files[path] = json.dumps(dict(batch, recipes=names))
                     self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
+
+    def test_gnome_keyring_exe_accepts_system_and_nix_store_only(self):
+        for good in ('/usr/bin/gnome-keyring-daemon',
+                     '/nix/store/zv5xc1qja367iz7f09vs08xbqin3h6w3-gnome-keyring-50.0/bin/.gnome-keyring-daemon-wrapped',
+                     '/nix/store/zv5xc1qja367iz7f09vs08xbqin3h6w3-gnome-keyring-50.0/bin/gnome-keyring-daemon'):
+            with self.subTest(good=good):
+                self.assertTrue(checks._is_gnome_keyring(Path(good)))
+        for bad in ('/home/lab/gnome-keyring-daemon', '/usr/bin/kwalletd6',
+                    '/nix/store/short-gnome-keyring-50.0/bin/.gnome-keyring-daemon-wrapped',
+                    '/nix/store/zv5xc1qja367iz7f09vs08xbqin3h6w3-other-1.0/bin/.gnome-keyring-daemon-wrapped',
+                    '/nix/store/zv5xc1qja367iz7f09vs08xbqin3h6w3-gnome-keyring-50.0/bin/other'):
+            with self.subTest(bad=bad):
+                self.assertFalse(checks._is_gnome_keyring(Path(bad)))
 
     def test_provider_mounts_refused_before_reading_a_keyring(self):
         for path in ('/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',

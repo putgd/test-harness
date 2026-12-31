@@ -236,6 +236,37 @@ class OmarchyReplacementMenu(unittest.TestCase):
             with self.subTest(place=place), self.assertRaisesRegex(RecipeFailed, 'the menu is drawn'):
                 menu._lines()
 
+    def test_watch_for_menu_clears_omarchy_banners_before_capturing_bare(self):
+        events = []
+        def capture(head=0):
+            events.append('capture')
+            return self.bare
+        for reveal, clears in (('omarchy-pin', True), ('other', False)):
+            events.clear()
+            ctx = SimpleNamespace(profile={'tray': {'pixels': {'reveal': reveal}}}, _tray_by_pixels=True,
+                                  click_drawn=mock.Mock(), note=mock.Mock(),
+                                  _try_clear_screen=lambda: events.append('clear'),
+                                  target=SimpleNamespace(capture_image=capture))
+            icon = {'by_pixels': ((0, 0, 640, 26), None), 'rect': [507, 8, 8, 11]}
+            with self.subTest(reveal=reveal), mock.patch.object(tray, '_icon', return_value=icon), \
+                 mock.patch.object(tray.time, 'sleep'):
+                tray._watch_for_menu(ctx)
+            if clears:
+                self.assertEqual(events, ['capture', 'clear', 'capture'])
+            else:
+                self.assertEqual(events, ['capture', 'capture'])
+
+    def test_menu_activity_distinguishes_qt_fallback_from_older_builds(self):
+        def blocked(reason, issue=None):
+            raise RecipeBlocked(reason)
+        qt_ctx = SimpleNamespace(call=lambda method: {'diagnostics': {'trayMenu': {'native': False}}}, blocked=blocked)
+        self.assertIsNone(tray._menu_activity(qt_ctx, unkept=True))
+        with self.assertRaisesRegex(RecipeBlocked, "Qt's own tray icon"):
+            tray._menu_activity(qt_ctx)
+        old_ctx = SimpleNamespace(call=lambda method: {'diagnostics': {}}, blocked=blocked)
+        with self.assertRaisesRegex(RecipeBlocked, 'this build predates it'):
+            tray._menu_activity(old_ctx)
+
     def test_dismiss_drawn_menu_closes_omarchy_card_even_with_tooltip_overlap(self):
         from PIL import Image
         box = (1672, 28, 1908, 452)
