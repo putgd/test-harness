@@ -1139,5 +1139,44 @@ class CloseAfterMoving(unittest.TestCase):
         self.assertEqual(self.note([], refused)[1], ['whether a click on Close works after the pointer has moved is not known: RecipeBlocked'])
 
 
+class CopiedRowDetailsClipboard(unittest.TestCase):
+    def test_waits_past_transient_missing_clipboard_text_owner(self):
+        row = {'id': 'item-1'}
+        answers = iter([
+            RecipeBlocked('clipboard text unavailable (requires wl-clipboard or xclip and a text owner)'),
+            json.dumps({'records': [row]}),
+        ])
+        def read_clipboard():
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        def wait(fn, what):
+            for _ in range(3):
+                got = fn()
+                if got:
+                    return got
+            raise RecipeFailed(what)
+        ctx = SimpleNamespace(click=Mock(), break_here=Mock(), clipboard_text=read_clipboard, wait=wait)
+        self.assertEqual(history._copied_row_details(ctx, row), {'records': [row]})
+
+    def test_propagates_other_clipboard_blockers_and_fails_when_never_copied(self):
+        row = {'id': 'item-1'}
+        def wait(fn, what):
+            for _ in range(2):
+                got = fn()
+                if got:
+                    return got
+            raise RecipeFailed(what)
+        ctx = SimpleNamespace(click=Mock(), break_here=Mock(),
+                              clipboard_text=Mock(side_effect=RecipeBlocked('clipboard text unavailable (no owner)')),
+                              wait=wait)
+        with self.assertRaises(RecipeFailed):
+            history._copied_row_details(ctx, row)
+        ctx.clipboard_text = Mock(side_effect=RecipeBlocked('desktop session closed'))
+        with self.assertRaisesRegex(RecipeBlocked, 'desktop session closed'):
+            history._copied_row_details(ctx, row)
+
+
 if __name__ == '__main__':
     unittest.main()

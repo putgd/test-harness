@@ -53,10 +53,12 @@ class Look:
         return self.colours()[name] / max(1, len(self.solid))
 
     def tinted(self):
-        """The share of green and blue. Pixels of the outline that are neither, being half the bar's colour, don't count, as long
-        as green and blue are most of the icon: on Omarchy it is 8 x 11 pixels, and 6 of its 36 were such."""
+        """The share of green and blue. Pixels of the outline that are neither, being half the bar's colour (or the dark
+        outline put.gd draws on a light bar), don't count, as long as green and blue are most of the icon: on Omarchy it is
+        8 x 11 pixels, and 6 of its 36 were such; on a light Plasma bar the dark outline adds plain border pixels."""
         tint = self.colours()['green'] + self.colours()['blue']
-        outline = [(x, y) for (x, y), name in self.solid.items() if name == 'other' and
+        allowed = ('other', 'plain') if sum(self.panel) >= 384 else ('other',)
+        outline = [(x, y) for (x, y), name in self.solid.items() if name in allowed and
                    any(p not in self.solid for p in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)))]
         return tint / (len(self.solid) - len(outline)) if tint > len(self.solid) / 2 else tint / max(1, len(self.solid))
 

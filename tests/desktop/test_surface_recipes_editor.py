@@ -864,5 +864,38 @@ class PlainShell(unittest.TestCase):
                 self.assertNotIn(word, source, module.__name__)
 
 
+class DragMarkUndo(unittest.TestCase):
+    def test_waits_for_undo_history_instead_of_pre_commit_shape_count(self):
+        mark = {'kind': 'blur', 'rect': [250, 100, 140, 120]}
+        states = iter([
+            {'shapes': [mark], 'canUndo': False, 'view': {'zoomPercent': 100}},
+            {'shapes': [mark], 'canUndo': True, 'view': {'zoomPercent': 100}},
+        ])
+        def expect(ok, what):
+            if not ok:
+                raise AssertionError(what)
+        def wait(fn, what):
+            for _ in range(4):
+                got = fn()
+                if got is not None:
+                    return got
+            raise AssertionError(what)
+        ctx = SimpleNamespace(drag=mock.Mock(), wait=wait, expect=expect)
+        with mock.patch.object(editor, '_point', return_value=(10, 10)), \
+                mock.patch.object(editor, '_inspect', side_effect=lambda *_: next(states)):
+            self.assertEqual(editor._drag_mark(ctx, 'op', 'blur'), mark)
+
+    def test_fails_when_undo_is_enabled_with_wrong_shape_count(self):
+        mark = {'kind': 'blur', 'rect': [250, 100, 140, 120]}
+        def expect(ok, what):
+            if not ok:
+                raise AssertionError(what)
+        ctx = SimpleNamespace(drag=mock.Mock(), wait=lambda fn, what: fn(), expect=expect)
+        with mock.patch.object(editor, '_point', return_value=(10, 10)), \
+                mock.patch.object(editor, '_inspect', return_value={'shapes': [mark, mark], 'canUndo': True, 'view': {'zoomPercent': 100}}):
+            with self.assertRaisesRegex(AssertionError, 'one mouse-drawn mark'):
+                editor._drag_mark(ctx, 'op', 'blur')
+
+
 if __name__ == '__main__':
     unittest.main()
