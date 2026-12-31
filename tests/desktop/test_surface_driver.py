@@ -1057,11 +1057,12 @@ def who(query):
 accessible = tray = who
 """
 
-    def server(self, source=None, server=None, **limits):
+    def server(self, source=None, **limits):
         from tools.lab.surface_driver.target import PROBE_SERVER, probe_limits
         process = subprocess.Popen([sys.executable, '-c', 'SOURCE=%r\nHELPER_DIGESTS={}\nLIMITS=%r\n%s' % (
                                     source or self.SOURCE, {**probe_limits(), **limits}, PROBE_SERVER)],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.process = process
         def close():
             process.stdin.close(); process.wait(10); process.stdout.close()
         self.addCleanup(close)
@@ -1115,8 +1116,11 @@ accessible = tray = who
                                 ('threading.Thread(target=time.sleep, args=(60,), daemon=True).start()', '-'),
                                 ('held.append(open("%s/libffi.so.8"))' % folder, '-c'), ('import ctypes', '-c')):     # ctypes' own library is neither
                 with self.subTest(opens=opens):
-                    ask, _ = self.server(self.SOURCE + 'import socket, threading, time\nheld = []\ndef load_libraries():\n    ' + opens + '\n')
+                    ask, children = self.server(self.SOURCE + 'import socket, threading, time\nheld = []\ndef load_libraries():\n    ' + opens + '\n')
+                    starter = next(iter(children()), None) if each == '-' else None
                     self.assertEqual([ask()[1], ask()[1]], [[each], [each]])      # '-': an interpreter each
+                    if starter:
+                        self.until(lambda: self.ended(starter))     # no longer of use
 
     def test_a_lost_starter_fails_one_reading_and_is_not_missed(self):
         ask, children = self.server()
@@ -1124,6 +1128,38 @@ accessible = tray = who
         os.kill(children()[0], signal.SIGKILL)
         self.assertIn('lost its starter', ask(fails=True))
         self.assertEqual(ask()[1], ['-'])
+
+    def test_a_starter_that_dies_during_a_reading_is_not_asked_again(self):
+        ask, _ = self.server('import os, signal, sys\ndef accessible(query):\n    if query: os.kill(os.getppid(), signal.SIGKILL)\n    return sys.argv\n')
+        self.assertEqual(ask(), ['-c'])
+        self.assertIn('lost its starter', ask(fails=True, die=True))
+        self.assertEqual(ask(), ['-'])
+
+    def test_a_closed_channel_ends_the_reading_too(self):
+        source = 'import os, time\ndef accessible(query):\n    open(query["pid"], "w").write(str(os.getpid()))\n    time.sleep(60)\n'
+        with tempfile.TemporaryDirectory() as folder:
+            pid = Path(folder, 'pid')
+            _, children = self.server(source)
+            server = self.process
+            server.stdin.write(json.dumps({'probe': 'accessible', 'query': {'pid': str(pid)}}) + '\n'); server.stdin.flush()
+            self.until(lambda: pid.exists() and pid.read_text())
+            reading, (starter,) = int(pid.read_text()), children()
+            server.kill()
+            for pid in (reading, starter):
+                self.until(lambda: self.ended(pid))
+
+    def ended(self, pid):
+        try:
+            return Path('/proc/%d/stat' % pid).read_text().rsplit(') ', 1)[1][0] == 'Z'
+        except OSError:
+            return True
+
+    def until(self, ready):
+        for _ in range(100):
+            if ready():
+                return
+            time.sleep(.05)
+        self.fail('not in 5 s')
 
     def test_a_reading_that_hangs_or_dies_ends_alone(self):
         ask, children = self.server('import os, time\ndef accessible(query):\n    if query.get("die"): os._exit(3)\n'

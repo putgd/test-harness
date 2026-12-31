@@ -178,7 +178,7 @@ def split_off(code, channel):
         finally:
             os._exit(status)
     watched = os.pidfd_open(child)
-    in_time = bool(select.select([watched], [], [], LIMITS['kill'])[0])
+    in_time = watched in select.select([watched, channel], [], [], LIMITS['kill'])[0]     # the channel only when the server is gone
     if not in_time:
         os.kill(child, signal.SIGKILL)
     status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
@@ -194,36 +194,29 @@ def be_the_starter(channel):
         os.dup2(nothing.fileno(), 0)    # the requests and the replies are the server's alone
         os.dup2(nothing.fileno(), 1)
     namespace.get('load_libraries', lambda: None)()
-    while True:
-        size = channel.recv(8, socket.MSG_WAITALL)
-        if len(size) < 8:
-            return      # the server is gone
-        code = channel.recv(int.from_bytes(size, 'big'), socket.MSG_WAITALL).decode()
-        reply = json.dumps(split_off(code, channel) if nothing_open(channel) else None).encode()
-        channel.sendall(len(reply).to_bytes(8, 'big') + reply)
+    for line in channel.makefile('rb'):
+        channel.sendall(json.dumps(split_off(json.loads(line), channel) if nothing_open(channel) else None).encode() + b'\n')
 def reading(name, query):
-    global starter
+    global starter, answers
     if starter is not None:
-        code = reading_code(name, query).encode()
         try:
-            starter.sendall(len(code).to_bytes(8, 'big') + code)
-            size = starter.recv(8, socket.MSG_WAITALL)
-            if len(size) < 8:
-                raise ConnectionError
-            reply = json.loads(starter.recv(int.from_bytes(size, 'big'), socket.MSG_WAITALL))
-        except OSError:
-            starter = None
+            starter.sendall(json.dumps(reading_code(name, query)).encode() + b'\n')
+            reply = json.loads(answers.readline())
+        except (OSError, ValueError):
+            starter = answers = None
             raise RuntimeError('fresh accessibility probe lost its starter') from None     # it may have run: never ask twice
         if reply is not None:
             in_time, status, stdout, stderr = reply
             if not in_time:
                 raise subprocess.TimeoutExpired('reading', LIMITS['kill'], stderr=stderr)
             return subprocess.CompletedProcess('reading', status, stdout, stderr)
-        starter = None
+        starter = answers = None    # closed, so it ends
     return new_interpreter(name, query)
 starter, its_end = socket.socketpair()
+answers = starter.makefile('rb')
 if not os.fork():
     try:
+        answers.close()
         starter.close()
         be_the_starter(its_end)
     finally:
