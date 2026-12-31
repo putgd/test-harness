@@ -673,6 +673,8 @@ class PointerThatStays(_KWinPointer):
         self.assertFalse(self.ctx._press_open)
 
     def test_target_close_closes_and_clears_kwin_mouse(self):
+        self.ctx._current_window = 'history'
+        self.ctx._input_head = 0
         self.positions = iter([[348, 403]])
         self.ctx.click_at(348, 403)
         self.assertIs(self.target._kwin_mouse, self.mouse)
