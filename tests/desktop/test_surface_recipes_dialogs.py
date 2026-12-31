@@ -202,6 +202,7 @@ def portal_x11(tmp_path, monkeypatch):
                 ('xdotool', 'getwindowname', '20'): state['title'],
                 ('xprop', '-id', '20', '_NET_WM_STATE'): '',
                 ('xprop', '-id', '20', '_NET_FRAME_EXTENTS'): '',
+                ('xprop', '-id', '20', '_NET_WM_WINDOW_TYPE', '_NET_WM_STRUT_PARTIAL'): '',
                 ('xprop', '-id', '20', 'WM_TRANSIENT_FOR'): 'WM_TRANSIENT_FOR(WINDOW): window id # ' + x.parent}[args]
 
     def accessible(query, *, toplevel, detail):
