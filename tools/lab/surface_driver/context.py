@@ -251,7 +251,13 @@ class DriverContext(Context):
         asked = time.monotonic()
         question = json.dumps({'paths': [self.target.root+'/lab-asks-whether-you-started'], 'profileId': 'lab-asks-whether-you-started'})
         while True:
-            answer = self.cli('upload.files', question)
+            try:
+                answer = self.cli('upload.files', question, timeout=10)
+            except RecipeBlocked as error:
+                # A check can hold put.gd still on purpose. That is no start, and what the check looks for tells the rest.
+                self._app_ready = True
+                self.note('put.gd did not say whether it has started: '+error.reason[:160])
+                return
             try:
                 error = json.loads(answer['stdout']).get('error') or {}
             except (ValueError, AttributeError):
@@ -1694,6 +1700,7 @@ asyncio.run(main())
         A node already resolved by an owned query skips the second tree walk:
         the compositor pick below proves that exact node is drawn at the point.
         """
+        self._app_started()     # before the control is looked for: it can move or go meanwhile
         if self._input_poisoned or self._press_open:
             raise RecipeBlocked('input release was not confirmed; further input is withheld for this run')
         # Resolved banner and panel targets must survive the guard without screen clearing.
@@ -1750,6 +1757,7 @@ asyncio.run(main())
         """
         if self.profile.get('notifications',{}).get('actions_available') is False:
             raise RecipeBlocked(self.profile['notifications'].get('reason','notification input unavailable'),issue=670)
+        self._app_started()
         rows = [n for n in self.notifications() if n['id'] == identity and not n.get('closed')]
         if len(rows) != 1:
             raise RecipeBlocked('notification identity is missing, replaced, closed or ambiguous')

@@ -492,6 +492,12 @@ class StartedBeforeInput(unittest.TestCase):
             self.ctx.keys('Tab')
         self.assertEqual(self.sent,[])
 
+    def test_a_putgd_that_a_check_holds_still_is_not_waited_for(self):
+        self.ctx.target.cli=Mock(side_effect=RecipeBlocked('resident command timed out'))
+        self.ctx.keys('Tab','Tab')
+        self.assertEqual((self.sent,self.ctx.target.cli.call_count),(['key','key'],1))
+        self.assertIn('did not say whether it has started',self.ctx.notes[0])
+
     def test_every_way_to_click_or_type_waits(self):
         point=dict(role='push button',rect=[10,10,20,20],pid=7,enabled=True)
         self.ctx.accessible=lambda query:[point]
