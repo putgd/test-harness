@@ -750,6 +750,8 @@ def clipboard_hotkey(ctx):
             known = len(server.events('shorten'))
             write_clipboard(ctx, target)
             ctx.wait(lambda: ctx.clipboard_matches(target), 'clipboard holds synthetic target URL', timeout=10)
+            history._open(ctx)
+            ctx.focus('history')
             ctx.keys(text.CHORD)
 
             def shortened():
