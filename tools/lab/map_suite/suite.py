@@ -1097,7 +1097,8 @@ class Here:
 
     @contextmanager
     def job(self, recipe):
-        self.whole()
+        if not guard.NOTED.exists():    # in the lab every check still gets its row, and the results from before the reset are kept
+            self.whole()
         with contextlib.ExitStack() as stack:
             job = enter_job(stack, self.owner, recipe, self.lock)
             job.at_end([sys.executable, Path(__file__).resolve(), 'clear', self.owner.folder])
@@ -1118,6 +1119,8 @@ class Here:
                 self.startup_problem = 'the Mint keyboard probe failed: ' + type(error).__name__
         if self.startup_problem:
             raise CouldntRun(self.startup_problem)
+        if guard.NOTED.exists():
+            self.whole()    # job() left it to this: the check gets its row now, without a start of put.gd that can prove nothing
         with run.session() as root:
             lock_args = ['--lock-session', self.lock.session] if self.lock.session else []
             yield (['--placement', 'native', '--host-profile', str(run.folder / 'host.json'), *lock_args,
@@ -1216,6 +1219,12 @@ def attempt(run, recipe, place, job):
         result, reason = COULDNT_RUN, str(error)
     except (OSError, subprocess.SubprocessError) as error:
         result, reason = COULDNT_RUN, 'the runner failed: ' + type(error).__name__
+    # A pass stays one: the check saw what it was looking for. map_export.py reads graphicsReset: the driver knows nothing of a reset.
+    if result == COULDNT_RUN and reason.startswith(guard.WAS_RESET):     # KWin said so
+        code['graphicsReset'] = True
+    elif result != PASSED and (reset := guard.noted_reset()):
+        result, reason = COULDNT_RUN, results.sentence(f'{reset}; without that it would be {result}: {reason}')
+        code['graphicsReset'] = True
     if 'inventorySha256' in plan:
         code['inventorySha256'] = plan['inventorySha256']
     issue = None

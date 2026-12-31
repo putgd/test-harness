@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import time
@@ -105,6 +106,29 @@ class MapExportTests(unittest.TestCase):
         with self.assertRaises(automated.ResultError):
             export([run], self.output)
         self.assertEqual((record / 'README.md').read_text(), 'changed')
+
+    def test_a_reset_of_the_graphics_chip_can_only_take_a_verdict_away(self):
+        said = 'the graphics chip was reset at 2026-12-31 06:46Z (program: krfb); without that it would be failed: private'
+        good = self.run_folder('good', age=100)
+        for saw in ('passed', 'failed', 'couldnt-run'):
+            run = self.run_folder(saw, result=saw, desktop='debian-kde-wayland', exit_code=2 if saw == 'couldnt-run' else None)
+            path = run / 'results.json'
+            done, = json.loads(path.read_bytes())['results']
+            for claimed in ('passed', 'failed', 'couldnt-run'):
+                for reset, reason in (True, said), ('yes', said), (1, said), (None, said), (True, 'the window never opened'):
+                    with self.subTest(saw=saw, claimed=claimed, reset=reset, reason=reason):
+                        path.write_text(json.dumps(dict(results=[dict(done, result=claimed, reason=reason, graphicsReset=reset)])))
+                        if claimed != saw and not (claimed == 'couldnt-run' and reset is True and reason == said):
+                            with self.assertRaisesRegex(automated.ResultError, 'driver verdict disagrees'):
+                                export([good, run], self.output)
+                            continue
+                        rows = self.record([good, run])['checks']
+                        self.assertIn(('kubuntu-kde-wayland', 'passed'), {(r['desktop'], r['result']) for r in rows})   # the others go out
+                        if claimed == 'couldnt-run' and reason == said:
+                            row, = (r for r in rows if r['desktop'] == 'debian-kde-wayland')
+                            self.assertEqual(row['result'], 'couldnt-run')
+                            self.assertIn('graphics chip was reset', row['sentence'])
+                        shutil.rmtree(self.output)
 
     def test_substituted_summary_aborts_the_batch_with_unchanged_terminal_proof(self):
         other = self.run_folder('other', age=100)

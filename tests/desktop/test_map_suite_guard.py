@@ -88,6 +88,43 @@ class TheOnlyGuest(unittest.TestCase):
                                              'the virtual machine here has to stay the only one; started', 'started'])
 
 
+class AResetThatTheLabNoted(unittest.TestCase):
+    """Three desktops, 2026-12-31: their picture was gone after resets of lab69's graphics chip, and 37 results counted against put.gd (lab #117)."""
+    def said(self, text=None):
+        noted = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'resets'
+        if text is not None:
+            noted.write_text(text)
+        with mock.patch.object(guard, 'NOTED', noted), mock.patch.object(guard.time, 'sleep') as self.wait:
+            return guard.noted_reset()
+
+    def test_the_newest_one_is_named_with_its_time_and_program(self):
+        self.assertEqual(self.said('1798699586 labwc\n1798699591 krfb\n'), 'the graphics chip was reset at 2026-12-31 06:46Z (program: krfb)')
+        self.wait.assert_called_once_with(guard.NOTED_WITHIN)     # one from just now is not in the file yet
+
+    def test_without_a_reset_there_is_nothing_to_say(self):
+        self.assertIsNone(self.said(''))
+        self.assertIsNone(self.said('17986'))     # still being written
+
+    def test_a_line_that_is_none_is_passed_over(self):
+        for line in ('', 'krfb', '1798699591.5 krfb', '99999999999999999999 krfb', '1798699591 a b', '1798699591 ' + 'x' * 33):
+            self.assertIsNone(self.said(line + '\n'), line)
+            self.assertIn('06:46Z (program: labwc)', self.said('1798699586 labwc\n%s\n' % line))
+
+    def test_what_put_gd_did_to_the_chip_itself_excuses_nothing(self):
+        self.assertIsNone(self.said('1798699586 putgd\n1798699591 putgd.bin\n'))
+        self.assertIn('(program: krfb)', self.said('1798699586 krfb\n1798699591 putgd\n'))
+
+    def test_a_file_that_goes_away_meanwhile_is_none(self):
+        noted = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'resets'
+        noted.write_text('1798699591 krfb\n')
+        with mock.patch.object(guard, 'NOTED', noted), mock.patch.object(guard.time, 'sleep', lambda _: noted.unlink()):
+            self.assertIsNone(guard.noted_reset())
+
+    def test_where_nobody_notes_them_nothing_changes_and_nobody_waits(self):
+        self.assertIsNone(self.said())
+        self.wait.assert_not_called()
+
+
 class AfterAGraphicsReset(unittest.TestCase):
     """Debian, 2026-12-22: Plasma drew put.gd's window black after a reset of the graphics chip, until KWin was started again (#3475)."""
     LINE = '1798000000.125000 desktop kwin_wayland[7]: A graphics reset attributable to the current GL context occurred.\n'
