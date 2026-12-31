@@ -221,6 +221,21 @@ def _matches_span(dims, expected_w, expected_h, tolerance=1):
     return dims is not None and abs(dims[0] - expected_w) <= tolerance and abs(dims[1] - expected_h) <= tolerance
 
 
+def _sentinel_holds(ctx, scope, before):
+    """Verify the sentinel clipboard owner still holds the selection without spawning wl-paste mid-overlay."""
+    proc = scope.values.get('sentinel_owner') if hasattr(scope, 'values') else None
+    if proc and ctx.profile.get('session') == 'wayland':
+        reply = ctx.shell(
+            "python3 -c 'from pathlib import Path; import sys; "
+            "p = Path(\"/proc\") / sys.argv[1] / \"stat\"; "
+            "f = p.read_text().rsplit(\") \", 1)[1].split(); "
+            "sys.exit(0 if f[19] == sys.argv[2] and f[0] != \"Z\" else 1)' "
+            + shlex.quote(str(proc['pid'])) + ' ' + shlex.quote(str(proc['start']))
+        )
+        return reply['returncode'] == 0
+    return text.clipboard(scope) == before
+
+
 def _clean_box(ctx, rect, pad=60):
     """Screen crop box around RECT large enough to contain the ruler line and readout pill."""
     screen = seen.screen(ctx)
@@ -550,7 +565,7 @@ def ruler_hotkey(ctx):
                 ctx.drag((x0, y0), (x0 + dw, y0 + dh))
                 # Releasing the drag holds the measurement on screen without copying yet.
                 ctx.expect(_overlay_open(ctx), 'the pixel ruler stays open after drag release')
-                ctx.expect(text.clipboard(scope) == before, 'drag release holds the measurement without copying yet')
+                ctx.expect(_sentinel_holds(ctx, scope, before), 'drag release holds the measurement without copying yet')
                 readout = _wait_tool_description(ctx, '×')
                 ctx.frame('ruler-hotkey-held')
                 ctx.keys('Return')

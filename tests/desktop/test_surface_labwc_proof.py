@@ -75,10 +75,23 @@ class Identity(unittest.TestCase):
                     proof._window(scope, 'paste')
                 window.assert_not_called()
 
-    def test_one_recipe_on_one_local_profile_without_toplevel_capture(self):
+    def test_local_container_profiles_without_toplevel_capture(self):
         self.assertTrue(labwc.enabled(context()))
-        for field, value in [('recipe', SimpleNamespace(name='text.copy_image')), ('recipe', None),
-                             ('desktop', 'fedora44-budgie-wayland'), ('package', 'appimage'),
+        for updates in [
+            dict(recipe=SimpleNamespace(name='pick_ruler.ruler_hotkey')),
+            dict(recipe=SimpleNamespace(name='albums.private_item'), package='rpm',
+                 desktop='fedora44-budgie-wayland', profile_desktop='fedora44-budgie-wayland'),
+            dict(package='appimage'),
+        ]:
+            ctx = context()
+            profile_desktop = updates.pop('profile_desktop', None)
+            for field, value in updates.items():
+                setattr(ctx, field, value)
+            if profile_desktop is not None:
+                ctx.profile['desktop'] = profile_desktop
+            self.assertTrue(labwc.enabled(ctx))
+        for field, value in [('recipe', None), ('recipe', SimpleNamespace(name=None)),
+                             ('desktop', 'fedora44-budgie-wayland'), ('desktop', ''),
                              ('host', 'other'), ('placement', 'guest'), ('destination', 's3')]:
             ctx = context()
             setattr(ctx, field, value)

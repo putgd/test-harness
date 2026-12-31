@@ -239,7 +239,9 @@ def sentinel(scope, data=b'putgd sentinel, copied before the check'):
     from tools.lab.surface_driver.fixtures.clipboard import owner
     path = scope.root + '/sentinel-' + hashlib.sha256(data).hexdigest()[:8] + '-%d' % len(scope.finalizers)
     scope.write(path, data)
-    owner(scope, path, 'text/plain', name=path.rsplit('/', 1)[1])
+    proc = owner(scope, path, 'text/plain', name=path.rsplit('/', 1)[1])
+    if isinstance(getattr(scope, 'values', None), dict):
+        scope.values['sentinel_owner'] = proc
     return data
 
 

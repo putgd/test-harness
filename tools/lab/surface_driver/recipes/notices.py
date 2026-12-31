@@ -440,7 +440,10 @@ def show_sensitive(ctx):
         known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
         before = albums.writes(ctx, scope, service)
         text.click_page(ctx, page, rect)
-        ctx.keys(text.CHORD)
+        if getattr(page, 'witness', None):
+            page.witness.key(text.CHORD)
+        else:
+            ctx.keys(text.CHORD)
         text.select(ctx, rect, page)
         notice = tray._notice(ctx, FOUND_TEXT, exclude=known, timeout=45)
         albums.appears(ctx, 'sensitive', 'the question about the private text')
