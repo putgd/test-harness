@@ -363,13 +363,17 @@ LOCAL_DELETE, LOCAL_CANCEL = 'Delete', 'Cancel'
 TRASHED = '''import hashlib, json, sys, urllib.parse
 from pathlib import Path
 path, trash = Path(sys.argv[1]), Path(sys.argv[2])
-digest = lambda file: hashlib.sha256(file.read_bytes()).hexdigest()
+def digest(file):
+    try:
+        return hashlib.sha256(file.read_bytes()).hexdigest()
+    except (FileNotFoundError, IsADirectoryError):
+        return None    # it may be on its way to the trash right now
 held = {}
 for info in sorted((trash / 'info').glob('*.trashinfo')) if trash.is_dir() else []:
     fields = dict(line.split('=', 1) for line in info.read_text().splitlines() if '=' in line)
-    file = trash / 'files' / info.name[:-len('.trashinfo')]
-    held[urllib.parse.unquote(fields['Path'])] = digest(file) if file.is_file() else None
-print(json.dumps({'here': digest(path) if path.is_file() else None, 'trash': held.get(str(path))}))
+    if 'Path' in fields:    # it is empty for a moment while it is written
+        held[urllib.parse.unquote(fields['Path'])] = digest(trash / 'files' / info.name[:-len('.trashinfo')])
+print(json.dumps({'here': digest(path), 'trash': held.get(str(path))}))
 '''
 
 
@@ -393,9 +397,10 @@ def delete_local(ctx):
     """Delete… in the menu of a saved item, and the Delete key on another one, name the file and ask. After Cancel all is as it was; after Delete the item is gone from History and the file is in the trash, whole. Red: the picture is moved away after Cancel, and Delete is looked at before it is pressed."""
     from ..fixtures.uploads import submit
     scope = ctx._fixture_manager.scope
-    ctx.fixture('history-row')
+    other = ctx.fixture('history-row').row
     ctx.profile['windows'] = {**ctx.profile.get('windows', {}), LOCAL_QUESTION: {'title': '^Delete from this computer \u2014 put\\.gd$'}}
     listed = lambda row: row['id'] in [item['id'] for item in history._result(ctx.call('history.list', {'limit': 50}))['records']]
+    asks = lambda: bool(ctx.windows({'title': '^Delete from this computer'}))
 
     def by_menu():
         history._searched_row(ctx, button='right')
@@ -416,9 +421,11 @@ def delete_local(ctx):
         ctx.frame('before-' + way, window='history')
         ask()
         history._wait_window(ctx, LOCAL_QUESTION)
+        ctx.wait(lambda: ctx.accessible({'owned': True, 'visible': True, 'showing': True, 'name': '*' + row['name'] + '*from this computer*'}), 'the question names the file')
         ctx.frame('question-' + way, window=LOCAL_QUESTION)
         history._confirm_button(ctx, LOCAL_QUESTION, LOCAL_CANCEL)
-        ctx.wait(lambda: not ctx.windows({'title': '^Delete from this computer'}), 'the question closes')
+        ctx.wait(lambda: not asks(), 'the question closes')
+        time.sleep(2)    # whatever Cancel would wrongly delete is gone by then
         kept = 'after Cancel the item and its picture are as they were (' + way + ')'
 
         def untouched():
@@ -436,11 +443,17 @@ def delete_local(ctx):
             history._confirm_button(ctx, LOCAL_QUESTION, LOCAL_DELETE)
 
         def deleted():
-            state = lambda: (listed(row), _here_and_trash(ctx, item.path))
+            now = {}
+
+            def gone():
+                window = history._state(ctx)
+                now.update(History_lists_it=listed(row), the_files=_here_and_trash(ctx, item.path), rows_shown=window['rows'], the_question_is_open=asks())
+                return not window['busy'] and list(now.values()) == [False, {'here': None, 'trash': whole['here']}, 0, False]
             try:
-                ctx.wait(lambda: state() == (False, {'here': None, 'trash': whole['here']}), shows, timeout=5 if ctx.red else 20)
+                ctx.wait(gone, shows, timeout=5 if ctx.red and ctx.broken else 20)
             finally:
-                in_turn.found(ctx, History_lists_it=state()[0], the_files=state()[1])
+                in_turn.found(ctx, **now)
+            ctx.expect(listed(other), 'the item beside it is still in History')
         in_turn.act(ctx, delete, deleted, shows=shows, names=['history.delete-local'])
         ctx.frame('deleted-' + way, window='history')
     in_turn.end(ctx)
