@@ -77,7 +77,22 @@ def test_the_numbers_of_a_banner_count_when_two_ways_read_the_same(monkeypatch, 
     monkeypatch.setattr(notices.seen, 'screen', lambda ctx: SimpleNamespace(crop=lambda place: part))
     monkeypatch.setattr(notices, '_banner_places', lambda ctx, screen: ((0, 0, 10, 10),))
     monkeypatch.setattr(tray, '_dark_on_light', lambda image: ('light', image))
+    monkeypatch.setattr(notices, '_card', lambda part: None)
     monkeypatch.setattr(tray, '_ocr', lambda ctx, image, layout, uneven=False: [
         {'text': 'on the clipboard (%s)' % read[layout, uneven, isinstance(image, tuple)]}])
     monkeypatch.setattr(in_turn, 'picture', lambda ctx, label, image: None)
     assert notices._drawn(SimpleNamespace(note=lambda text: None), notices.SIZE) == size
+
+
+def test_a_banner_is_cut_out_of_the_wallpaper_beside_it():
+    """Hyprland on NixOS, 2026-12-31: "960 x 540 px" stood in the banner, and the reader found no such words beside the wallpaper's lines."""
+    from PIL import Image, ImageDraw
+    corner = Image.new('RGB', (520, 300), (38, 38, 38))
+    draw = ImageDraw.Draw(corner)
+    draw.line((0, 80, 70, 150, 110, 0), fill=(60, 60, 60), width=12)
+    draw.rectangle((0, 0, 519, 29), fill=(24, 24, 32))
+    assert notices._card(corner) is None
+    draw.rectangle((210, 40, 509, 104), fill=(40, 85, 119), outline=(68, 119, 153), width=2)
+    draw.rectangle((217, 66, 480, 78), fill='white')     # its words
+    card = notices._card(corner)
+    assert card.size == (296, 61) and card.getpixel((0, 0)) == (40, 85, 119)
