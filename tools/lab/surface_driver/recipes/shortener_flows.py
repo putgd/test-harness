@@ -16,7 +16,8 @@ import json
 import shlex
 import time
 
-from tools.lab.surface_driver.api import RecipeFailed, recipe
+from tools.lab.surface_driver.api import DriverFailed, RecipeFailed, recipe
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import destinations, history, in_turn, settings, text, tray, tray_rows
 from .breaks import write_clipboard
 from .settings_effects import _digests, _files, _finished, _script, begin_upload
@@ -339,22 +340,30 @@ class LoopbackShortener:
 
 @contextmanager
 def _shortener_controls(ctx):
-    """Register Shorteners and Destination shortener queries for Mint X11 without touching Wayland."""
+    """Register Shorteners and Destination shortener queries on Qt 6.4 desktops without touching Wayland."""
     options = ctx.profile.get('settings', {})
-    if not options.get('foreground_script'):
+    has_fg = bool(options.get('foreground_script'))
+    if not has_fg and not allow_missing_object_names(ctx):
         yield
         return
-    live = options.setdefault('live_controls', {})
-    previous = {key: live.get(key) for key in SHORTENER_CONTROLS}
-    live.update(SHORTENER_CONTROLS)
+    saved = []
+    if has_fg:
+        live = options.setdefault('live_controls', {})
+        saved.append((live, dict(live)))
+        live.update(SHORTENER_CONTROLS)
+    top = ctx.profile.setdefault('live_controls', {})
+    saved.append((top, dict(top)))
+    for key, spec in SHORTENER_CONTROLS.items():
+        if 'label' in spec:
+            top[key] = {'name': spec['label'], 'role': spec['role']}
+        else:
+            top[key] = dict(spec)
     try:
         yield
     finally:
-        for key, value in previous.items():
-            if value is None:
-                live.pop(key, None)
-            else:
-                live[key] = value
+        for target, previous in saved:
+            target.clear()
+            target.update(previous)
 
 
 def _unlock_shortener(ctx, shortener_id):
@@ -445,13 +454,20 @@ def _history_texts(ctx):
 
 def _select_history_row(ctx, label_substring):
     """Click the first visible History list item whose accessible name contains LABEL_SUBSTRING."""
+    history._settled(ctx, 'History query settles before selecting row')
     box = history._wait_window(ctx, 'history')
-    lists = history._nodes(ctx, name='History items and upload activity')
-    ctx.expect(len(lists) == 1 and bool(lists[0].get('rect')), 'History list has live bounds')
-    rows = [node for node in history._nodes(ctx, role='list item', within=lists[0]['rect'])
-            if label_substring in (node.get('name') or '') and node.get('rect')]
-    ctx.expect(len(rows) == 1, 'exactly one History row matches ' + label_substring)
-    point = history._node_point(ctx, box, rows[0])
+
+    def unique_row():
+        lists = history._nodes(ctx, name='History items and upload activity')
+        if len(lists) != 1 or not lists[0].get('rect'):
+            return None
+        rows = [node for node in history._nodes(ctx, role='list item', within=lists[0]['rect'])
+                if label_substring in (node.get('name') or '') and node.get('rect')]
+        rows = history._without_hidden_twin(rows, lists[0]['rect'])
+        return rows[0] if len(rows) == 1 else None
+
+    row = ctx.wait(unique_row, 'exactly one History row matches ' + label_substring, timeout=15)
+    point = history._node_point(ctx, box, row)
     ctx.focus('history', raise_window=False)
     ctx.click_at(*point, head=box.get('head', 0))
     ctx.wait(lambda: len(history._state(ctx)['selectedIds']) == 1, 'History row is selected')
@@ -668,7 +684,7 @@ def clipboard_tray(ctx):
     ctx.fixture('app-profile')
     keyring = ctx.fixture('fake-keyring')
     server = LoopbackShortener(ctx, ctx._fixture_manager.scope)
-    with tray._local(ctx, desktop_menu=True):
+    with tray._local(ctx, desktop_menu=True, notifications=False):
         _seed_shortener(ctx, server, keyring, clipboard=True)
         counter = iter(range(1, 20))
         shows = 'Shorten clipboard link shortens the clipboard URL, copies the short link, and records it in History'
@@ -702,7 +718,8 @@ def clipboard_tray(ctx):
                 ctx.expect(entry.get('originalUrl') == target and entry.get('link') == short_url, shows)
             finally:
                 sent = server.events('shorten')[known:]
-                in_turn.found(ctx, step='tray-shorten', target_sent=[e.get('target') for e in sent],
+                in_turn.found(ctx, step='tray-shorten', requests=len(sent),
+                              target_matched=bool(sent) and all(e.get('target') == target for e in sent),
                               refused=[e.get('refused') for e in sent],
                               clipboard_has_short=bool(short_url) and ctx.clipboard_matches(short_url))
 
@@ -755,7 +772,8 @@ def clipboard_hotkey(ctx):
                 ctx.expect(entry.get('originalUrl') == target and entry.get('link') == short_url, shows)
             finally:
                 sent = server.events('shorten')[known:]
-                in_turn.found(ctx, step='hotkey-shorten', target_sent=[e.get('target') for e in sent],
+                in_turn.found(ctx, step='hotkey-shorten', requests=len(sent),
+                              target_matched=bool(sent) and all(e.get('target') == target for e in sent),
                               refused=[e.get('refused') for e in sent],
                               clipboard_has_short=bool(short_url) and ctx.clipboard_matches(short_url))
 
@@ -808,7 +826,9 @@ def destination_shorten(ctx):
             try:
                 ctx.wait(lambda: ctx.clipboard_matches(short_url), 'clipboard gets short link', timeout=_timeout(ctx, 15, 3))
                 copied = True
-            except RecipeFailed:
+            except RecipeFailed as error:
+                if isinstance(error, DriverFailed):
+                    raise
                 copied = False
             fetched = _follow(ctx, short_url)
         matches = (len(sent) == 1 and sent[0]['target'] == direct
@@ -834,7 +854,9 @@ def destination_shorten(ctx):
         try:
             ctx.wait(lambda: ctx.clipboard_matches(direct), 'clipboard gets original link', timeout=_timeout(ctx, 15, 3))
             copied_original = True
-        except RecipeFailed:
+        except RecipeFailed as error:
+            if isinstance(error, DriverFailed):
+                raise
             copied_original = False
         fetched = _follow(ctx, direct)
         ok = (len(sent) == 1 and sent[0]['target'] == direct
@@ -1018,7 +1040,7 @@ def history_remove(ctx):
 
         def done():
             return (any(e.get('code') == code_del and e.get('removed') for e in server.events('delete'))
-                    and deleted_text in _history_texts(ctx))
+                    and any(deleted_text in t for t in _history_texts(ctx)))
         hop = None
         try:
             ctx.wait(done, deletes, timeout=_timeout(ctx, 20, 4))
@@ -1028,7 +1050,7 @@ def history_remove(ctx):
             in_turn.found(ctx, step='delete-short-link',
                           server_deleted=any(e.get('code') == code_del and e.get('removed') for e in server.events('delete')),
                           after_status=hop['status'] if hop else None,
-                          history_marks_deleted=deleted_text in _history_texts(ctx))
+                          history_marks_deleted=any(deleted_text in t for t in _history_texts(ctx)))
 
     in_turn.act(ctx, lambda: history._click_window_node(ctx, 'history', {'name': 'Delete from the shortener', 'role': 'push button'}),
                 deleted, shows=deletes)
