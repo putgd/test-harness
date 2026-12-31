@@ -9,7 +9,7 @@ from tools.lab.surface_driver.profiles import settings_alias
 from .breaks import write_clipboard
 
 
-SEARCH = -12    # wheel notches between two looks for a control: well under one screenful of the page
+SEARCH = -5     # wheel notches between two looks for a control: well under one screenful on GNOME and Plasma
 
 
 def controls(ctx, query, pid):

@@ -7,6 +7,13 @@
   "catalog_tolerance": 0.025,
   "notification_server": "plasmashell",
   "default_browser_kind": "firefox",
+  "file_manager": {
+    "process": "dolphin",
+    "command": [
+      "dolphin",
+      "--new-window"
+    ]
+  },
   "at_spi": {
     "available": true,
     "reason": ""
