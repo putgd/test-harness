@@ -610,8 +610,10 @@ def _menu_activity(ctx, unkept=False):
     """put.gd's record of what the tray host asked of its menu (ui.snapshot diagnostics.trayMenu).
     UNKEPT: None where Qt's own tray icon keeps no such record (Kubuntu on X11)."""
     menu = ctx.call('ui.snapshot')['diagnostics'].get('trayMenu')
-    if unkept and isinstance(menu, dict) and menu.get('native') is False:
-        return None
+    if isinstance(menu, dict) and menu.get('native') is False:
+        if unkept:
+            return None
+        ctx.blocked("put.gd uses Qt's own tray icon on this desktop, which keeps no record of its menu, so this check isn't possible here", 670)
     if not isinstance(menu, dict) or not isinstance(menu.get('rows'), list):
         ctx.blocked('the resident reports no tray menu activity (diagnostics.trayMenu); this build predates it', 670)
     return menu

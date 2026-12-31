@@ -256,6 +256,17 @@ class OmarchyReplacementMenu(unittest.TestCase):
             else:
                 self.assertEqual(events, ['capture', 'capture'])
 
+    def test_menu_activity_distinguishes_qt_fallback_from_older_builds(self):
+        def blocked(reason, issue=None):
+            raise RecipeBlocked(reason)
+        qt_ctx = SimpleNamespace(call=lambda method: {'diagnostics': {'trayMenu': {'native': False}}}, blocked=blocked)
+        self.assertIsNone(tray._menu_activity(qt_ctx, unkept=True))
+        with self.assertRaisesRegex(RecipeBlocked, "Qt's own tray icon"):
+            tray._menu_activity(qt_ctx)
+        old_ctx = SimpleNamespace(call=lambda method: {'diagnostics': {}}, blocked=blocked)
+        with self.assertRaisesRegex(RecipeBlocked, 'this build predates it'):
+            tray._menu_activity(old_ctx)
+
     def test_dismiss_drawn_menu_closes_omarchy_card_even_with_tooltip_overlap(self):
         from PIL import Image
         box = (1672, 28, 1908, 452)
