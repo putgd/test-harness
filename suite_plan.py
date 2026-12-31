@@ -37,7 +37,7 @@ REFERENCE_REQUIRED = frozenset((*editor_input.RECIPES, 'history.categories'))
 LOCAL_LANES = set("""
     agents albums area_to_bar capture_routes capture_style destination_cards destinations
     destinations_effects dialogs editor editor_text encrypt_buttons encrypt_files entries error_log
-    everyday history history_copy_delete history_view notices outcomes recognition recording
+    everyday history history_copy_delete history_view notices outcomes pins recognition recording
     recording_settings review scroll selector_owner selectors settings settings_pages shell_menus
     text tray
 """.split())
