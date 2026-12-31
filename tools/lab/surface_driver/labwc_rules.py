@@ -7,7 +7,7 @@ import json
 DIALOGS = {
     'putgd-ui': ('Add destination', 'Backdrop color', 'Cancel all uploads', "Can't delete from Proton Drive", 'Choose a ShareX custom uploader file',
                  'Choose a backdrop picture', 'Choose output folder', 'Choose the SSH key file', 'Choose the browser program', 'Clear error log',
-                 'Clear history records', 'Clear logs', 'Clear temporary files', 'Create diagnostics package', 'Custom color', 'Deletion technical details', 'Destination removed',
+                 'Clear history records', 'Clear logs', 'Clear temporary files', 'Create diagnostics package', 'Custom color', 'Delete from this computer', 'Deletion technical details', 'Destination removed',
                  'Discard album', 'Discard edits', 'Download the original?', 'Edit an image file', 'Error', 'Forget key', 'Gradient end color', 'Help', 'History preview storage', 'Import Google OAuth Client JSON',
                  'Import Service Account JSON', 'Import a ShareX custom uploader', 'Insert image', 'Make an album from images', 'New Dropbox folder',
                  'New Google Drive folder', 'New Proton folder', 'Preview: *', 'QR code: *', 'Reload settings from file', 'Remove destination', 'Remove from History only', 'Remove item', 'Remove items',
