@@ -494,6 +494,49 @@ class SettingsWithoutIds(unittest.TestCase):
         with patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04'):
             self.assertFalse(uses_alias())
 
+    def test_a_drop_down_without_an_entry_of_its_own_is_found_by_the_words_beside_it(self):
+        from tools.lab.surface_driver.profiles import settings_input
+        ctx = self.ctx
+        sharing = {'name': '*', 'role': 'combo box', 'label': 'Sharing', 'under': 'Capture output'}
+
+        def words(control='defaultCaptureSharing'):
+            options = settings_input(ctx, control)
+            return options['live_controls'][control] if options.get('foreground_script') else None      # without it click() doesn't ask for them
+
+        self.assertEqual(words(), sharing)
+        self.assertIsNone(words('archiveRoot'))             # a field has a name of its own
+        self.assertIsNone(words('annotationTool'))
+        with patch.dict(ctx.profile, settings={'live_controls': {'annotationTool': {'name': '*', 'role': 'combo box', 'label': 'Tool'}}}):
+            self.assertEqual(words('annotationTool')['label'], 'Tool')      # a recipe's own words count too
+        self.assertEqual(words('linkFormat')['label'], 'Link format')
+        with patch.object(ctx.recipe, 'name', 'settings_effects.capture_link_format'):
+            self.assertIsNone(words('linkFormat'))          # this recipe has its own entry
+        for change in (patch.object(ctx, 'package', 'appimage'), patch.dict(ctx.profile, desktop='kubuntu-kde-x11'),
+                       patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04')):
+            with change:
+                self.assertIsNone(words())
+
+    def test_both_ways_into_settings_find_such_a_drop_down(self):
+        from tools.lab.surface_driver.recipes import destinations, settings_input
+        ctx = self.ctx
+        ctx.click_at, ctx.scroll, ctx.frame, steps = Mock(), Mock(), Mock(), []
+        ctx.focus = lambda window, **_: steps.append('focus ' + window)
+        row = {'pid': 7, 'name': 'Automatic', 'role': 'combo box', 'enabled': True, 'rect': [300, 200, 90, 30]}
+        geometry = {'x': 0, 'y': 0, 'width': 800, 'height': 600, 'pid': 7, 'window_id': 9}
+        witness = {'pid': 7, 'active': 9, 'x': 330, 'y': 215}
+        ctx.shell = lambda script, **_: steps.append(script) or {'returncode': 0, 'stdout': json.dumps(witness)}
+        for click in (settings_input.click, destinations._click):
+            steps.clear()
+            with patch.object(settings_input, 'live_geometry', return_value=geometry), patch.object(settings_input.time, 'sleep'), \
+                    patch.object(settings_input, 'controls', return_value=[row]) as controls:
+                click(ctx, 'r2Jurisdiction')
+            self.assertEqual(controls.call_args.args[1]['label'], 'Jurisdiction')
+            # The driver's own way to the front comes first; the script after it only looks, and pushes no other program's window away.
+            self.assertEqual(steps[0], 'focus settings')
+            self.assertIn('getactivewindow', steps[1])
+            self.assertFalse([step for step in steps if 'windowactivate' in step or 'windowraise' in step])
+        self.assertEqual([call.args for call in ctx.click_at.call_args_list], [(330, 215)] * 2)
+
     def test_missing_owner_stops_before_the_walk(self):
         self.ctx._probe = Mock()
         for change in (dict(pid=None), dict(pid=0), dict(window_id=None)):
