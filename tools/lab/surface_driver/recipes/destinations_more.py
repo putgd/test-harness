@@ -10,11 +10,13 @@ from contextlib import contextmanager
 from copy import deepcopy
 import json
 import re
+import shlex
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 from tools.lab.surface_driver.api import RecipeBlocked, recipe
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import destinations as page, dialogs, history, in_turn, settings
 from .destinations import _choose, _click, _edit, _frame, _saved
 from .settings_effects import _digests, _files, _finished, _script
@@ -187,13 +189,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(payload).encode())
 
 server = Server(sys.argv[1])
-(Path(sys.argv[1]) / 'port').write_text(str(server.server_port))
+_port_tmp = Path(sys.argv[1]) / 'port.tmp'
+_port_tmp.write_text(str(server.server_port))
+os.replace(_port_tmp, Path(sys.argv[1]) / 'port')
 server.serve_forever()
 '''
 
 CATBOX_SERVER = MULTIPART_HELPERS + r'''
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import hashlib, json, sys, threading
+import hashlib, json, os, sys, threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -280,13 +284,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, url.encode())
 
 server = Server(sys.argv[1])
-(Path(sys.argv[1]) / 'port').write_text(str(server.server_port))
+_port_tmp = Path(sys.argv[1]) / 'port.tmp'
+_port_tmp.write_text(str(server.server_port))
+os.replace(_port_tmp, Path(sys.argv[1]) / 'port')
 server.serve_forever()
 '''
 
 UGUU_SERVER = MULTIPART_HELPERS + r'''
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import hashlib, json, sys, threading
+import hashlib, json, os, sys, threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -356,7 +362,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({'success': True, 'files': [{'name': file_part['filename'], 'url': url, 'size': file_part['size']}]}).encode())
 
 server = Server(sys.argv[1])
-(Path(sys.argv[1]) / 'port').write_text(str(server.server_port))
+_port_tmp = Path(sys.argv[1]) / 'port.tmp'
+_port_tmp.write_text(str(server.server_port))
+os.replace(_port_tmp, Path(sys.argv[1]) / 'port')
 server.serve_forever()
 '''
 
@@ -650,7 +658,9 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = handle_all
 
 server = Server(sys.argv[1])
-(Path(sys.argv[1]) / 'port').write_text(str(server.server_port))
+_port_tmp = Path(sys.argv[1]) / 'port.tmp'
+_port_tmp.write_text(str(server.server_port))
+os.replace(_port_tmp, Path(sys.argv[1]) / 'port')
 server.serve_forever()
 '''
 
@@ -658,23 +668,30 @@ server.serve_forever()
 @contextmanager
 def _controls(ctx, **aliases):
     """Register AT-SPI control aliases on Qt 6.4 desktops (where objectName is omitted) without altering Wayland profiles."""
-    needs_aliases = (ctx.profile.get('at_spi', {}).get('object_names') is False
-                     or bool(ctx.profile.get('settings', {}).get('foreground_script')))
-    if not needs_aliases:
+    has_fg = bool(ctx.profile.get('settings', {}).get('foreground_script'))
+    if not has_fg and not allow_missing_object_names(ctx):
         yield
         return
-    places = [ctx.profile.setdefault('live_controls', {})]
-    if isinstance(ctx.profile.get('settings', {}).get('live_controls'), dict):
-        places.append(ctx.profile['settings']['live_controls'])
-    before = [dict(place) for place in places]
+    saved = []
+    top = ctx.profile.setdefault('live_controls', {})
+    saved.append((top, dict(top)))
+    for key, spec in aliases.items():
+        if 'label' in spec:
+            accessible_name = spec.get('accessible_name') or spec['label']
+            top[key] = {'name': accessible_name, 'role': spec['role']}
+        else:
+            top[key] = dict(spec)
+    if has_fg:
+        settings_live = ctx.profile.setdefault('settings', {}).setdefault('live_controls', {})
+        saved.append((settings_live, dict(settings_live)))
+        for key, spec in aliases.items():
+            settings_live[key] = {k: v for k, v in spec.items() if k != 'accessible_name'}
     try:
-        for place in places:
-            place.update(aliases)
         yield
     finally:
-        for place, saved in zip(places, before):
+        for place, previous in saved:
             place.clear()
-            place.update(saved)
+            place.update(previous)
 
 
 @contextmanager
@@ -711,7 +728,7 @@ def _start_server(ctx, name, source, extra=None):
     scope.launch(['python3', '-u', root + '/server.py', root], name=name)
 
     def read_port():
-        reply = ctx.shell('cat ' + repr(root + '/port') + ' 2>/dev/null')
+        reply = ctx.shell('cat ' + shlex.quote(root + '/port') + ' 2>/dev/null')
         return int(reply['stdout'].strip()) if reply['returncode'] == 0 and reply['stdout'].strip().isdigit() else None
 
     port = ctx.wait(read_port, 'local loopback server ' + name + ' listens', timeout=15)
@@ -767,11 +784,11 @@ from pathlib import Path
 p = Path(PATH)
 s = p.lstat()
 assert p.resolve() == p and stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and not s.st_mode & 0o077
-print(json.dumps({'value': json.loads(p.read_text())[KEY]}))
+print(json.dumps({'secret': json.loads(p.read_text())[KEY]}))
 """.replace('PATH', repr(path)).replace('KEY', repr(key))
     reply = ctx.shell("python3 - <<'SD_SYNTHETIC_SECRET'\n" + script + "\nSD_SYNTHETIC_SECRET\n")
     ctx.expect(reply['returncode'] == 0, 'synthetic secret generated on target is readable')
-    return ctx.sensitive(json.loads(reply['stdout'])['value'])
+    return ctx.sensitive(json.loads(reply['stdout'])['secret'])
 
 
 def _edit_secret(ctx, control, value):
@@ -830,7 +847,11 @@ def _opened(ctx, url):
 def _pick_fallback_file(ctx, path, title, inspect=None):
     """Choose PATH in put.gd's fallback Qt file dialog with real pointer and keyboard input."""
     pattern = '^' + re.escape(title) + '$'
-    with _windows(ctx, putgdFileDialog={'title': pattern, 'accessible': {'role': 'file chooser', 'application': 'putgd*'}}):
+    existing = deepcopy(ctx.profile.get('windows', {}).get('putgdFileDialog') or {
+        'accessible': {'role': 'dialog', 'application': 'putgd*'},
+    })
+    existing['title'] = pattern
+    with _windows(ctx, putgdFileDialog=existing):
         if inspect:
             dialogs._ready(ctx, inspect, 'fallback', 'open')
         else:
@@ -961,7 +982,8 @@ with os.fdopen(os.open(sxcu_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
 
         def store():
             _click(ctx, 'storeCredentials')
-            ctx.wait(lambda: page._hint(ctx, identity).get('available'), 'put.gd stored the imported secrets')
+            ctx.wait(lambda: (h := page._hint(ctx, identity)).get('available') and not h.get('missingValues'),
+                     'put.gd stored the imported secrets')
 
         uploaded_shows = 'after storing the imported secrets, the upload sends the exact token, form field and file bytes and its link opens the file'
 
@@ -1071,7 +1093,8 @@ with os.fdopen(os.open(Path(PATH), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
         def store():
             _click(ctx, 'storeCredentials')
-            ctx.wait(lambda: page._hint(ctx, identity).get('available'), 'put.gd stored the custom header token')
+            ctx.wait(lambda: (h := page._hint(ctx, identity)).get('available') and not h.get('missingValues'),
+                     'put.gd stored the custom header token')
 
         sends_all = 'the upload sends the secret header, URL parameter, form field and file bytes and its link opens the file'
 
@@ -1141,7 +1164,7 @@ def gcs(ctx):
     label = 'GCS here'
     gcs_defaults = {
         'apiUrl': server.endpoint,
-        'bucket': '',
+        'bucket': 'initial-gcs-bucket',
         'objectPrefix': '',
         'linkMode': 'public',
         'linkValidityDays': 7,
@@ -1173,7 +1196,8 @@ def gcs(ctx):
 
         def store():
             _click(ctx, 'storeCredentials')
-            ctx.wait(lambda: page._hint(ctx, identity).get('available'), 'put.gd stored the GCS service account key')
+            ctx.wait(lambda: (h := page._hint(ctx, identity)).get('available') and not h.get('missingValues'),
+                     'put.gd stored the GCS service account key')
 
         public_shows = 'the GCS upload signs an RS256 token, lands in the typed bucket and folder, and its public link opens the file'
 
@@ -1317,7 +1341,8 @@ with os.fdopen(os.open(Path(PATH), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
         def store():
             _click(ctx, 'storeCredentials')
-            ctx.wait(lambda: page._hint(ctx, identity).get('available'), 'put.gd stored the Catbox userhash')
+            ctx.wait(lambda: 'userhash' in (page._hint(ctx, identity).get('storedValues') or ()),
+                     'put.gd stored the Catbox userhash')
 
         hash_shows = 'with userhash stored, Catbox upload sends the exact typed userhash and file bytes and its link opens the file'
 
@@ -1348,7 +1373,8 @@ with os.fdopen(os.open(Path(PATH), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 
         def clear_hash():
             _click(ctx, 'catboxClearUserhash')
-            ctx.wait(lambda: not page._hint(ctx, identity).get('available'), 'stored userhash cleared')
+            ctx.wait(lambda: 'userhash' not in (page._hint(ctx, identity).get('storedValues') or ()),
+                     'stored userhash cleared')
 
         def check_cleared():
             path, _ = _new_file(ctx, 'png')
@@ -1500,7 +1526,7 @@ def other_uploads(ctx):
     }
     _open_profiles(ctx, [images_only, other_files], select=0)
     aliases = {
-        'otherUploads': {'name': '*', 'role': 'combo box', 'label': 'Go to'},
+        'otherUploads': {'name': '*', 'role': 'combo box', 'label': 'Go to', 'accessible_name': 'Other uploads go to'},
     }
 
     with _controls(ctx, **aliases):
