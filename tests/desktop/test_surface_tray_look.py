@@ -725,14 +725,17 @@ class RecordingStoppedBanner(unittest.TestCase):
             tray.recording_stopped(self.ctx)
 
     def test_other_profiles_keep_their_own_placement(self):
+        self.ctx._probe.return_value = {'windows': []}
         for session, server, kind in [('wayland', 'gnome-shell', 'gnome-lab-witness'),
+                                      ('wayland', 'plasmashell', 'kwin-script'),
                                       ('x11', 'cinnamon', None), ('wayland', 'mako', 'hyprctl')]:
             with self.subTest(server=server), patch.object(tray, '_drawn_notice') as drawn:
                 self.ctx.profile.update(session=session, notification_server=server, compositor={'kind': kind})
                 self.scene.command.reset_mock()
                 tray.recording_stopped(self.ctx)
                 drawn.assert_called_once()
-                self.assertEqual(self.scene.command.call_args_list, [call('raise')] + ([call('small')] if server != 'cinnamon' else []))
+                expected = [call('raise')] + ([call('maximized')] if server == 'plasmashell' else [call('small')] if server != 'cinnamon' else [])
+                self.assertEqual(self.scene.command.call_args_list, expected)
         self.ctx.windows.assert_not_called()
         self.working.assert_not_called()
 

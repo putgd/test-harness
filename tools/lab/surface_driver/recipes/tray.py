@@ -3382,7 +3382,11 @@ def recording_stopped(ctx):
         recording = recordings.started(scope, scene, watched=_windowed_stop_pattern(ctx, scene))
     else:
         recording = recordings.started(scope, scene)
-    if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl' or not windowed and ctx.profile.get('notification_server') == 'gnome-shell':
+    if _plasma(ctx):
+        # Plasma 6.8+ holds banners back (Do Not Disturb) while a full-screen window exists, even behind the review.
+        # Maximized exits full-screen while keeping the moving bars over the center recording region.
+        scene.command('maximized')
+    elif (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl' or not windowed and ctx.profile.get('notification_server') == 'gnome-shell':
         # Hyprland gives the review the place of a full-screen window that it covers, and a full-screen window covers the banners.
         # GNOME holds banners back for as long as there is one, even behind the review (Ubuntu, 2026-12-31).
         scene.command('small')
