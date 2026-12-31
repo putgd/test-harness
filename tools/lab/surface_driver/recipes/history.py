@@ -30,7 +30,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import quote
 
 from tools.lab.map_suite.proof import proves
-from tools.lab.surface_driver import seen
+from tools.lab.surface_driver import seen, typed
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure, recipe
 from tools.lab.surface_driver.probe import WINDOW_ROLES, normalize_role
 from tools.lab.surface_driver.profiles import allow_missing_object_names
@@ -126,14 +126,14 @@ def _distinct_text(ctx, row):
 
 def _search(ctx, text):
     ctx.click('historySearch', window='history')
-    ctx.keys('Ctrl+A')
+    applied = 'search is applied by real input'
     if text:
-        ctx.type_text(text)
+        typed.replace(ctx, text, lambda: _state(ctx)['query']['search'], 'Return', what=applied)
     else:
+        ctx.keys('Ctrl+A')
         ctx.keys('Backspace')
-    ctx.keys('Return')
-    ctx.wait(lambda: not _state(ctx)['busy'] and _state(ctx)['query']['search'] == text,
-             'search is applied by real input')
+        ctx.keys('Return')
+    ctx.wait(lambda: not _state(ctx)['busy'] and _state(ctx)['query']['search'] == text, applied)
 
 
 def _focus_items(ctx):
