@@ -2864,7 +2864,10 @@ def geometry(query):
                 raise RuntimeError('native selector output geometry is unavailable')
         found = x11_windows(query)
         if query.get('accessible'):
-            nodes = accessible({'owned':True, 'visible':True, **query['accessible']})
+            wanted = {'owned':True, 'visible':True, **query['accessible']}
+            nodes = accessible(wanted)
+            if not nodes and wanted.get('role') == 'dialog':
+                nodes = accessible({**wanted, 'role': 'alert'})     # what newer Qt calls a message box
             if query.get('no_buttons'):
                 # Nor is the choice of a list on a page of Settings, "Default action: Capture region" (Mint, 2026-12-23).
                 nodes = [n for n in nodes if n.get('role') not in ('push button', 'button', 'combo box', 'list item', 'menu item',
