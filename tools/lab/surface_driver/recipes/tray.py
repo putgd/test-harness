@@ -1094,6 +1094,11 @@ def _watch_for_menu(ctx, front=None):
         ctx.click_drawn(x, y, head, lambda image: True, button=None)
     icon = _icon(ctx)
     if icon.get('by_pixels'):
+        if (_profile(ctx).get('pixels') or {}).get('reveal') == 'omarchy-pin' and getattr(ctx, '_try_clear_screen', None):
+            # A banner in the top-right corner ("File manager menu", "clearing the screen") sits over
+            # the Quickshell tray card; if it leaves after menu.before is taken, the submenu diff fails.
+            ctx._try_clear_screen()
+            time.sleep(.4)
         menu = ctx._tray_drawn = Menu(ctx)
         before, (panel, _) = menu.before, icon['by_pixels']
         def box_on(image):

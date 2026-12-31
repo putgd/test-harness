@@ -11,7 +11,9 @@ from tools.lab import desktop_lock
 from ..api import RecipeBlocked
 
 RECIPE = 'keyring.locked_keyring'
-HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland')
+HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland',
+                    'neon-kde-wayland', 'nixos-hyprland-wayland')
+NIX_KEYRING = re.compile(r'^/nix/store/[0-9a-z]{32}-gnome-keyring-[^/]+/bin/\.?gnome-keyring-daemon(?:-wrapped)?$')
 HOME = Path('/home/lab')
 BUS = 'unix:path=/run/user/1000/bus'
 MARK = '/etc/putgd/version-count-off'
@@ -197,6 +199,10 @@ def check_profile(ctx, profile=None):
                 'the desktop hotkey must use only the made-up account')
 
 
+def _is_gnome_keyring(exe):
+    return exe == Path('/usr/bin/gnome-keyring-daemon') or bool(NIX_KEYRING.fullmatch(str(exe)))
+
+
 class _Service:
     """Pin the GNOME service and verify its owner on each request."""
 
@@ -215,7 +221,7 @@ class _Service:
         pid = self.bus_query('GetConnectionUnixProcessID', self.owner)
         process = Path('/proc') / str(pid)
         try:
-            require(process.stat().st_uid == os.getuid() and process.joinpath('exe').readlink() == Path('/usr/bin/gnome-keyring-daemon'),
+            require(process.stat().st_uid == os.getuid() and _is_gnome_keyring(process.joinpath('exe').readlink()),
                     'expected GNOME Secret Service running as the lab user')
         except OSError:
             raise RecipeBlocked('cannot verify the GNOME Secret Service') from None
@@ -259,7 +265,7 @@ def history_login(ctx, keyring):
     require(ctx.recipe.name == 'history.categories' and ctx.target._created_root and keyring.bus_name.startswith(':')
             and scope._environment.get('SECRET_SERVICE_BUS_NAME') == keyring.bus_name
             and scope._environment.get('QTKEYCHAIN_BACKEND') == 'libsecret', 'expected the private keyring backend')
-    service = _Service(scope)
+    service = _Service(scope, activate=True)
     require(service.owner != keyring.bus_name, 'the fixture must have a separate Secret Service')
     require(service.call(keyring.bus_name, ROOT, SERVICE, 'ReadAlias', '(s)', 'default') == (keyring.collection,),
             'the private default must be the fixture collection')
