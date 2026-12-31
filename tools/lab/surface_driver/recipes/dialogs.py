@@ -102,21 +102,20 @@ def _chooser_seen(ctx, title, portal=None):
 def _take_the_keyboard(ctx, spec):
     """Budgie 10.9 on X11 opens the desktop's file window in front of its program but leaves the keyboard with the program, for any
     program: three of three times for one that isn't put.gd (2026-12-31). A person clicks on the file window first, here in the middle of
-    the bar along its bottom, where nothing is. X11 counts GTK's shadow, some 30 pixels, as part of the window."""
-    def listed():
-        windows = ctx.windows(spec)
-        return windows[0] if len(windows) == 1 else None
+    the bar along its bottom, where nothing is. X11 counts GTK's shadow, some 30 pixels, as part of the window.
+    A click also raises a window, so there is none unless the one of this request lies in full view in front of its program."""
+    unfocused = dict(spec, x11_portal=dict(spec['x11_portal'], unfocused=True))
     try:
-        ctx.wait(listed, "the desktop's file window opens")
+        ctx.wait(lambda: ctx.windows(spec) or ctx.windows(unfocused), "the desktop's file window opens")
     except Stopped:
         raise
     except RecipeFailed:
         return      # the look that follows says what is missing
     time.sleep(2)
-    window = listed()
-    if window and not window['states']['active']:
+    windows = ctx.windows(unfocused)
+    if windows:
         ctx.note('the desktop left the keyboard with put.gd: a click on its file window')
-        ctx.click_drawn(window['x'] + window['width'] // 2, window['y'] + window['height'] - 50, 0, lambda image: True)
+        ctx.click_drawn(*windows[0]['click'], 0, lambda image: ctx.windows(unfocused) == windows)
 
 
 def _ready(ctx, inspect, backend, mode):
@@ -141,9 +140,9 @@ def _ready(ctx, inspect, backend, mode):
                 parent = re.fullmatch(r'x11:([0-9a-fA-F]+)', state.get('parentWindow') or '')
                 if not parent or not int(parent[1], 16):
                     ctx.blocked('The portal request has no X11 parent window')
-                if service == 'gtk':
-                    _take_the_keyboard(ctx, dict(spec))
                 spec['x11_portal'] = dict(service=service, parent=str(int(parent[1], 16)), title=state['title'])
+                if service == 'gtk':
+                    _take_the_keyboard(ctx, spec)
 
         def drawn():
             current = inspect()

@@ -18,7 +18,7 @@ import time
 from pathlib import PurePosixPath
 
 from tools.lab.surface_driver import review_input
-from tools.lab.surface_driver.api import RecipeFailed, beside_the_failure
+from tools.lab.surface_driver.api import RecipeFailed, Stopped, beside_the_failure
 from tools.lab.surface_driver.clips import RATE, Picture
 from tools.lab.surface_driver.fixtures.recordings import grade, on_disk, recording, take
 from tools.lab.surface_driver.profiles import allow_missing_object_names
@@ -2245,6 +2245,8 @@ def window_close(ctx):
             back = lambda **options: ctx.wait(lambda: _on_screen_again(ctx), 'it can be brought back', **options)
             try:
                 back(**({'timeout': 5} if ctx.desktop.startswith('debian-kde') or ctx.desktop == 'kubuntu-kde-x11' else {}))
+            except Stopped:
+                raise
             except RecipeFailed:
                 if ctx.desktop == 'kubuntu-kde-x11':
                     # KWin turns down any program that asks by itself. A person presses the shortcut for Record screen, and KWin is told so.

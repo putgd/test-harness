@@ -2812,7 +2812,8 @@ def x11_windows(query):
 
 
 def x11_portal_windows(found, request):
-    """Wait for the desktop to focus its own chooser. Never activate it over another client."""
+    """Wait for the desktop to focus its own chooser. Never activate it over another client.
+    UNFOCUSED: the chooser that lies in full view in front of its program while that still has the keyboard, and where to CLICK on it."""
     if len(found) != 1:
         return []
     window, parent = found[0], request['parent']
@@ -2820,7 +2821,7 @@ def x11_portal_windows(found, request):
     if 'pin' in request and request['pin'] != [pid, wid]:
         raise RuntimeError('The X11 portal window changed before input')
     if (not _real_pid(pid) or window['name'] != request['title'] or window['override_redirect']
-            or window['states']['minimized'] or not window['states']['active']):
+            or window['states']['minimized'] or window['states']['active'] == bool(request.get('unfocused'))):
         return []
     transient = run('xprop', '-id', wid, 'WM_TRANSIENT_FOR')
     link = re.fullmatch(r'WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)', transient)
@@ -2844,6 +2845,12 @@ def x11_portal_windows(found, request):
         if request.get('why'):      # asked once the check has given up
             raise RuntimeError('screen readers get %s and X11 %s; in front: %s; the keyboard is with window %s' % (
                 [(n['role'], n.get('rect')) for n in nodes], [window[k] for k in ('x', 'y', 'width', 'height')], front, x11_focus_owner()))
+        if front and request.get('unfocused'):
+            stack, click = front['stacking'], [window['x'] + window['width'] // 2, window['y'] + window['height'] - 50]
+            # Nothing above it touches it: what is named otherwise is the window with the keyboard.
+            clear = (front['active'] == parent and parent in stack and wid in stack and stack.index(parent) < stack.index(wid)
+                     and front['obscuring_window_id'] in (None, parent) and wid in x11_hit(click)['path'])
+            return [dict(window, click=click)] if clear else []
         if not (front and front['ok']):
             return []
     return [window]

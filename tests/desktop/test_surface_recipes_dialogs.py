@@ -185,7 +185,7 @@ def test_kubuntu_resolves_the_controls_that_open_the_two_choosers():
 def portal_x11(tmp_path, monkeypatch):
     """A desktop chooser above the private editor. The first poll still sees the parent active."""
     x = SimpleNamespace(active='10', focus='20', stack='0xa, 0x14', pid=8, parent='0xa', owner=7,
-                        ids='20', cover=False, drawn=1, mapped=True, service='gtk', beside=())
+                        ids='20', cover=False, drawn=1, mapped=True, service='gtk', beside=(), hit='20')
     state = dict(open=True, backend='portal', title='Save a copy — put.gd', mode='save', parentWindow='x11:a')
 
     def search(args, **kwargs):
@@ -218,6 +218,7 @@ def portal_x11(tmp_path, monkeypatch):
     monkeypatch.setattr(probe, 'xwininfo', lambda wid: dict(x=5, y=5, width=90, height=90, viewable=x.mapped, override_redirect=False))
     monkeypatch.setattr(probe, 'x11_focus_owner', lambda: x.focus)
     monkeypatch.setattr(probe, 'x11_ancestors', lambda wid: [wid])
+    monkeypatch.setattr(probe, 'x11_hit', lambda point: dict(path=['1', x.hit]))
     monkeypatch.setattr(dialogs.time, 'sleep', lambda seconds: None)
 
     def context(desktop='ubuntu-budgie-x11', recipe='dialogs.editor_save_copy_portal'):
@@ -311,17 +312,47 @@ def test_no_input_without_one_drawn_active_focused_chooser(portal_x11, change):
         dialogs._ready(ctx, lambda: state, 'portal', 'save')
     assert ctx._current_window is None
     ctx.target.key.assert_not_called()
+    assert ctx.click_drawn.called == (change == dict(active='10'))      # Budgie: in full view, with the keyboard still in put.gd
 
 
-@pytest.mark.parametrize('change', [dict(parent='0xb'), dict(parent=''), dict(owner=9), dict(pid=9)])
-def test_a_matching_title_cannot_authorize_another_parent_or_backend(portal_x11, change):
+@pytest.mark.parametrize('change', [dict(drawn=0), dict(mapped=False), dict(stack='0xa'), dict(stack='0x14, 0xa'), dict(ids='20 21'),
+                                    dict(cover=True, stack='0xa, 0x14, 0x15'), dict(active='30'), dict(hit='30')])
+def test_no_click_on_a_file_window_that_is_not_in_full_view_before_its_program(portal_x11, change):
     x, state, context = portal_x11
-    x.active = '20'
+    vars(x).update(change)
+    ctx = context()
+    wait = ctx.wait
+    ctx.wait = lambda look, what, **kwargs: wait(look, what, timeout=0)
+    with pytest.raises(RecipeFailed, match='accessible and drawn'):
+        dialogs._ready(ctx, lambda: state, 'portal', 'save')
+    ctx.click_drawn.assert_not_called()
+
+
+def test_the_file_window_is_looked_at_once_more_right_before_the_click(portal_x11):
+    x, state, context = portal_x11
+    ctx, still = context(), []
+
+    def click(px, py, head, there):
+        still.append(there(None))
+        x.hit = '30'        # something else came up there
+        still.append(there(None))
+        x.active = '20'
+    ctx.click_drawn = click
+    dialogs._ready(ctx, lambda: state, 'portal', 'save')
+    assert still == [True, False]
+
+
+@pytest.mark.parametrize('active', ['10', '20'])
+@pytest.mark.parametrize('change', [dict(parent='0xb'), dict(parent=''), dict(owner=9), dict(pid=9)])
+def test_a_matching_title_cannot_authorize_another_parent_or_backend(portal_x11, change, active):
+    x, state, context = portal_x11
+    x.active = active
     vars(x).update(change)
     ctx = context()
     with pytest.raises(RuntimeError, match='does not belong'):
         dialogs._ready(ctx, lambda: state, 'portal', 'save')
     assert ctx._current_window is None
+    ctx.click_drawn.assert_not_called()
 
 
 @pytest.mark.parametrize('change', [dict(parentWindow='x11:b'), dict(open=False), dict(operationId='another')])
