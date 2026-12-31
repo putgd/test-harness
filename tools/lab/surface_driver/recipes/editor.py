@@ -2744,18 +2744,17 @@ def save_feedback(ctx):
                 with _pictured(ctx, 'editor.save-feedback', words, label):
                     ctx.expect(holds(), words)
             return seen
-        def stay():
-            """The banner goes after six seconds, less than a slow machine needs here, but not from under the pointer."""
-            ctx.wait(banner, 'the banner after saving')
-            where, owner = ctx.accessible({'owned':True,'name':'Show in folder','visible':True,'showing':True}), ctx.geometry('editor')
-            x, y, w, h = where[0]['rect'] if where else banner()['rect']
+        def save_and_stay(path, words):
+            """The banner goes after six seconds, but not from under the pointer. So all that can be known before is asked before, and
+            the banner is read once: a slow machine needs seconds for each."""
+            owner = ctx.geometry('editor')
+            ctx.expect(_result(ctx.call('editor.saveCopy',{'id':op,'path':path}))['saved'], words)
+            button = lambda: next(iter(ctx.accessible({'owned':True,'name':'Show in folder','visible':True,'showing':True})), None)
+            x, y, w, h = ctx.wait(lambda: button() or banner(), 'the banner after saving')['rect']
             scale = owner.get('scale', 1)
             ctx.hover(round((x - 24 - owner.get('screen_x', 0)) * scale), round((y + h / 2 - owner.get('screen_y', 0)) * scale), head=owner.get('head', 0))
-        def save_first():
-            ctx.expect(_result(ctx.call('editor.saveCopy',{'id':op,'path':path}))['saved'],'private copy fixture saved')
-            stay()
         path=_copy_path(ctx)
-        _each(ctx, save_first,
+        _each(ctx, lambda: save_and_stay(path, 'private copy fixture saved'),
               says('current saved copy banner appears', 'banner', lambda: view()['saveFeedbackVisible'] and view()['lastSave']['current'] and banner()))
         _frame(ctx,'saved','27-editor-saved')
         def copy_path():
@@ -2799,8 +2798,7 @@ def save_feedback(ctx):
         ctx.wait(lambda: not dialog()['open'],'recovery chooser cancelled')
         _frame(ctx,'after','28-editor-save-failed')
         copy = _copy_path(ctx)
-        ctx.expect(_result(ctx.call('editor.saveCopy',{'id':op,'path':copy}))['saved'],'another copy is saved')
-        stay()
+        save_and_stay(copy, 'another copy is saved')
         show = lambda: ctx.click('text:Show in folder',window='editor')
         if (ctx.profile.get('compositor') or {}).get('kind') != 'hyprctl':
             from tools.lab.surface_driver.recipes.settings_folders import Folder
