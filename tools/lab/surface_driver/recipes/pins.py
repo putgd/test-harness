@@ -175,6 +175,9 @@ class _Canvas:
         time.sleep(.25)
 
     def up(self):
+        # Omarchy keeps put.gd's own banners in the corner, over this window and over History's Close button.
+        if text._hyprland(self.ctx):
+            self.ctx.clear_screen()
         self.serial += 1
         self._send(do='raise')
         self.ctx.wait(lambda: self._drawn(self.serial), 'pin backdrop raised', timeout=10)
@@ -483,6 +486,8 @@ def _close_history(ctx):
     title = ctx.profile['window_titles']['history']
     if not ctx.windows({'title': title}):
         return
+    if text._hyprland(ctx):
+        ctx.clear_screen()
     box = history._wait_window(ctx, 'history')
     has_close = ctx.accessible({'role': 'push button', 'name': 'Close window', 'pid': box['pid'],
                                 'owned': True, 'visible': True, 'showing': True})
@@ -508,6 +513,8 @@ def _pick_copy_text_menu(ctx, label):
         ctx.wait(lambda: places.append({k: v for k, v in ctx.geometry('history').items() if k in ('x', 'y', 'width', 'height')})
                  or len(places) > 1 and places[-1] == places[-2],
                  "put.gd's window keeps its place", interval=.3)
+    if text._hyprland(ctx):
+        ctx.clear_screen()
     box, _, point = history._window_node(ctx, 'history', {'name': 'Copy text from region'})
     if _pins(ctx):
         _click_beside_pins(ctx, box, point, button='right')

@@ -811,9 +811,25 @@ def _by(ctx, right, seconds):
     return bool(there)
 
 
+def _test_ended(ctx):
+    """Wait until put.gd's connection test is over: its button can be pressed again.
+
+    Test upload and link sends two files, first a test file and then a page that shows whether encrypted links work here.
+    The rail can say Connected, and the first file can be gone again, while the second one is still on the server."""
+    known = ctx.profile.get('live_controls', {}).get('testDestination') or {}
+    names = {known.get('name') or 'Test upload and link', 'Test upload and link', 'Test connection'}
+
+    def ready():
+        rows = [row for name in names for row in ctx.accessible({'owned': True, 'role': 'push button', 'name': name})]
+        return bool(rows) and all(row['enabled'] for row in rows)
+    ctx.wait(ready, 'the connection test ends', timeout=90)
+
+
 def _connected(ctx, label):
-    """Press Test connection / Test upload and link and wait until the rail says Connected."""
+    """Press Test connection / Test upload and link and wait until the test is over and the rail says Connected."""
     _click(ctx, 'testDestination')
+    time.sleep(1)       # the button goes grey as the test starts
+    _test_ended(ctx)
     ctx.wait(lambda: len(ctx.accessible({'owned': True, 'role': 'list item', 'name': label + '\nConnected',
                                          'visible': True, 'showing': True})) == 1,
              'the list says Connected', timeout=45)
@@ -1181,8 +1197,11 @@ with os.fdopen(os.open(Path(PATH), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                      'Test upload and link uploads and fetches a synthetic test file', timeout=45)
             deleted = _by(ctx, lambda: any(e['method'] == 'GET' and e['path'].startswith('/delete/') and e.get('deleted')
                                            for e in server.state()['events'][before_events:]), 15)
+            _test_ended(ctx)
             left = sorted(set(server.state()['files']) - before_files)
-            in_turn.found(ctx, deletion_url_called=deleted, leftover_test_files=len(left))
+            sent = [e for e in server.state()['events'][before_events:] if e['method'] == 'POST']
+            removed = [e for e in server.state()['events'][before_events:] if e['method'] == 'GET' and e.get('deleted')]
+            in_turn.found(ctx, deletion_url_called=deleted, leftover_test_files=len(left), test_files_sent=len(sent), test_files_deleted=len(removed))
             ctx.expect(deleted and not left, deletes_test)
 
         no_delete = deepcopy(settings.get(ctx)['document']['profiles'])
@@ -1258,7 +1277,7 @@ def gcs(ctx):
                            and uploads[0]['name'].startswith('captures/sub/')
                            and uploads[0]['sha256'] == digest)
             ok = res['ok'] and right_place and fetched['status'] == 200 and fetched['sha256'] == digest
-            in_turn.found(ctx, upload_ok=res['ok'], right_bucket_and_folder=right_place,
+            in_turn.found(ctx, upload_ok=res['ok'], right_bucket_and_folder=right_place, uploads_seen=len(uploads),
                           link_opens_exact_file=fetched['status'] == 200 and fetched['sha256'] == digest)
             ctx.expect(ok, public_shows)
 
