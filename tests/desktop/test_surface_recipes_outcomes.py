@@ -67,6 +67,13 @@ class SettledPattern(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(self.settled(self.screen(), now))
 
+    def test_a_capture_must_be_the_screen_pixel_by_pixel(self):
+        rect, screen = (40, 30, 90, 60), self.screen()
+        ctx = SimpleNamespace(target=SimpleNamespace(capture_image=lambda: screen), note=Mock())
+        shows = lambda actual: outcomes.shows_pattern(ctx, actual, SimpleNamespace(rect=self.RECT), self.screen(edge=183), rect)
+        self.assertTrue(shows(screen.crop(rect)))
+        self.assertFalse(shows(self.screen(edge=190).crop(rect)))       # neither the first picture nor the screen of now
+
 
 class FileManagerUpload(unittest.TestCase):
     TSV = ('level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'

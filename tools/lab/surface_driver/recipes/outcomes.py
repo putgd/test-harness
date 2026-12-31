@@ -275,7 +275,7 @@ def _settled(ctx, scene, before):
     """The frozen pattern as the screen shows it now, if it is BEFORE but for the last step of its window's opening.
 
     KWin grows a new window to its size. Once BEFORE was taken one step too early: 0.01 % too small, so that every edge was
-    mixed with a little of the color beside it, by 12 of 255 at most (Kubuntu, #137). Nothing else may differ from BEFORE."""
+    mixed with a little of the color beside it, by 12 of 255 at most (Kubuntu, #137). Nothing may differ from BEFORE by more than 16."""
     now = ctx.target.capture_image()
     _, ImageChops, _ = image_modules()
     if now.size != before.size or not pattern_visible(now, scene.rect):
@@ -283,6 +283,15 @@ def _settled(ctx, scene, before):
     most = max(high for _, high in ImageChops.difference(now.convert('RGB'), before.convert('RGB')).getextrema())
     ctx.note('the frozen pattern on the screen changed by %d of 255 since its first picture' % most)
     return now if most <= 16 else None
+
+
+def shows_pattern(ctx, actual, scene, before, rect=None):
+    """Whether ACTUAL is the frozen pattern, or its part RECT, pixel by pixel: as in BEFORE, or as the screen shows it now."""
+    part = lambda image: image.crop(rect) if rect else image
+    if pixels_equal(actual, part(before)):
+        return True
+    now = _settled(ctx, scene, before)
+    return now is not None and pixels_equal(actual, part(now))
 
 
 def _capture(ctx, scope, service, kind):
@@ -295,8 +304,8 @@ def _capture(ctx, scope, service, kind):
             rect = (x + 20, y + 20, x + w - 20, y + h - 20)
             oid = selectors._open_region(ctx, accessible=False)
             ctx.drag(rect[:2], rect[2:])
-            expected = oracle.crop(rect)
         else:
+            rect = None
             # The active fullscreen pattern is the exact window/monitor oracle.
             ctx.focus('outcome-pattern', raise_window=False)
             ctx.click_at(scene.rect[0] + 10, scene.rect[1] + 10)
@@ -309,16 +318,12 @@ def _capture(ctx, scope, service, kind):
             fresh = ctx.wait(lambda: [o for o in ctx.call('operation.recent')['operations'] if o['id'] not in before], 'shortcut capture accepted')
             ctx.expect(len(fresh) == 1, 'shortcut created exactly one operation')
             oid = fresh[0]['id']
-            expected = oracle
         detail, data = _complete(scope, service, oid)
         if kind == 'region':
             _auto_copy(ctx, scope, detail)
     Image, _, _ = image_modules()
     actual = Image.open(io.BytesIO(data))
-    if not pixels_equal(actual, expected):
-        now = _settled(ctx, scene, oracle)
-        expected = expected if now is None else now.crop(rect) if kind == 'region' else now
-    ctx.expect(pixels_equal(actual, expected), kind + ' pixels equal independent frozen pattern (tolerance=0)')
+    ctx.expect(shows_pattern(ctx, actual, scene, oracle, rect), kind + ' pixels equal independent frozen pattern (tolerance=0)')
     if kind == 'region' and ctx.out.name.startswith('region_upload-'):
         _scene_proof(ctx, data, pixelOracle=True)
     ctx.note('pixel oracle: ' + str(actual.size) + ', tolerance=0')
