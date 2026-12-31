@@ -152,13 +152,15 @@ def new_interpreter(name, query):
 # desktop, so there is no earlier answer, cache or connection a reading could inherit. nothing_open() checks before each
 # split that it holds no connection and no thread. If it ever does, readings start an interpreter each, as they did before.
 def nothing_open(channel):
-    held = {int(fd) for fd in os.listdir('/proc/self/fd')}
-    for fd in list(held):
+    held = {}
+    for fd in os.listdir('/proc/self/fd'):
         try:
-            os.fstat(fd)
+            held[int(fd)] = os.path.basename(os.readlink('/proc/self/fd/' + fd))
         except OSError:
-            held.discard(fd)    # the listing's own
-    return held == {0, 1, 2, channel.fileno()} and len(os.listdir('/proc/self/task')) == 1
+            pass    # the listing's own
+    more = [name for fd, name in held.items() if fd not in (0, 1, 2, channel.fileno())]
+    # ctypes may keep the file of its own library open (Ubuntu 26.04). That is no connection.
+    return all(name.startswith('libffi.so') for name in more) and len(os.listdir('/proc/self/task')) == 1
 def split_off(code, channel):
     said = [os.memfd_create(name) for name in ('stdout', 'stderr')]
     child = os.fork()
@@ -191,7 +193,13 @@ def be_the_starter(channel):
     with open(os.devnull, 'r+b', buffering=0) as nothing:
         os.dup2(nothing.fileno(), 0)    # the requests and the replies are the server's alone
         os.dup2(nothing.fileno(), 1)
-    for module in ('dbus', 'dbus.bus', 'dbus.service', 'dbus.mainloop.glib', 'gi.repository.GLib', 'pyatspi'):
+    try:
+        import gi
+        gi.require_version('Atspi', '2.0')
+    except (ImportError, ValueError):
+        pass
+    # Not pyatspi: it starts libatspi as it is loaded, and that belongs to each reading. The library itself opens nothing.
+    for module in ('dbus', 'dbus.bus', 'dbus.service', 'dbus.mainloop.glib', 'gi.repository.GLib', 'gi.repository.Atspi'):
         try:
             importlib.import_module(module)
         except (ImportError, ValueError):

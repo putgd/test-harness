@@ -1108,11 +1108,16 @@ accessible = tray = who
 
     def test_a_starter_that_holds_a_connection_or_a_thread_splits_nothing_off(self):
         # Only the starter imports by this name, so this is a library that opens something as it is loaded.
-        for opens in ('held.append(socket.socket())', 'threading.Thread(target=time.sleep, args=(60,), daemon=True).start()'):
-            with self.subTest(opens=opens):
-                ask, _ = self.server(self.SOURCE + 'import importlib, socket, threading, time\nheld = []\n'
-                                     'def load(name):\n    ' + opens + '\nimportlib.import_module = load\n')
-                self.assertEqual([ask()[1], ask()[1]], [['-'], ['-']])      # an interpreter each
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('libffi.so.8', 'other'):
+                Path(folder, name).touch()
+            for opens, each in (('held.append(socket.socket())', '-'), ('held.append(os.eventfd(0))', '-'), ('held.append(open("%s/other"))' % folder, '-'),
+                                ('threading.Thread(target=time.sleep, args=(60,), daemon=True).start()', '-'),
+                                ('held.append(open("%s/libffi.so.8"))' % folder, '-c'), ('import ctypes', '-c')):     # ctypes' own library is neither
+                with self.subTest(opens=opens):
+                    ask, _ = self.server(self.SOURCE + 'import importlib, socket, threading, time\nheld = []\n'
+                                         'def load(name):\n    ' + opens + '\nimportlib.import_module = load\n')
+                    self.assertEqual([ask()[1], ask()[1]], [[each], [each]])      # '-': an interpreter each
 
     def test_a_lost_starter_fails_one_reading_and_is_not_missed(self):
         ask, children = self.server()
