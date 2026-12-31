@@ -524,32 +524,48 @@ class FirstCapture(unittest.TestCase):
     def test_a_desktop_without_the_tool_still_starts(self):
         self.assertEqual(self.start(fonts=127)[0],{'fonts':None,'app':2.0})
 
-    def notes(self, *answers, times, method='scroll.prepare'):
+    def notes(self, *answers, times, method='scroll.prepare', by='call'):
+        """ANSWERS: the seconds each takes, and the error's code or None."""
         clock,left=[100.0],list(answers)
         target=FakeTarget();target.first_start=times
-        def cli(*args,timeout=60):
+        def reply(*args,timeout=60):
             seconds,code=left.pop(0);clock[0]+=seconds
+            if code=='gone':raise RecipeBlocked('target session command unavailable')
             return {'returncode':0,'stdout':json.dumps({'ok':False,'error':{'code':code}} if code else {'ok':True,'result':{}}),'stderr':''}
-        target.cli=cli
+        target.cli=target.execute=reply
         ctx=DriverContext(target,dict(desktop='mint-cinnamon-x11',host='boat',placement='guest',package='deb',destination='local'),
                           load_profile('mint-cinnamon-x11'),'/tmp',self.enterContext(tempfile.TemporaryDirectory()))
-        with patch('tools.lab.surface_driver.context.time.monotonic',lambda:clock[0]):
-            for _,code in answers:
+        function=lambda ctx:None
+        function.__module__,function.__name__='albums','blocking'
+        ctx.begin(Recipe((),function,timeout=300))
+        ctx._captured=['a picture']         # what the checks of the selectors keep there is theirs
+        with patch('tools.lab.surface_driver.context.time.monotonic',lambda:clock[0]), \
+             patch('tools.lab.surface_driver.context.time.sleep',lambda seconds:clock.__setitem__(0,clock[0]+seconds)):
+            ctx._deadline=clock[0]+300
+            while left:
                 try:
-                    ctx.call(method)
-                except DriverFailed as error:
-                    self.assertIn(code,str(error))
-        return ctx.notes
+                    getattr(ctx,by)(method)
+                except (DriverFailed,RecipeBlocked):
+                    pass
+        return [note for note in ctx.notes if 'first capture' in note]
+
+    LIST='the font list was built before that, in 6.2 s'
 
     def test_the_first_capture_says_how_long_it_took_and_no_later_one(self):
-        self.assertEqual(self.notes((1.3,None),(.4,None),times={'fonts':6.2,'app':2.1}),
-                         ['first capture of this run: scroll.prepare was ready after 1.3 s; put.gd itself started in 2.1 s; '
-                          'the font list was built before that, in 6.2 s'])
+        for by,method in (('call','scroll.prepare'),('call','recording.prepare'),('cli','scroll.prepare'),('mcp','prepare_scroll_capture')):
+            with self.subTest(by=by,method=method):
+                self.assertEqual(self.notes((1.3,None),(.4,None),times={'fonts':6.2,'app':2.1},by=by,method=method),
+                                 ['first capture of this run: '+method+' was ready after 1.3 s; put.gd itself started in 2.1 s; '+self.LIST])
 
     def test_a_first_capture_that_fails_says_so_too(self):
-        self.assertEqual(self.notes((10.5,'scroll_helper_failed'),times={'fonts':None}),
-                         ['first capture of this run: scroll.prepare failed after 10.5 s; put.gd itself started in an unknown time; '
-                          'the font list could not be built before that'])
+        for code in ('scroll_helper_failed','gone'):
+            self.assertEqual(self.notes((10.5,code),times={'fonts':None}),
+                             ['first capture of this run: scroll.prepare failed after 10.5 s; put.gd itself started in an unknown time; '
+                              'the font list could not be built before that'])
+
+    def test_a_refusal_while_putgd_starts_is_no_capture_yet(self):
+        self.assertEqual(self.notes((.2,'initializing'),(1.3,None),times={'fonts':6.2,'app':2.1}),
+                         ['first capture of this run: scroll.prepare was ready after 1.3 s; put.gd itself started in 2.1 s; '+self.LIST])
 
     def test_other_requests_are_not_the_first_capture(self):
         self.assertEqual(self.notes((1,None),times={},method='scroll.capabilities'),[])

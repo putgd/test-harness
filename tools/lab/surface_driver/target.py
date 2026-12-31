@@ -653,9 +653,9 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
 
         The run's private cache is empty, so the first program that draws text builds it. That was the capture helper: with Aurora's
         large fonts it took 4 to 10 s, and put.gd gives up after 10 s (scroll_helper_failed, 2026-12-31). A person's desktop has the list
-        already. How long this took and how long put.gd took by itself is noted at the first capture (DriverContext.call)."""
+        already. How long this took and how long put.gd took by itself is noted at the first capture (DriverContext._first_capture)."""
         begun = time.monotonic()
-        built = self.execute('command -v fc-list >/dev/null && timeout 45 fc-list >/dev/null 2>&1')
+        built = self.execute('command -v fc-list >/dev/null && timeout -k 5 45 fc-list >/dev/null 2>&1')
         self.first_start['fonts'] = None if built['returncode'] else round(time.monotonic() - begun, 1)
 
     def preflight(self):
