@@ -1444,7 +1444,13 @@ class Menu:
                     solid_box = changed.getbbox()
                     incomplete = (not solid_box or solid_box[1] > self.place[1] + 16
                                   or solid_box[2] - solid_box[0] < (self.place[2] - self.place[0]) * .6) if getattr(self, 'place', None) else False
-                    if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and incomplete:
+                    # The island can also end above the card's last rows: "None" was read and "3 seconds" below it was not (Omarchy, 2026-12-31).
+                    # Something as wide as the menu, such as the card's outline, is new below it then. A pointer isn't.
+                    cut = False
+                    if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and not incomplete and solid_box[3] + 8 < self.place[3]:
+                        below = popups.crop((self.place[0], solid_box[3] + 8, self.place[2], self.place[3])).getbbox()
+                        cut = bool(below) and below[2] - below[0] >= (self.place[2] - self.place[0]) * .6
+                    if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and (incomplete or cut):
                         replacement = self.replacement_box(two)
                         # tray_pixels.changed groups pixels in fours. A faint side border can
                         # appear one cell farther out when the shorter card replaces its parent.
@@ -1452,8 +1458,11 @@ class Menu:
                         if (not replacement or replacement[0] < left - 4 or replacement[2] > right + 4
                                 or replacement[1] != top or replacement[3] >= bottom
                                 or replacement != self.replacement_box(one)):
-                            return None
-                        changed = popups
+                            if incomplete:
+                                return None
+                            replacement = None      # what the solid part holds is still read
+                        else:
+                            changed = popups
             place = replacement or (self.box() if hasattr(self, 'box') else None)
             if self.alone and not place:
                 return None

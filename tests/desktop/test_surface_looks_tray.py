@@ -205,6 +205,14 @@ class OmarchyReplacementMenu(unittest.TestCase):
         row = tray._node(ctx, '3 seconds', 'menu item')
         self.assertEqual(row['rect'], [433, 122, 58, 8])
 
+    def test_a_solid_part_that_ends_above_the_last_rows_still_recovers_the_full_card(self):
+        # Bright controls of put.gd's header lie behind the upper rows only (2026-12-31).
+        ctx = self.opened()
+        self.card.paste((80, 80, 90), (396, 32, 626, 104))
+        self.card.paste('white', (433, 122, 439, 130))
+        self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
+        self.assertEqual(ctx._tray_drawn.find('3 seconds')[1]['rect'], [433, 122, 58, 8])
+
     def test_dismiss_drawn_menu_closes_omarchy_card_even_with_tooltip_overlap(self):
         from PIL import Image
         box = (1672, 28, 1908, 452)
