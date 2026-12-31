@@ -767,7 +767,7 @@ def _spoiled(ctx, clip, look):
     return clip + '.other.mp4'
 
 
-@recipe('cli.recording', needs=('app-profile',), timeout=300, red=in_turn.red)
+@recipe('bar.scaled-recording', needs=('app-profile',), timeout=300, red=in_turn.red)
 @in_turn.check
 def region_scaled(ctx):
     """On GNOME Wayland at 150 %, record a region and save it: the clip has the screen's own pixels (put.gd-desktop #4553)."""
@@ -790,16 +790,20 @@ def region_scaled(ctx):
         small.putdata([random.choice((20, 90, 160, 235)) for _ in range(234 * 140)])
         canvas.show(small.resize((1404, 840), Image.NEAREST).convert('RGB'))
         pointer_beside(ctx)
-        rid = _prepared(ctx, ask, {'kind': 'region', 'rect': rect})
-        ctx.wait(lambda: _inspect(ctx, rid)['state'] == 'ready', 'the recording is ready', timeout=20)
         time.sleep(1)
-        screen = seen.screen(ctx).crop((box[0], box[1], box[0] + box[2], box[1] + box[3]))
+        whole_screen = seen.screen(ctx)      # before the recording bar comes, which could stand there for a moment
+        if whole_screen.width < box[0] + box[2] or whole_screen.height < box[1] + box[3]:
+            ctx.blocked('the display is too small for this check: %dx%d' % whole_screen.size)
+        screen = whole_screen.crop((box[0], box[1], box[0] + box[2], box[1] + box[3]))
         in_turn.picture(ctx, 'on-the-screen', screen)
         soft = screen.resize((rect[2], rect[3]), Image.BILINEAR).resize(screen.size, Image.BILINEAR)
         apart = lambda one, other: round(ImageStat.Stat(ImageChops.difference(one.convert('L'), other.convert('L'))).mean[0], 2)
         blurred = apart(soft, screen)
         if blurred < 4:
             ctx.blocked('the pattern is not on the screen where it is recorded')
+        rid = _prepared(ctx, ask, {'kind': 'region', 'rect': rect})
+        ctx.wait(lambda: _inspect(ctx, rid)['state'] == 'ready', 'the recording is ready', timeout=20)
+        time.sleep(1)      # for the bar to go beside the region
         ask('recording.start', {'id': rid})
         ctx.wait(lambda: _inspect(ctx, rid)['durationUs'] >= 2_000_000, 'two seconds are recorded', timeout=20)
         ask('recording.stop', {'id': rid})

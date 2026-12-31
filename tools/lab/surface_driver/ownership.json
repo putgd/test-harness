@@ -33,6 +33,7 @@
   "bar.pause": "selectors",
   "bar.placement": "selectors",
   "bar.record": "selectors",
+  "bar.scaled-recording": "recording",
   "bar.state-text": "selectors",
   "bar.stop": "selectors",
   "bar.system-audio": "selectors",
