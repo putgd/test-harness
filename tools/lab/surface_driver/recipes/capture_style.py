@@ -14,6 +14,7 @@ import time
 from tools.lab.surface_driver import marker
 from tools.lab.surface_driver.api import recipe
 from tools.lab.surface_driver.catalog import image_modules
+from tools.lab.surface_driver.profiles import settings_input
 from . import in_turn, tray
 from .settings import choose, frame, opened, patch, persisted, saved, value_is, visible
 from .settings_effects import _files, _invoke, _script
@@ -192,7 +193,7 @@ def look(ctx):
     # Now, while the look is still Paper: whoever changes the corners or the shadow of a look has Custom already.
     # What is chosen there is seen in the pictures of the check of the custom backdrop.
     query = {'owned': True, 'visible': True, 'showing': True, 'objectName': 'captureStyleBackdrop'}
-    beside = ctx.profile.get('settings', {}).get('live_controls', {}).get('captureStyleBackdrop')   # Mint: by the words beside it
+    beside = settings_input(ctx, 'captureStyleBackdrop').get('live_controls', {}).get('captureStyleBackdrop')   # by the words beside it
     offered = lambda: ctx.wait(lambda: controls(ctx, beside, ctx.geometry('settings')['pid']) if beside else ctx.accessible(query),
                                'Custom lets a person choose the backdrop')
     in_turn.act(ctx, lambda: choose(ctx, 'captureStyleLook', 4), offered, shows='Custom lets a person choose the backdrop', kept=in_turn.SCREEN)

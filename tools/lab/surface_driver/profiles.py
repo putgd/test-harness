@@ -133,13 +133,18 @@ def settings_input(ctx, control):
     """The Settings scripts and queries that find CONTROL: the desktop's own, or Mint's for a drop-down.
 
     Ubuntu 24.04 has the same Qt as Mint, which leaves out put.gd's own names for its controls. A button is still known by
-    its text, but a drop-down only by the words beside it. Mint's profile lists those words for every page.
+    its text, but a drop-down only by the words beside it. Mint's profile lists those words, and so do some recipes.
     """
     own = ctx.profile.get('settings', {})
     if own.get('foreground_script') or not allow_missing_object_names(ctx) or settings_alias(ctx, control):
         return own
     mint = _mint_settings()
-    return mint if 'label' in (mint['live_controls'].get(control) or {}) else own
+    for table in (own.get('live_controls', {}), mint['live_controls']):
+        query = table.get(control)
+        if query and 'label' in query:
+            # Only look which window is in front. Mint's other script would push away another program's window without a word.
+            return {**mint, 'foreground_script': mint['input_state_script'], 'live_controls': {control: query}}
+    return own
 
 
 def own_desktop(desktop, package, directory=None):

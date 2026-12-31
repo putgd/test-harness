@@ -504,7 +504,12 @@ class SettingsWithoutIds(unittest.TestCase):
 
         self.assertEqual(words(), sharing)
         self.assertIsNone(words('archiveRoot'))             # a field has a name of its own
-        self.assertIsNone(words('errorLogStep_retry'))      # this recipe has its own entry
+        self.assertIsNone(words('annotationTool'))
+        with patch.dict(ctx.profile, settings={'live_controls': {'annotationTool': {'name': '*', 'role': 'combo box', 'label': 'Tool'}}}):
+            self.assertEqual(words('annotationTool')['label'], 'Tool')      # a recipe's own words count too
+        self.assertEqual(words('linkFormat')['label'], 'Link format')
+        with patch.object(ctx.recipe, 'name', 'settings_effects.capture_link_format'):
+            self.assertIsNone(words('linkFormat'))          # this recipe has its own entry
         for change in (patch.object(ctx, 'package', 'appimage'), patch.dict(ctx.profile, desktop='kubuntu-kde-x11'),
                        patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04')):
             with change:
@@ -523,6 +528,9 @@ class SettingsWithoutIds(unittest.TestCase):
                     patch.object(settings_input, 'controls', return_value=[row]) as controls:
                 click(ctx, 'r2Jurisdiction')
             self.assertEqual(controls.call_args.args[1]['label'], 'Jurisdiction')
+        # Another program's window in front is noticed, not pushed away.
+        self.assertEqual(ctx.focus.call_args_list[0], call('settings'))
+        self.assertFalse([sent for sent in ctx.shell.call_args_list if 'windowactivate' in sent.args[0]])
         self.assertEqual([call.args for call in ctx.click_at.call_args_list], [(330, 215)] * 2)
 
     def test_missing_owner_stops_before_the_walk(self):
