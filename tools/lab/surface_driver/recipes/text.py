@@ -467,7 +467,7 @@ def _borders_rest(ctx, address):
 
 def tray_reachable(ctx, page_rect, paste):
     """The page is full screen, so the panel shows only behind a smaller window that leaves the content alone. The content's place then."""
-    if (ctx.profile.get('compositor') or {}).get('kind') == 'gnome-lab-witness':
+    if (ctx.profile.get('compositor') or {}).get('kind') == 'gnome-lab-witness' or ctx.profile.get('desktop') == 'ubuntu-gnome-x11':
         return ctx.text.page.beside_panel()     # GNOME hides its panel as long as a full-screen window is there at all
     x, y, w, h = page_rect
     area = (x - EDGE, y - EDGE, x + w + EDGE, y + h + EDGE)

@@ -94,8 +94,9 @@ class PageAndPanel(unittest.TestCase):
     def test_gnomes_panel_shows_beside_a_page_that_is_no_longer_full_screen(self):
         page, paste = mock.Mock(), mock.Mock()
         page.beside_panel.return_value = [700, 220, 160, 60]
-        ctx = SimpleNamespace(profile={'compositor': {'kind': 'gnome-lab-witness'}, 'session': 'wayland'}, text=SimpleNamespace(page=page))
-        self.assertEqual(text.tray_reachable(ctx, [690, 200, 160, 60], paste), [700, 220, 160, 60])
+        for profile in ({'compositor': {'kind': 'gnome-lab-witness'}, 'session': 'wayland'}, {'desktop': 'ubuntu-gnome-x11', 'session': 'x11'}):
+            ctx = SimpleNamespace(profile=profile, text=SimpleNamespace(page=page))
+            self.assertEqual(text.tray_reachable(ctx, [690, 200, 160, 60], paste), [700, 220, 160, 60])
         paste.up.assert_not_called()
 
     def rest(self, active, colours):
