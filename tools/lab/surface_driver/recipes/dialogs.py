@@ -98,6 +98,21 @@ def _chooser_seen(ctx, title, portal=None):
     ctx.note('and as screen readers get it: ' + json.dumps(keep(nodes, 'role', 'pid', 'rect', 'visible', 'showing')))
 
 
+def _take_the_keyboard(ctx, spec):
+    """Budgie 10.9 on X11 opens the desktop's file window in front of its program but leaves the keyboard with the program, for any
+    program: three of three times for one that isn't put.gd (2026-12-31). A person clicks on the file window first, here in the middle of
+    its title bar, where no button is."""
+    def listed():
+        windows = ctx.windows(spec)
+        return windows[0] if len(windows) == 1 else None
+    ctx.wait(listed, "the desktop's file window opens")
+    time.sleep(2)
+    window = listed()
+    if window and not window['states']['active']:
+        ctx.note('the desktop left the keyboard with put.gd: a click on its file window')
+        ctx.click_drawn(window['x'] + window['width'] // 2, window['y'] + 20, 0, lambda image: True)
+
+
 def _ready(ctx, inspect, backend, mode):
     state = ctx.wait(lambda: (s if s.get('open') and s.get('backend') else None)
                      if (s := inspect()) else None, 'chooser prepared', timeout=12)
@@ -120,6 +135,8 @@ def _ready(ctx, inspect, backend, mode):
                 parent = re.fullmatch(r'x11:([0-9a-fA-F]+)', state.get('parentWindow') or '')
                 if not parent or not int(parent[1], 16):
                     ctx.blocked('The portal request has no X11 parent window')
+                if service == 'gtk':
+                    _take_the_keyboard(ctx, dict(spec))
                 spec['x11_portal'] = dict(service=service, parent=str(int(parent[1], 16)), title=state['title'])
 
         def drawn():
