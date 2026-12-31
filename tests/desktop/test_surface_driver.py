@@ -1041,51 +1041,105 @@ class EndpointSafety(unittest.TestCase):
 
 
 class ProbeInterpreter(unittest.TestCase):
-    """Each observation has its own interpreter; only on request is the next one started ahead of time."""
+    """Each reading is a process of its own, split off from a starter that has never looked at the desktop."""
     SOURCE = 'import os, sys\nWALK_SECONDS = 7.5\ndef accessible(query):\n    return [os.getpid(), sys.argv, WALK_SECONDS]\n'
+    # Reads who serves a socket, and does its best to be answered from before: it keeps its connection, as probe.py does.
+    KEEPING = """
+import os, socket
+kept = {}
+def who(query):
+    os.environ['SD_TEST_SEEN'] = os.environ.get('SD_TEST_SEEN', '') + 'x'
+    if 'line' not in kept:
+        kept['line'] = socket.socket(socket.AF_UNIX)
+        kept['line'].connect(query['path'])
+        kept['says'] = kept['line'].recv(99).decode()
+    return [kept['says'], os.getpid(), os.environ['SD_TEST_SEEN']]
+accessible = tray = who
+"""
 
-    def server(self, preload):
+    def server(self, source=None, server=None, **limits):
         from tools.lab.surface_driver.target import PROBE_SERVER, probe_limits
-        process = subprocess.Popen([sys.executable, '-c', 'SOURCE=%r\nHELPER_DIGESTS={}\nPRELOAD=%r\nLIMITS=%r\n%s' % (
-                                    self.SOURCE, preload, probe_limits(), PROBE_SERVER)],
+        process = subprocess.Popen([sys.executable, '-c', 'SOURCE=%r\nHELPER_DIGESTS={}\nLIMITS=%r\n%s' % (
+                                    source or self.SOURCE, {**probe_limits(), **limits}, PROBE_SERVER)],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         def close():
             process.stdin.close(); process.wait(10); process.stdout.close()
         self.addCleanup(close)
-        def ask():
-            process.stdin.write('{"probe": "accessible", "query": {}}\n'); process.stdin.flush()
+        def ask(probe='accessible', fails=False, **query):
+            process.stdin.write(json.dumps({'probe': probe, 'query': query}) + '\n'); process.stdin.flush()
             reply = json.loads(process.stdout.readline())
-            self.assertTrue(reply['ok'], reply)
-            return reply['result']
-        children = lambda: [int(pid) for pid in Path('/proc/%d/task/%d/children' % (process.pid, process.pid)).read_text().split()]
+            self.assertEqual(reply['ok'], not fails, reply)
+            return reply['error' if fails else 'result']
+        children = lambda of=process.pid: [int(pid) for pid in Path('/proc/%d/task/%d/children' % (of, of)).read_text().split()]
         return ask, children
 
-    def test_starts_an_interpreter_for_each_request_by_default(self):
-        ask, children = self.server(False)
-        first, second = ask(), ask()
-        self.assertNotEqual(first[0], second[0])
-        self.assertEqual([first[1], second[1]], [['-'], ['-']])
-        self.assertEqual(children(), [])
+    def serve(self, path, says):
+        """A program that tells everyone who connects what it is called, until it is killed."""
+        program = subprocess.Popen([sys.executable, '-c', 'import socket, sys\ns = socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\n'
+                                    's.listen()\nprint(flush=True)\nheld = []\nwhile True:\n    held.append(s.accept()[0])\n'
+                                    '    held[-1].send(sys.argv[2].encode())', path, says], stdout=subprocess.PIPE)
+        self.addCleanup(lambda: (program.kill(), program.wait(), program.stdout.close()))
+        program.stdout.readline()
+        return program
 
-    def test_preloaded_interpreter_serves_one_request_and_a_dead_one_is_replaced(self):
-        ask, children = self.server(True)
-        first, second, third = ask(), ask(), ask()
-        self.assertEqual([first[1], second[1], third[1]], [['-'], ['-c'], ['-c']])
-        self.assertEqual(len({first[0], second[0], third[0]}), 3)
-        waiting, = _until(children)
-        os.kill(waiting, signal.SIGKILL)
-        _until(lambda: Path('/proc/%d/stat' % waiting).read_text().split(') ')[1][0] == 'Z')
+    def test_each_reading_is_a_new_process(self):
+        ask, children = self.server()
+        starter, = children()
+        pids = [ask()[0] for _ in range(3)]
+        self.assertEqual(len({*pids, starter}), 4)
+        self.assertEqual((children(), children(starter)), ([starter], []))
+
+    def test_a_program_replaced_between_two_readings_is_read_anew(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + '/s'
+            ask, _ = self.server(self.KEEPING)
+            first = self.serve(path, 'first')
+            (says, pid, seen), kept = ask(path=path), ask('tray', path=path)
+            self.assertEqual((says, seen, kept[0]), ('first', 'x', 'first'))
+            first.kill(); first.wait()
+            self.assertIn('ConnectionRefused', ask(fails=True, path=path))      # gone, and nothing answers in its place
+            os.unlink(path)
+            self.serve(path, 'second')
+            again = ask(path=path)
+            self.assertEqual((again[0], again[2]), ('second', 'x'))
+            self.assertNotEqual(again[1], pid)
+            # The same code in a process that stays is answered from before: so this check can fail.
+            self.assertEqual(ask('tray', path=path)[0], 'first')
+
+    def test_a_starter_that_holds_a_connection_or_a_thread_splits_nothing_off(self):
+        # Only the starter imports by this name, so this is a library that opens something as it is loaded.
+        for opens in ('held.append(socket.socket())', 'threading.Thread(target=time.sleep, args=(60,), daemon=True).start()'):
+            with self.subTest(opens=opens):
+                ask, _ = self.server(self.SOURCE + 'import importlib, socket, threading, time\nheld = []\n'
+                                     'def load(name):\n    ' + opens + '\nimportlib.import_module = load\n')
+                self.assertEqual([ask()[1], ask()[1]], [['-'], ['-']])      # an interpreter each
+
+    def test_a_lost_starter_fails_one_reading_and_is_not_missed(self):
+        ask, children = self.server()
+        self.assertEqual(ask()[1], ['-c'])
+        os.kill(children()[0], signal.SIGKILL)
+        self.assertIn('lost its starter', ask(fails=True))
         self.assertEqual(ask()[1], ['-'])
+
+    def test_a_reading_that_hangs_or_dies_ends_alone(self):
+        ask, children = self.server('import os, time\ndef accessible(query):\n    if query.get("die"): os._exit(3)\n'
+                                    '    if query.get("hang"): time.sleep(60)\n    return os.getpid()\n', dump=.3, kill=1)
+        began = time.monotonic()
+        self.assertRegex(ask(fails=True, hang=True), r'timed out in accessible:\d+')
+        self.assertTrue(1 <= time.monotonic() - began < 5)
+        self.assertIn('exited unsuccessfully', ask(fails=True, die=True))
+        self.assertGreater(ask(), 0)
+        self.assertEqual(children(children()[0]), [])
 
     def test_only_the_map_suite_gives_a_walk_more_time(self):
         from tools.lab.surface_driver.target import probe_limits
         with patch.dict(os.environ):
             os.environ.pop('PUTGD_PROBE_WALK_SECONDS', None)
             self.assertEqual(probe_limits(), {'walk': 7.5, 'dump': 11, 'kill': 12, 'reply': 15})
-            self.assertEqual(self.server(False)[0]()[2], 7.5)
+            self.assertEqual(self.server()[0]()[2], 7.5)
             os.environ['PUTGD_PROBE_WALK_SECONDS'] = '25'
             self.assertEqual(probe_limits(), {'walk': 25, 'dump': 28.5, 'kill': 29.5, 'reply': 32.5})
-            self.assertEqual([self.server(preload)[0]()[2] for preload in (False, True)], [25, 25])
+            self.assertEqual(self.server()[0]()[2], 25)
 
     def test_knows_every_probe_that_the_driver_asks_for(self):
         from tools.lab.surface_driver import probe, target
@@ -1094,14 +1148,6 @@ class ProbeInterpreter(unittest.TestCase):
         self.assertIn('live_controls', asked)
         self.assertEqual(asked - set(known), set())
         self.assertEqual([name for name in known.values() if not callable(getattr(probe, name, None))], [])
-
-
-def _until(ready):
-    for _ in range(100):
-        if value := ready():
-            return value
-        time.sleep(.05)
-    raise AssertionError('not ready in 5 s')
 
 
 if __name__=='__main__':unittest.main()
