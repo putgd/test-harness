@@ -466,15 +466,33 @@ def _hover_click_button(ctx, pin, slot):
     ctx.click_drawn(tx, ty, 0, still, button='left')
 
 
+def _click_beside_pins(ctx, box, point, *, button='left'):
+    """Click POINT on History while LayerTop pins are open (their full-output transparent surface
+    has an input mask only around each pin rect, so KWin flags History as obscured even outside pins)."""
+    screen = seen.screen(ctx)
+    px, py = round(point[0]), round(point[1])
+    for pin in _pins(ctx):
+        bx, by, bw, bh = _fb_box(ctx, screen, pin)
+        if bx - 4 <= px <= bx + bw + 4 and by - 4 <= py <= by + bh + 4:
+            ctx.blocked('an open pin covers the target control at (%d, %d)' % (px, py))
+    ctx.click_drawn(px, py, box.get('head', 0), lambda _: True, button=button)
+
+
 def _close_history(ctx):
     """Close put.gd's main window so the maximized white backdrop fills the workspace cleanly."""
     title = ctx.profile['window_titles']['history']
     if not ctx.windows({'title': title}):
         return
     box = history._wait_window(ctx, 'history')
-    if ctx.accessible({'role': 'push button', 'name': 'Close window', 'pid': box['pid'],
-                       'owned': True, 'visible': True, 'showing': True}):
+    has_close = ctx.accessible({'role': 'push button', 'name': 'Close window', 'pid': box['pid'],
+                                'owned': True, 'visible': True, 'showing': True})
+    if has_close and _pins(ctx):
+        box, _, point = history._window_node(ctx, 'history', {'name': 'Close window', 'role': 'push button'})
+        _click_beside_pins(ctx, box, point)
+    elif has_close:
         history._click_history_node(ctx, {'name': 'Close window', 'role': 'push button'})
+    elif _pins(ctx):
+        ctx.call('ui.close')
     else:
         ctx.focus('history', raise_window=False)
         ctx.keys('Alt+F4')
@@ -491,6 +509,13 @@ def _pick_copy_text_menu(ctx, label):
                  or len(places) > 1 and places[-1] == places[-2],
                  "put.gd's window keeps its place", interval=.3)
     box, _, point = history._window_node(ctx, 'history', {'name': 'Copy text from region'})
+    if _pins(ctx):
+        _click_beside_pins(ctx, box, point, button='right')
+        history._wait_menu(ctx, label)
+        ctx.frame('copy-text-menu-' + label.lower().replace(' ', '-'))
+        node = ctx.wait(lambda: next(iter(history._nodes(ctx, name=label + '*')), None), 'menu row ' + label)
+        _click_beside_pins(ctx, box, history._node_point(ctx, box, node))
+        return
     ctx.focus('history', raise_window=False)
     ctx.click_at(*point, button='right', head=box.get('head', 0))
     history._wait_menu(ctx, label)
