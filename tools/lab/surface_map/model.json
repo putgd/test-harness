@@ -199,7 +199,7 @@
   {"id": "tray.menu-update-available", "surface": "tray", "kind": "menu-item", "label": "Update: X.Y.Z (stable channel)", "to": "settings-general", "source": "src/ui/TrayController.cpp", "capture": "00-tray-menu-idle", "control": "update"},
   {"id": "tray.menu-quit", "surface": "tray", "kind": "menu-item", "label": "Quit put.gd", "method": "ui.quit", "source": "src/ui/NativeTray.cpp", "capture": "00-tray-menu-idle", "control": "text:Quit put.gd"},
   {"id": "tray.menu-shortcut-suffix", "surface": "tray", "kind": "state", "label": "Bound hotkeys shown beside the action rows (dbusmenu shortcut property)", "source": "src/ui/NativeTray.cpp"},
-  {"id": "tray.qt-fallback", "surface": "tray", "kind": "state", "label": "QSystemTrayIcon fallback (graphical resident): click or double-click opens History, toasts have no buttons", "source": "src/ui/TrayController.cpp"},
+  {"id": "tray.qt-fallback", "surface": "tray", "kind": "state", "label": "QSystemTrayIcon fallback (graphical resident): click or double-click opens History, failure notices offer Save diagnostics when the server supports buttons", "source": "src/ui/TrayController.cpp"},
 
   {"id": "notification.upload-complete", "surface": "notifications", "kind": "state", "label": "Upload complete: Uploaded. / N files uploaded. / Album uploaded. + copy result + Click to open in browser.", "source": "src/ui/TrayController.cpp"},
   {"id": "notification.open-in-browser", "surface": "notifications", "kind": "button", "label": "Open in browser (default action; body click)", "method": "history.openLink", "source": "src/ui/TrayController.cpp"},

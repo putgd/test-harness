@@ -4860,34 +4860,86 @@ print(' '.join(found))""".replace('ROOT', repr(ctx.target.root))
     _frame(ctx, 'restored')
 
 
+def _notification_actions_supported(ctx):
+    """Whether the desktop's notification server advertises button support ('actions'), matching TrayController::askCapabilities."""
+    if ctx.profile.get('notifications', {}).get('actions_available') is False:
+        return False
+    reply = ctx.shell(
+        'gdbus call --session --dest org.freedesktop.Notifications '
+        '--object-path /org/freedesktop/Notifications '
+        '--method org.freedesktop.Notifications.GetCapabilities'
+    )
+    if reply['returncode'] != 0:
+        return False
+    return bool(re.search(r"['\"]actions['\"]", reply.get('stdout', '')))
+
+
 @recipe('tray.qt-fallback', desktop_drawn=True, timeout=300, red=in_turn.red)
 @in_turn.check
 def qt_fallback(ctx):
-    """put.gd with Qt's own tray icon: its notices have no buttons, and a click on the icon opens History."""
+    """put.gd with Qt's own tray icon: failure notices offer Save diagnostics when the server supports buttons (else plain), and a click on the icon opens History."""
     graphical = ctx.fixture('tray-qt-fallback')
     ctx.expect(graphical.graphical and graphical.native_session == ctx.profile['session'], 'real QApplication preserves native desktop')
-    qt, there = ctx.target.app_executable, lambda: ctx.wait(lambda: len(ctx.tray()) == 1, 'graphical Qt tray item registered before its toast')
+    ctx.wait(lambda: len(ctx.tray()) == 1, 'graphical Qt tray item registered before its toast')
+    ctx.expect((ctx.call('ui.snapshot')['diagnostics'].get('trayMenu') or {}).get('native') is False, "put.gd uses Qt's own tray icon")
 
-    def started(executable):
-        ctx.target.app_executable = executable
-        ctx._fixture_manager.scope.restart({})
-        there()
-    there()
-    with _local(ctx, failure=True, notification_only=True):
-        def plain():
-            in_turn.found(ctx, clipboard_hotkey_registered_within_ten_seconds=_registered(ctx, 'clipboard'))
-            known = {n.get('id') for n in ctx.notifications()}
-            _clipboard(ctx)
-            previous = {o['id'] for o in _recent(ctx)}
-            ctx.call('action.invoke', {'action': 'clipboard'})      # the check is about the notice; hotkeys have checks of their own
-            notice = _notice(ctx, 'Local save failed', exclude=known)
-            in_turn.found(ctx, buttons_of_the_notice=notice.get('actions', []))
+    with _local(ctx, failure=True, notification_only=True) as root:
+        folder = ctx._tray_folder = root + '/diagnostics'
+        _shell(ctx, 'mkdir -m 700 -- ' + shlex.quote(folder))
+        _patch(ctx, {'preferences': {'diagnostics': {'debugLogging': False, 'packageFolder': folder}}})
+        supports_actions = _notification_actions_supported(ctx)
+        cards = _DiagnosticsCards(ctx) if supports_actions and _omarchy_diagnostics(ctx) else None
+
+        known = {n.get('id') for n in ctx.notifications()}
+        _clipboard(ctx)
+        previous = {o['id'] for o in _recent(ctx)}
+        if cards:
+            cards.arm()
+        ctx.call('action.invoke', {'action': 'clipboard'})      # the check is about the notice; hotkeys have checks of their own
+        notice = cards.notice('Local save failed') if cards else _notice(ctx, 'Local save failed', exclude=known)
+        actions = notice.get('actions', [])
+        pairs = list(zip(actions[::2], actions[1::2]))
+        in_turn.found(ctx, clipboard_hotkey_registered_within_ten_seconds=_registered(ctx, 'clipboard'),
+                      server_supports_actions=supports_actions, buttons_of_the_notice=actions)
+        _frame(ctx, 'toast')
+        if supports_actions:
+            ctx.expect(('save-diagnostics', 'Save diagnostics for this upload') in pairs,
+                       'the notice offers Save diagnostics for this upload')
+            op = _settled(ctx, _new_operation(ctx, previous, 'clipboard'))
+
+            def click_save():
+                if cards:
+                    cards.click(notice, 'save-diagnostics')
+                    _pointer_away(ctx)
+                else:
+                    _action(ctx, notice, 'save-diagnostics')
+
+            def package_saved():
+                saved = lambda: _shell(ctx, 'find ' + shlex.quote(folder) + " -maxdepth 1 -name '*.zip' -print").strip()
+                paths = ctx.wait(saved, 'clicking Save diagnostics saves a valid package',
+                                 timeout=1 if getattr(ctx, 'broken', False) else 15)
+                zip_path = paths.splitlines()[0]
+                if cards:
+                    result = cards.notice('Diagnostics saved')
+                    cards.confirm()
+                else:
+                    result = _notice(ctx, 'Diagnostics saved', exclude=known)
+                ctx.expect('Nothing was uploaded.' in result.get('body', ''), 'package was saved without publication')
+                valid = ctx.shell(
+                    'python3 -c ' + shlex.quote(
+                        'import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;'
+                        'print(sum(sys.argv[2].encode() in z.read(n) for n in z.namelist()))'
+                    ) + ' ' + shlex.quote(zip_path) + ' ' + shlex.quote(op['id'])
+                )
+                in_turn.found(ctx, diagnostics_package=zip_path.rsplit('/', 1)[-1],
+                              mentions_operation=valid['stdout'].strip())
+                ctx.expect(valid['returncode'] == 0 and int(valid['stdout'] or 0) > 0,
+                           'the package tells about this very upload')
+            in_turn.act(ctx, click_save, package_saved, shows='clicking Save diagnostics saves a valid package')
+        else:
             _drawn_notice(ctx, notice)
             _settled(ctx, _new_operation(ctx, previous, 'clipboard'))
-            ctx.expect('save-diagnostics' not in notice.get('actions', []), 'the notice has no button for diagnostics')
-        # Red: put.gd with its ordinary tray icon, whose notice has that button.
-        in_turn.look(ctx, lambda: started(graphical.executable), plain, lambda: started(qt), shows='the notice has no button for diagnostics')
-        _frame(ctx, 'toast')
+            ctx.expect(not actions, 'the notice has no buttons when the server offers none')
 
         icon = _profile(ctx).get('icon')
         if icon:        # with Qt's own icon the desktop has the program's name for it, not put.gd's
