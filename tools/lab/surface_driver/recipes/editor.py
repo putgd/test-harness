@@ -2496,8 +2496,8 @@ def style_image(ctx):
         node = ctx.wait(field, 'the look field is on the screen')
         x, y, w, h = node['rect']
         ctx.shell('sleep .3')
-        # The words only: the frame changes with the focus.
-        return _ink(ctx.target.capture_image(0).convert('RGB').crop((x + 8, y + 6, x + w * 2 // 3, y + h - 6)))
+        # The words only: the frame changes with the focus, and the pointer rests on the middle after a click (Debian, 2026-12-31).
+        return _ink(ctx.target.capture_image(0).convert('RGB').crop((x + 8, y + 6, x + w * 2 // 5, y + h - 6)))
     def styled(margin, colour=None):
         with _claim(ctx, 'editor.style', 'the saved picture has the backdrop and padding that were chosen', 'backdrop'):
             _styled(ctx, op, margin, colour)
