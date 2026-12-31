@@ -249,8 +249,8 @@ def test_wait_for_the_native_chooser_and_guard_the_same_window_on_every_key(port
         return look()
     ctx.wait = wait
     dialogs._ready(ctx, lambda: state, 'portal', state['mode'])
-    if service == 'gtk':        # Budgie leaves the keyboard with the program: a click on the title bar, as a person does
-        assert ctx.click_drawn.call_args.args[:3] == (50, 25, 0)
+    if service == 'gtk':        # Budgie leaves the keyboard with the program: a click on the bar along the bottom, as a person does
+        assert ctx.click_drawn.call_args.args[:3] == (50, 45, 0)
     else:
         ctx.click_drawn.assert_not_called()
     assert ctx.profile['windows']['portalFileDialog']['x11_portal']['pin'] == [8, '20']

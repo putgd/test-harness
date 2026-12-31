@@ -102,7 +102,7 @@ def _chooser_seen(ctx, title, portal=None):
 def _take_the_keyboard(ctx, spec):
     """Budgie 10.9 on X11 opens the desktop's file window in front of its program but leaves the keyboard with the program, for any
     program: three of three times for one that isn't put.gd (2026-12-31). A person clicks on the file window first, here in the middle of
-    its title bar, where no button is."""
+    the bar along its bottom, where nothing is. X11 counts GTK's shadow, some 30 pixels, as part of the window."""
     def listed():
         windows = ctx.windows(spec)
         return windows[0] if len(windows) == 1 else None
@@ -116,7 +116,7 @@ def _take_the_keyboard(ctx, spec):
     window = listed()
     if window and not window['states']['active']:
         ctx.note('the desktop left the keyboard with put.gd: a click on its file window')
-        ctx.click_drawn(window['x'] + window['width'] // 2, window['y'] + 20, 0, lambda image: True)
+        ctx.click_drawn(window['x'] + window['width'] // 2, window['y'] + window['height'] - 50, 0, lambda image: True)
 
 
 def _ready(ctx, inspect, backend, mode):
