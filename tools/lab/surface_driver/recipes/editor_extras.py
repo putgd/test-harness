@@ -210,9 +210,9 @@ def bubble(ctx):
             cx, cy = rx + rw / 2, ry + rh / 2
             dx, dy = target_tail[0] - cx, target_tail[1] - cy
             length = math.hypot(dx, dy)
-            # Sample 18 px back from the target tip toward the body, where the tail wedge has clear red fill over yellow.
-            probe_x = round(target_tail[0] - dx / length * 18)
-            probe_y = round(target_tail[1] - dy / length * 18)
+            # Sample 55 px back from the target tip toward the body, where the tail wedge has wide red fill over yellow.
+            probe_x = round(target_tail[0] - dx / length * 55)
+            probe_y = round(target_tail[1] - dy / length * 55)
             pixels = saved.load()
             tail_red = sum(1 for y in range(probe_y - 12, probe_y + 13) for x in range(probe_x - 12, probe_x + 13)
                            if 0 <= x < 640 and 0 <= y < 320
