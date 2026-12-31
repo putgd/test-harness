@@ -198,7 +198,7 @@ def redaction_list(ctx):
         settings.frame(ctx, 'list-added', TEXT_REDACTION)
         history._close_window(ctx, 'settings')
 
-        def run_list(label):
+        def run_list(label, entry='My redaction list'):
             with editor._session(ctx, path=path) as operation:
                 editor._tool(ctx, operation, 'redact')
                 marks = lambda: editor._inspect(ctx, operation)['shapes']
@@ -214,7 +214,7 @@ def redaction_list(ctx):
                 before_labels = editor_labels()
                 ctx.click('quickRedact', window='editor')
                 ctx.profile.setdefault('windows', {})['quickRedactMenu'] = {'owner': 'editor', 'popup': True, 'title': '.*'}
-                ctx.click('text:My redaction list', window='quickRedactMenu')
+                ctx.click('text:' + entry, window='quickRedactMenu')
 
                 def finished():
                     fresh = [line for line in editor_labels() - before_labels if not line.startswith('Recognizing')]
@@ -266,7 +266,7 @@ def redaction_list(ctx):
         history._close_window(ctx, 'settings')
 
         def uncovered():
-            placed, saved = run_list('unredacted-after-clear')
+            placed, saved = run_list('unredacted-after-clear', entry='All of these')
             readable = [item['kind'] for item in truth.visible(saved, original, [term_box, pattern_box])]
             in_turn.found(ctx, marks=len(placed), readable_words=readable)
             ctx.expect(len(placed) == 0 and len(readable) == 2, uncovers)
