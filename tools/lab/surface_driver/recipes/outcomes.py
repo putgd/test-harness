@@ -1514,21 +1514,26 @@ def _expected_submenus(ctx):
 
 def _verify_shown_submenus(ctx, layout):
     """The same where put.gd has Qt's tray icon, which keeps no record of what the desktop asked for (Ubuntu's X11 session):
-    each submenu is opened by hand and read on the screen, without the rows LAYOUT of the menu itself."""
+    each submenu is opened by hand and the whole menu read on the screen: the rows LAYOUT, with the submenu's own below its name."""
     def shown():
         rows = [n for n in ctx.accessible({'name': '*', 'role': 'label', 'application': tray._profile(ctx)['icon']['application'],
                                            'visible': True, 'showing': True})
                 if n.get('name') and n.get('rect') and any(a.get('role') == 'menu item' for a in n.get('ancestors', []))]
-        names = [n['name'].split('\t')[0] for n in sorted(rows, key=_top)]     # the hotkey comes after a tab
-        return tuple(name for name in names if not any(_agreed(name, want) for want in layout))
+        return tuple(n['name'].split('\t')[0] for n in sorted(rows, key=_top))     # the hotkey comes after a tab
+    def agrees(names, wanted):
+        return len(names) == len(wanted) and all(_agreed(name, want) for name, want in zip(names, wanted))
+    closed = tuple(layout)
     for name, expected in _expected_submenus(ctx).items():
-        ctx.expect(not shown(), 'no submenu is open before: ' + name)
+        names = shown()
+        ctx.expect(agrees(names, closed), f'the menu shows only its own rows before "{name}" opens: {list(names)}')
         tray._press(ctx, name, 'menu item')
-        looks = [(), ()]
-        ctx.wait(lambda: looks.append(shown()) or looks[-1] and looks[-1] == looks[-2], 'the submenu opens: ' + name, timeout=10)
-        ctx.expect(looks[-1] == expected, f'tray submenu "{name}" shows {list(looks[-1])}, expected {list(expected)}')
+        looks = [names, names]
+        ctx.wait(lambda: looks.append(shown()) or looks[-1] != names and looks[-1] == looks[-2], 'the submenu opens: ' + name, timeout=10)
+        below = closed.index(name) + 1
+        ctx.expect(agrees(looks[-1], closed[:below] + expected + closed[below:]),
+                   f'with the tray submenu "{name}" open the menu shows {list(looks[-1])}, expected {list(expected)} below that row')
         tray._press(ctx, name, 'menu item')
-        ctx.wait(lambda: not shown(), 'the submenu closes: ' + name, timeout=10)
+        ctx.wait(lambda: agrees(shown(), closed), 'the submenu closes: ' + name, timeout=10)
 
 
 def _verify_served_submenus(ctx, rows):
