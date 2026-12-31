@@ -364,6 +364,26 @@ class StillStarting(unittest.TestCase):
             result,notes=self.ask(recipe,code,None)
             self.assertEqual((result,len(self.asked),notes),('resident upload.files: '+code,1,[]),(recipe,code))
 
+    def test_two_pictures_are_never_saved_in_one_second(self):
+        """put.gd names a picture by the second it was saved in, and a check finds a picture by its name."""
+        clock,opened=[1000.2],[]
+        target=FakeTarget()
+        def cli(*args,timeout=60):
+            if args[0]=='editor.open':opened.append(round(clock[0],3))
+            clock[0]+=.1
+            return {'returncode':0,'stdout':json.dumps({'ok':True,'result':{}}),'stderr':''}
+        target.cli=cli
+        ctx=DriverContext(target,dict(desktop='mint-cinnamon-x11',host='boat',placement='guest',package='deb',destination='local'),
+                          load_profile('mint-cinnamon-x11'),'/tmp',self.enterContext(tempfile.TemporaryDirectory()))
+        with patch('tools.lab.surface_driver.context.time.time',lambda:clock[0]), \
+             patch('tools.lab.surface_driver.context.time.sleep',lambda seconds:clock.__setitem__(0,clock[0]+seconds)):
+            def save():
+                for method in ('editor.open','editor.submit','operation.inspect'):ctx.call(method)
+            save();save()               # the second picture waits for the next second
+            clock[0]+=5
+            save()                      # and this one, long after, for nothing
+        self.assertEqual(opened,[1000.2,1001.0,1006.3])
+
     def test_a_history_io_is_noted_with_sqlites_own_code(self):
         """put.gd's answer doesn't say why its database failed, and the private log is gone after the run."""
         from tools.lab.surface_driver.context import DATABASE_CODES

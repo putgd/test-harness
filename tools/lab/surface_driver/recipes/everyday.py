@@ -5,7 +5,6 @@ import contextlib
 import glob
 import json
 import shlex
-import time
 
 from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import recipe
@@ -164,8 +163,6 @@ def _saved(ctx, path):
     ctx.call('editor.submit', {'id': operation})
     done = ctx.wait(lambda: (o if (o := history._result(ctx.call('operation.inspect', {'id': operation})))['state'] in TERMINAL else None), 'the picture is saved', timeout=60)
     ctx.expect(done['state'] == 'completed', 'the picture is saved without an error')
-    second = int(time.time())       # put.gd names a picture by its second, and a check finds it by its name
-    ctx.wait(lambda: int(time.time()) != second, 'the next picture gets another name', interval=.1)
     rows = history._result(ctx.call('history.list', {'limit': 100}))['records']
     return history._result(ctx.call('history.detail', {'id': next(row['id'] for row in rows if row.get('operationId') == operation)}))
 
