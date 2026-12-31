@@ -646,6 +646,7 @@ def scroll_from_top(ctx):
             started_at_y=start_y,
             height=picture.height,
             expected_midway_height=expected_height,
+            screen_behind_page=behind,
             first_row=first_row,
             ok=result.ok,
             problems=getattr(result, 'problems', ()),

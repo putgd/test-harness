@@ -21,7 +21,7 @@ import time
 from .. import leftovers
 from ..api import DriverFailed, Frame, RecipeBlocked, RecipeFailed, beside_the_failure
 from ..critical import armed
-from .scroll_ruler import Layout, paint, score
+from .scroll_ruler import Layout, paint, read, score, score_lines
 
 HERE = Path(__file__).resolve().parent
 PROGRAMS = {"scroll_host.py": HERE / "scroll_host.py", "scroll_ruler.py": HERE / "scroll_ruler.py",
@@ -1111,9 +1111,10 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         errors = [operation.get("error"), *(part for item in operation.get("items", []) for part in (item.get("error"), (item.get("local") or {}).get("error")))]
         return list(dict.fromkeys(f"put.gd says {e['code']}: {e.get('message')}" for e in errors if isinstance(e, dict) and e.get("code")))
 
-    def _fetched(self, path):
+    def _fetched(self, path, called=None):
         """A picture on the desktop, kept as this run's evidence."""
         from PIL import Image
+        called = called or self.called
         with tempfile.TemporaryDirectory(dir=self.ctx.out) as folder:
             local = str(Path(folder) / "saved.png")
             target = self.ctx.target
@@ -1125,9 +1126,9 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
             with Image.open(local) as image:
                 image.load()
                 picture = image.convert("RGB")
-        path = self.ctx.out / "frames" / self.ctx.recipe.name / f"{len(self.ctx.frames):02}-{self.called}.png"
+        path = self.ctx.out / "frames" / self.ctx.recipe.name / f"{len(self.ctx.frames):02}-{called}.png"
         self.ctx.evidence.frame(picture, path)
-        self.ctx.frames.append(Frame(self.called, str(path.relative_to(self.ctx.out)), None, None))
+        self.ctx.frames.append(Frame(called, str(path.relative_to(self.ctx.out)), None, None))
         return picture
 
     def layout(self):
@@ -1157,9 +1158,11 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         if self.ctx.shell("ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -video_size %dx%d -i \"$DISPLAY+%d,%d\" -frames:v 1 %s"
                           % (width, height, x, y, shlex.quote(shot)))["returncode"]:
             return 0
-        picture = self._fetched(shot)
+        picture, layout = self._fetched(shot, "screen"), self.layout()
+        lines, slack = read(picture, layout), 0 if float(layout.row).is_integer() else 1
         for behind in range(min(most, int(now["y"])) + 1):
-            if self.read(picture, start=now["y"] - behind, height=height).ok:
+            wanted = {"height": height, "start": now["y"] - behind, "slack": slack}
+            if score_lines(lines, layout, **wanted).ok and score(picture, layout, pixels=self.app not in VIEWS, **wanted).ok:
                 if behind:
                     self.ctx.note(f"the screen stands {behind} px behind the page, so the picture may end there")
                 return behind

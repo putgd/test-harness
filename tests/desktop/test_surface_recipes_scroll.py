@@ -248,11 +248,14 @@ class ScreenBehindThePage(unittest.TestCase):
         fixture.ctx = SimpleNamespace(profile={"session": session}, shell=lambda _command: {"returncode": code}, note=notes.append)
         fixture.scope, fixture.app = SimpleNamespace(root="/run/x"), "usual"
         fixture.spec = {"width": 1000, "height": 720, "rows": 100, "header": 0, "footer": 0, "left": 200, "top": 120}
-        fixture.state = lambda: {"y": at, "dpr": dpr}
+        asked = []
+        fixture.state = lambda: asked.append(1) or {"y": at, "dpr": dpr}
         whole = page(range(100), layout)
-        fixture._fetched = lambda _path: whole.crop((0, shown, 1000, shown + 720))
+        fixture._fetched = lambda _path, _called: whole.crop((0, shown, 1000, shown + 720))
         with patch.object(Scroll, "rect", (200, 120, 1000, 720)):
-            return fixture.screen_behind(), notes
+            behind = fixture.screen_behind()
+        self.assertLessEqual(len(asked), 2, "each question is a program started on the desktop")
+        return behind, notes
 
     def test_a_screen_that_stands_still_is_measured(self):
         self.assertEqual(self.behind(3280), (0, []))
