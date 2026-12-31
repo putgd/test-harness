@@ -38,7 +38,7 @@ def _banner_places(ctx, image):
     return (top, bottom) if ctx.profile.get('notification_server') == 'cinnamon' else (top,)
 
 
-def _card(part):
+def _banner_alone(part):
     """The banner alone, where it is a box of one colour in PART of the screen, or None. The lines of a wallpaper beside it cost the reader
     its words (Hyprland on NixOS, 2026-12-31). A bar is lower than a banner, and a wallpaper or a window doesn't end within PART."""
     _, ImageChops, _ = image_modules()
@@ -72,8 +72,8 @@ def _drawn(ctx, words):
     # One way of reading can take a 0 for a 6, and does so in every picture of the same banner (Hyprland on NixOS, 2026-12-31).
     # So the numbers count once two ways read the same; what only one way ever read is the answer when nothing else is.
     # The banner alone comes first: there 34 of 36 readings on NixOS were right, and with the wallpaper around it 6 of 72.
-    ways = (lambda part: (card := _card(part)) and tray._ocr(ctx, card, layout=6) or [],
-            lambda part: (card := _card(part)) and tray._ocr(ctx, tray._dark_on_light(card), layout=6) or [],
+    ways = (lambda part: (alone := _banner_alone(part)) and tray._ocr(ctx, alone, layout=6) or [],
+            lambda part: (alone := _banner_alone(part)) and tray._ocr(ctx, tray._dark_on_light(alone), layout=6) or [],
             lambda part: tray._ocr(ctx, part, layout=6), lambda part: tray._ocr(ctx, part, layout=11, uneven=True),
             lambda part: tray._ocr(ctx, tray._dark_on_light(part), layout=6))
     read_by, instead = {}, ''
