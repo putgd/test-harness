@@ -81,11 +81,11 @@ def _rgb_near(observed, expected, tolerance=2):
     return all(abs(a - b) <= tolerance for a, b in zip(observed[:3], expected))
 
 
-def _show_swatch(ctx, page, png_bytes, sample_offset, expected_rgb):
+def _show_swatch(ctx, page, png_bytes, sample_frac, expected_rgb):
     """Show PNG_BYTES on PAGE and wait until the framebuffer actually renders EXPECTED_RGB there."""
     page.up()
     rect = page.show(png=png_bytes, top=True)
-    sx, sy = _pt(ctx, rect[0] + sample_offset[0], rect[1] + sample_offset[1])
+    sx, sy = _pt(ctx, rect[0] + rect[2] * sample_frac[0], rect[1] + rect[3] * sample_frac[1])
     ctx.wait(lambda: _rgb_near(seen.screen(ctx).getpixel((sx, sy)), expected_rgb),
              'the synthetic swatch is drawn on screen', timeout=6, interval=.1)
     return rect
@@ -151,6 +151,21 @@ def _focus_tool(ctx, page, rect):
     return page.now(rect)
 
 
+def _close_settings(ctx):
+    """Close put.gd's main Settings window and wait until it is actually gone."""
+    title = ctx.profile['window_titles']['settings']
+    if not ctx.windows({'title': title}):
+        return
+    box = history._wait_window(ctx, 'settings')
+    if ctx.accessible({'role': 'push button', 'name': 'Close window', 'pid': box['pid'],
+                       'owned': True, 'visible': True, 'showing': True}):
+        ctx.click('text:Close window', window='settings')
+    else:
+        ctx.focus('settings', raise_window=False)
+        ctx.keys('Alt+F4')
+    ctx.wait(lambda: not ctx.windows({'title': title}), 'Settings window closed', timeout=10)
+
+
 def _open_from_window(ctx, page, action):
     """Open ACTION from the main window's Copy text split-button menu."""
     label = LABELS[action]
@@ -163,6 +178,7 @@ def _open_from_window(ctx, page, action):
                  or len(places) > 1 and places[-1] == places[-2],
                  "put.gd's window keeps its place", interval=.3)
     box, _, point = history._window_node(ctx, 'history', {'name': 'Copy text from region'})
+    ctx.focus('history', raise_window=False)
     ctx.click_at(*point, button='right', head=box.get('head', 0))
     ctx.wait(lambda: history._nodes(ctx, name=label + '*'), 'the Copy text menu shows ' + label)
     ctx.frame('copy-text-menu-' + action)
@@ -192,8 +208,8 @@ def _expect_no_artifacts(ctx, before_rows, before_files):
 
 def _swatch_point(ctx, rect, index):
     """Centre of swatch 0 (left half) or swatch 1 (right half) in framebuffer coordinates."""
-    offset_x = SWATCH_WIDTH // 4 if index == 0 else (3 * SWATCH_WIDTH) // 4
-    return _pt(ctx, rect[0] + offset_x, rect[1] + SWATCH_HEIGHT // 2)
+    frac_x = .25 if index == 0 else .75
+    return _pt(ctx, rect[0] + rect[2] * frac_x, rect[1] + rect[3] * .5)
 
 
 def _parse_dimensions(value):
@@ -231,13 +247,13 @@ def pick_color_hotkey(ctx):
         before_rows, before_files = _artifacts_count(ctx)
         two_swatch = _two_swatch_png()
         wrong_swatch = _solid_swatch_png(SWATCH_ALT)
-        state = {'rect': _show_swatch(ctx, page, two_swatch, (SWATCH_WIDTH // 4, SWATCH_HEIGHT // 2), SWATCH_A)}
+        state = {'rect': _show_swatch(ctx, page, two_swatch, (.25, .5), SWATCH_A)}
 
         def swap_to_wrong():
-            state['rect'] = _show_swatch(ctx, page, wrong_swatch, (SWATCH_WIDTH // 4, SWATCH_HEIGHT // 2), SWATCH_ALT)
+            state['rect'] = _show_swatch(ctx, page, wrong_swatch, (.25, .5), SWATCH_ALT)
 
         def restore_swatches():
-            state['rect'] = _show_swatch(ctx, page, two_swatch, (SWATCH_WIDTH // 4, SWATCH_HEIGHT // 2), SWATCH_A)
+            state['rect'] = _show_swatch(ctx, page, two_swatch, (.25, .5), SWATCH_A)
 
         def pick_swatch(index, expected, label, shows):
             def check():
@@ -295,7 +311,7 @@ def pick_color_tray_and_window(ctx):
 
         def run_route(route, swatch_index, expected, shows):
             def check():
-                rect = _show_swatch(ctx, page, state['png'], (SWATCH_WIDTH // 4, SWATCH_HEIGHT // 2), state['sample'])
+                rect = _show_swatch(ctx, page, state['png'], (.25, .5), state['sample'])
                 text.click_page(ctx, page, rect)
                 before = text.sentinel(scope)
                 with selectors._portal_scope(ctx):
@@ -339,7 +355,7 @@ def pick_color_controls(ctx):
         text.bind(ctx, scope, 'pickcolor', text.CHORD)
         page, paste = ctx.fixture('proof-page'), ctx.fixture('paste-target')
         ctx.text.page = page
-        rect = _show_swatch(ctx, page, _two_swatch_png(), (SWATCH_WIDTH // 4, SWATCH_HEIGHT // 2), SWATCH_A)
+        rect = _show_swatch(ctx, page, _two_swatch_png(), (.25, .5), SWATCH_A)
 
         # 1. Arrow-key nudge across the vertical seam between #2A8C4E and #CC5424, then Enter copies.
         nudge_on = [True]
@@ -352,9 +368,9 @@ def pick_color_controls(ctx):
             with selectors._portal_scope(ctx):
                 _trigger_hotkey(ctx, page)
                 cur = _focus_tool(ctx, page, rect)
-                # Hover 2 px inside the left swatch (#2A8C4E); 3 Right presses cross cleanly into #CC5424.
-                px, py = _pt(ctx, cur[0] + SWATCH_WIDTH // 2 - 2, cur[1] + SWATCH_HEIGHT // 2)
-                ctx.hover(px, py)
+                # Hover 2 output px inside the left swatch (#2A8C4E); 3 Right presses cross cleanly into #CC5424.
+                seam_x, mid_y = _pt(ctx, cur[0] + cur[2] * .5, cur[1] + cur[3] * .5)
+                ctx.hover(seam_x - 2, mid_y)
                 before_readout = _wait_tool_description(ctx, '#')
                 if nudge_on[0]:
                     ctx.keys('Right', 'Right', 'Right')
@@ -442,8 +458,7 @@ def pick_color_format(ctx):
         text.bind(ctx, scope, 'pickcolor', text.CHORD)
         # Seed through Scope so cleanup always restores the baseline colorPickerFormat.
         scope.patch({'preferences': {'colorPickerFormat': 'hex'}})
-        page, paste = ctx.fixture('proof-page'), ctx.fixture('paste-target')
-        ctx.text.page = page
+        page = paste = None
         solid = _solid_swatch_png(SWATCH_A)
 
         def saved_format(mode):
@@ -454,23 +469,33 @@ def pick_color_format(ctx):
             ctx.expect(settings.page(ctx) == 'Capture', 'Settings Capture page remains active')
 
         for index, mode, other_mode, expected in FORMAT_CASES:
+            if page is not None and text._hyprland(ctx):
+                text._leaves_full_screen(ctx, page.role)
             settings.opened(ctx, 1, fixture='app-profile')
+            if text._hyprland(ctx):
+                places = []
+                ctx.wait(lambda: places.append({k: v for k, v in ctx.geometry('settings').items() if k in ('x', 'y', 'width', 'height')})
+                         or len(places) > 1 and places[-1] == places[-2],
+                         'Settings keeps its place', interval=.3)
             ctx.focus('settings', raise_window=True)
             settings.choose(ctx, 'colorPickerFormat', index)
             saved_format(mode)
             ctx.frame('format-' + mode, window='settings')
-            history._close_window(ctx, 'settings')
+            _close_settings(ctx)
+            if page is None:
+                page, paste = ctx.fixture('proof-page'), ctx.fixture('paste-target')
+                ctx.text.page = page
 
             shows = 'Pick screen color copies the swatch in ' + mode + ' format (' + expected + ')'
 
             def pick_formatted(wanted=expected, fmt=mode, claim=shows):
-                rect = _show_swatch(ctx, page, solid, (SWATCH_WIDTH // 2, SWATCH_HEIGHT // 2), SWATCH_A)
+                rect = _show_swatch(ctx, page, solid, (.5, .5), SWATCH_A)
                 text.click_page(ctx, page, rect)
                 before = text.sentinel(scope)
                 with selectors._portal_scope(ctx):
                     _trigger_hotkey(ctx, page)
                     cur = _focus_tool(ctx, page, rect)
-                    px, py = _pt(ctx, cur[0] + SWATCH_WIDTH // 2, cur[1] + SWATCH_HEIGHT // 2)
+                    px, py = _pt(ctx, cur[0] + cur[2] * .5, cur[1] + cur[3] * .5)
                     ctx.hover(px, py)
                     readout = _wait_tool_description(ctx, 'px')
                     ctx.frame('pick-format-' + fmt + '-overlay')
@@ -509,7 +534,7 @@ def ruler_hotkey(ctx):
         ctx.text.page = page
         before_rows, before_files = _artifacts_count(ctx)
         ref_png = _reference_box_png(RULER_W, RULER_H)
-        rect = _show_swatch(ctx, page, ref_png, (RULER_W // 2, RULER_H // 2), SWATCH_A)
+        rect = _show_swatch(ctx, page, ref_png, (.5, .5), SWATCH_A)
         span = [(RULER_W, RULER_H)]
         shows = 'Pixel ruler by hotkey shows and copies the 240 × 120 px measurement on Enter'
 
@@ -521,7 +546,8 @@ def ruler_hotkey(ctx):
                 _trigger_hotkey(ctx, page)
                 cur = _focus_tool(ctx, page, rect)
                 dw, dh = span[0]
-                ctx.drag(_pt(ctx, cur[0], cur[1]), _pt(ctx, cur[0] + dw, cur[1] + dh))
+                x0, y0 = _pt(ctx, cur[0], cur[1])
+                ctx.drag((x0, y0), (x0 + dw, y0 + dh))
                 # Releasing the drag holds the measurement on screen without copying yet.
                 ctx.expect(_overlay_open(ctx), 'the pixel ruler stays open after drag release')
                 ctx.expect(text.clipboard(scope) == before, 'drag release holds the measurement without copying yet')
@@ -566,7 +592,7 @@ def ruler_tray_and_window(ctx):
             ref_png = _reference_box_png(width, height)
 
             def check():
-                rect = _show_swatch(ctx, page, ref_png, (width // 2, height // 2), SWATCH_A)
+                rect = _show_swatch(ctx, page, ref_png, (.5, .5), SWATCH_A)
                 text.click_page(ctx, page, rect)
                 before = text.sentinel(scope)
                 with selectors._portal_scope(ctx):
@@ -576,7 +602,8 @@ def ruler_tray_and_window(ctx):
                         _open_from_window(ctx, page, 'ruler')
                     cur = _focus_tool(ctx, page, rect)
                     dw, dh = (RULER_WRONG_W, RULER_WRONG_H) if wrong_span[0] else (width, height)
-                    ctx.drag(_pt(ctx, cur[0], cur[1]), _pt(ctx, cur[0] + dw, cur[1] + dh))
+                    x0, y0 = _pt(ctx, cur[0], cur[1])
+                    ctx.drag((x0, y0), (x0 + dw, y0 + dh))
                     readout = _wait_tool_description(ctx, '×')
                     ctx.frame('ruler-' + route + '-held')
                     ctx.keys(copy_key)
@@ -619,7 +646,7 @@ def ruler_controls(ctx):
         text.bind(ctx, scope, 'ruler', text.CHORD)
         page, paste = ctx.fixture('proof-page'), ctx.fixture('paste-target')
         ctx.text.page = page
-        rect = _show_swatch(ctx, page, _reference_box_png(RULER_W, RULER_H), (RULER_W // 2, RULER_H // 2), SWATCH_A)
+        rect = _show_swatch(ctx, page, _reference_box_png(RULER_W, RULER_H), (.5, .5), SWATCH_A)
 
         # 1. A second drag while held replaces the measurement, and Ctrl+C copies the new span.
         remeasure_on = [True]
@@ -632,10 +659,11 @@ def ruler_controls(ctx):
             with selectors._portal_scope(ctx):
                 _trigger_hotkey(ctx, page)
                 cur = _focus_tool(ctx, page, rect)
-                ctx.drag(_pt(ctx, cur[0], cur[1]), _pt(ctx, cur[0] + RULER_WRONG_W, cur[1] + RULER_WRONG_H))
+                x0, y0 = _pt(ctx, cur[0], cur[1])
+                ctx.drag((x0, y0), (x0 + RULER_WRONG_W, y0 + RULER_WRONG_H))
                 first_readout = _wait_tool_description(ctx, '×')
                 if remeasure_on[0]:
-                    ctx.drag(_pt(ctx, cur[0], cur[1]), _pt(ctx, cur[0] + RULER_W, cur[1] + RULER_H))
+                    ctx.drag((x0, y0), (x0 + RULER_W, y0 + RULER_H))
                 second_readout = _wait_tool_description(ctx, '×')
                 ctx.frame('ruler-remeasured')
                 ctx.keys('Ctrl+C')
@@ -652,14 +680,15 @@ def ruler_controls(ctx):
 
         # 2. Esc closes a held pixel ruler and clears its overlay off screen.
         shows_clear = 'Esc closes the held pixel ruler and clears the overlay off screen'
-        rect = _show_swatch(ctx, page, _reference_box_png(RULER_W, RULER_H), (RULER_W // 2, RULER_H // 2), SWATCH_A)
+        rect = _show_swatch(ctx, page, _reference_box_png(RULER_W, RULER_H), (.5, .5), SWATCH_A)
         text.click_page(ctx, page, rect)
         box = _clean_box(ctx, rect)
         clean = seen.screen(ctx).crop(box)
         with selectors._portal_scope(ctx):
             _trigger_hotkey(ctx, page)
             cur = _focus_tool(ctx, page, rect)
-            ctx.drag(_pt(ctx, cur[0], cur[1]), _pt(ctx, cur[0] + RULER_W, cur[1] + RULER_H))
+            x0, y0 = _pt(ctx, cur[0], cur[1])
+            ctx.drag((x0, y0), (x0 + RULER_W, y0 + RULER_H))
             ctx.frame('ruler-before-esc')
             _overlay_stands(ctx)
 
@@ -680,7 +709,8 @@ def ruler_controls(ctx):
             with selectors._portal_scope(ctx):
                 _trigger_hotkey(ctx, page)
                 cur = _focus_tool(ctx, page, rect)
-                ctx.drag(_pt(ctx, cur[0], cur[1]), _pt(ctx, cur[0] + RULER_W, cur[1] + RULER_H))
+                x0, y0 = _pt(ctx, cur[0], cur[1])
+                ctx.drag((x0, y0), (x0 + RULER_W, y0 + RULER_H))
                 ctx.keys('Return' if accept_on_esc[0] else 'Esc')
             _overlay_closed(ctx)
             time.sleep(.5)
@@ -703,10 +733,11 @@ def ruler_controls(ctx):
                 _trigger_hotkey(ctx, page)
                 cur = _focus_tool(ctx, page, rect)
                 if accept_on_rc[0]:
-                    ctx.drag(_pt(ctx, cur[0], cur[1]), _pt(ctx, cur[0] + RULER_W, cur[1] + RULER_H))
+                    x0, y0 = _pt(ctx, cur[0], cur[1])
+                    ctx.drag((x0, y0), (x0 + RULER_W, y0 + RULER_H))
                     ctx.keys('Return')
                 else:
-                    ctx.click_at(*_pt(ctx, cur[0] + RULER_W // 2, cur[1] + RULER_H // 2), button='right')
+                    ctx.click_at(*_pt(ctx, cur[0] + cur[2] * .5, cur[1] + cur[3] * .5), button='right')
             _overlay_closed(ctx)
             time.sleep(.5)
             got = text.clipboard(scope)
