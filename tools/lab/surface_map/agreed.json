@@ -43496,5 +43496,13 @@
   "at": "2026-12-26T18:39:38Z",
   "ours": "The test desktop lacks librsvg2-common, so its top bar can't draw symbolic icons and shows coloured ones. The check looks at the bar, and there it could never pass. put.gd's icon is right.",
   "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "tray_rows.capture_delay",
+  "desktop": "omarchy-hyprland-wayland",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:41:05Z",
+  "ours": "The submenu was drawn in full, with 3 seconds, 5 seconds and 10 seconds. The check read only its upper rows. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
  }
 ]
