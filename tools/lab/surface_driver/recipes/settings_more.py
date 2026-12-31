@@ -198,7 +198,7 @@ def redaction_list(ctx):
         settings.frame(ctx, 'list-added', TEXT_REDACTION)
         history._close_window(ctx, 'settings')
 
-        def run_list(label, entry='My redaction list'):
+        def run_list(label, entry='All of these'):
             with editor._session(ctx, path=path) as operation:
                 editor._tool(ctx, operation, 'redact')
                 marks = lambda: editor._inspect(ctx, operation)['shapes']
