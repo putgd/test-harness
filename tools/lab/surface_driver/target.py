@@ -409,6 +409,7 @@ class Target:
         self.socket = checked_socket(self.root + '/runtime/putgd/session.sock')
         checked_socket(str(self.run / 'qmp.sock'))
         self.started = False
+        self.first_start = {}           # seconds: the font list, and put.gd's own first start (start)
         self.bin_dir = bin_dir
         self.app_executable = app_executable
         self.buffer_witness = None
@@ -626,6 +627,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             checked_socket(self.buffer_witness.path)
             self.buffer_witness.start()
             display = 'WAYLAND_DISPLAY=' + shlex.quote(self.buffer_witness.path) + ' '
+        self.build_font_list()
+        launched = time.monotonic()
         result = self.execute('nohup env PUTGD_VERSION_COUNT=0 '+display+shlex.quote(self.app_executable)+' --background > '+shlex.quote(self.root+'/app.log')+' 2>&1 < /dev/null &')
         if result['returncode']:
             raise RecipeBlocked('could not start isolated resident')
@@ -637,12 +640,23 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             if response['returncode'] == 0:
                 envelope = json.loads(response['stdout'])
                 if envelope.get('ok'):
+                    self.first_start['app'] = round(time.monotonic() - launched, 1)
                     from .appimage import prepare
                     prepare(self)
                     return envelope['result']
             if time.monotonic() > deadline:
                 raise RecipeBlocked('isolated resident did not answer capabilities; private app.log retained')
             time.sleep(.25)
+
+    def build_font_list(self):
+        """Build the list of fonts that every desktop keeps, before put.gd starts here for the first time.
+
+        The run's private cache is empty, so the first program that draws text builds it. That was the capture helper: with Aurora's
+        large fonts it took 4 to 10 s, and put.gd gives up after 10 s (scroll_helper_failed, 2026-12-31). A person's desktop has the list
+        already. How long this took and how long put.gd took by itself is noted at the first capture (DriverContext._first_capture)."""
+        begun = time.monotonic()
+        built = self.execute('command -v fc-list >/dev/null && timeout -k 5 45 fc-list >/dev/null 2>&1')
+        self.first_start['fonts'] = None if built['returncode'] else round(time.monotonic() - begun, 1)
 
     def preflight(self):
         result = self.execute("python3 - <<'SD_PREFLIGHT'\n" + PREFLIGHT + '\nSD_PREFLIGHT\n')

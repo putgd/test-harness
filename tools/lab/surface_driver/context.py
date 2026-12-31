@@ -29,6 +29,8 @@ SETTLE_SECONDS, SETTLE_INTERVAL, SETTLE_FRESH = 5, .1, 1
 # The place of a window and the size that its program gives it don't fit together, as while it opens or moves over for another one.
 MISMATCH = re.compile(r'compositor window for .* \(0 matches\); compositor has for pid \d+: ')
 DISPLAY_READ_FAILED = 'the display could not be read'
+# What starts a capture: put.gd's methods, and the MCP helper's tools for them.
+FIRST_CAPTURE = frozenset(('scroll.prepare', 'recording.prepare', 'prepare_scroll_capture', 'prepare_recording'))
 RECORDING_CLEANUP_METHODS = frozenset(('recording.capabilities', 'recording.cancel'))
 
 
@@ -102,6 +104,7 @@ class DriverContext(Context):
         self._click_count = 1
 
         self.evidence = Evidence(self.out)
+        self._first_capture_noted = False
         self._shell = None
         self.red = self.broken = False
         self.begin(None)
@@ -1464,6 +1467,37 @@ class DriverContext(Context):
                 raise
             self._press_open = False
 
+    @contextlib.contextmanager
+    def _first_capture(self, method, also=''):
+        """The run's first capture starts put.gd's helper for the first time. How long that took is noted, whichever way it was asked for
+        and also when it failed: the font list is there by then (Target.build_font_list), and a slow start of put.gd must stay visible."""
+        if self._first_capture_noted or method not in FIRST_CAPTURE:
+            yield {}
+            return
+        asked, answer = time.monotonic(), {'how': 'failed'}
+        try:
+            yield answer
+        finally:
+            took = time.monotonic() - asked
+            if answer['how'] != 'initializing':     # put.gd refused before anything began, and is asked again
+                self._first_capture_noted = True
+                times = getattr(self.target, 'first_start', {})
+                fonts, app = times.get('fonts'), times.get('app')
+                self.note('first capture of this run: %s %s after %.1f s%s; put.gd itself started in %s; %s' % (
+                    method, answer['how'], took, also, 'an unknown time' if app is None else '%.1f s' % app,
+                    'the font list could not be built before that' if fonts is None else 'the font list was built before that, in %.1f s' % fonts))
+
+    @staticmethod
+    def _how(reply):
+        """What put.gd's answer says of a request, or the MCP library's, which may not say it in so many words."""
+        if not isinstance(reply, dict):
+            return 'failed'
+        if reply.get('ok') is True:
+            return 'was ready'
+        if (reply.get('error') or {}).get('code') == 'initializing':
+            return 'initializing'
+        return 'failed' if 'ok' in reply or reply.get('isError') or not reply else 'answered'
+
     def cli(self,*args,timeout=60,cleanup=False):
         if cleanup and (not args or args[0] not in RECORDING_CLEANUP_METHODS):
             raise RecipeBlocked('resident cleanup is limited to recording inspection/cancellation')
@@ -1482,7 +1516,10 @@ class DriverContext(Context):
                 result = self.target.cli(*args,timeout=min(timeout,30,CLEANUP_TIMEOUT_CAP))
         else:
             try:
-                result = self.target.cli(*args,timeout=min(timeout,max(.1,self._deadline-time.monotonic())))
+                with self._first_capture(args[0] if args else None) as first:
+                    result = self.target.cli(*args,timeout=min(timeout,max(.1,self._deadline-time.monotonic())))
+                    with contextlib.suppress(ValueError):
+                        first['how'] = self._how(json.loads(result['stdout']))
             except RecipeBlocked as error:
                 self._stop_if_over('a put.gd command', error)
                 raise
@@ -1545,10 +1582,13 @@ async def main():
 asyncio.run(main())
 '''
         code = 'HELPER='+repr(helper)+'\nSOCKET='+repr(self.target.socket)+'\nTOOL='+repr(tool)+'\nARGS='+repr(arguments or {})+'\n'+code
-        result = self.shell(shlex.quote(python)+" - <<'SD_MCP'\n"+code+'SD_MCP\n')
-        if result['returncode']:
-            raise RecipeBlocked('official MCP client/helper unavailable or failed; configure mcp_python and mcp_helper in profile')
-        value = json.loads(result['stdout'])
+        self._check_time()
+        with self._first_capture(tool, ' (the start of the MCP client is part of that)') as first:
+            result = self.shell(shlex.quote(python)+" - <<'SD_MCP'\n"+code+'SD_MCP\n')
+            if result['returncode']:
+                raise RecipeBlocked('official MCP client/helper unavailable or failed; configure mcp_python and mcp_helper in profile')
+            value = json.loads(result['stdout'])
+            first['how'] = self._how(value)
         self._observed(value)
         return value
 

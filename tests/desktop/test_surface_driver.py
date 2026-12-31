@@ -495,6 +495,88 @@ class StillStarting(unittest.TestCase):
                              ('its time is over',["put.gd answered history_io; the check was over before SQLite's code was read"]))
 
 
+class FirstCapture(unittest.TestCase):
+    """The font list is there before put.gd starts, and a slow start of put.gd stays visible in the check's notes."""
+    def start(self, fonts=0):
+        """Target.start up to put.gd's first answer, on a clock of its own: the list takes 6 s, put.gd 2 s."""
+        clock,ran=[100.0],[]
+        target=Target.__new__(Target)
+        target.__dict__.update(root='/tmp/sd-fonts',app_executable='putgd',buffer_witness=None,first_start={})
+        def execute(script,timeout=60):
+            ran.append(script)
+            clock[0]+=6 if 'fc-list' in script else .5
+            return {'returncode':fonts if 'fc-list' in script else 0,'stdout':'','stderr':''}
+        def cli(method):
+            clock[0]+=1.5
+            return {'returncode':0,'stdout':json.dumps({'ok':True,'result':{}}),'stderr':''}
+        target.execute,target.cli,target.preflight,target.preserve_clipboard=execute,cli,Mock(),Mock()
+        with patch('tools.lab.surface_driver.target.time.monotonic',lambda:clock[0]), patch('tools.lab.surface_driver.appimage.prepare'):
+            target.start()
+        return target.first_start,ran
+
+    def test_the_list_is_built_once_and_before_putgd_starts(self):
+        times,ran=self.start()
+        self.assertEqual(times,{'fonts':6.0,'app':2.0})        # the list's time is never counted as put.gd's
+        at=lambda word:[i for i,script in enumerate(ran) if word in script]
+        self.assertEqual(len(at('fc-list')),1)
+        self.assertLess(at('fc-list')[0],at('nohup')[0])
+
+    def test_a_desktop_without_the_tool_still_starts(self):
+        self.assertEqual(self.start(fonts=127)[0],{'fonts':None,'app':2.0})
+
+    def notes(self, *answers, times, method='scroll.prepare', by='call'):
+        """ANSWERS: the seconds each takes, and the error's code or None."""
+        clock,left=[100.0],list(answers)
+        target=FakeTarget();target.first_start=times
+        def reply(*args,timeout=60):
+            seconds,code=left.pop(0);clock[0]+=seconds
+            if code=='gone':raise RecipeBlocked('target session command unavailable')
+            return {'returncode':0,'stdout':json.dumps({'ok':False,'error':{'code':code}} if code else {'ok':True,'result':{}}),'stderr':''}
+        target.cli=target.execute=reply
+        ctx=DriverContext(target,dict(desktop='mint-cinnamon-x11',host='boat',placement='guest',package='deb',destination='local'),
+                          load_profile('mint-cinnamon-x11'),'/tmp',self.enterContext(tempfile.TemporaryDirectory()))
+        function=lambda ctx:None
+        function.__module__,function.__name__='albums','blocking'
+        ctx.begin(Recipe((),function,timeout=300))
+        ctx._captured=['a picture']         # what the checks of the selectors keep there is theirs
+        with patch('tools.lab.surface_driver.context.time.monotonic',lambda:clock[0]), \
+             patch('tools.lab.surface_driver.context.time.sleep',lambda seconds:clock.__setitem__(0,clock[0]+seconds)):
+            ctx._deadline=clock[0]+300
+            while left:
+                try:
+                    getattr(ctx,by)(method)
+                except (DriverFailed,RecipeBlocked):
+                    pass
+        return [note for note in ctx.notes if 'first capture' in note]
+
+    LIST='the font list was built before that, in 6.2 s'
+
+    def test_the_first_capture_says_how_long_it_took_and_no_later_one(self):
+        for by,method in (('call','scroll.prepare'),('call','recording.prepare'),('cli','scroll.prepare'),('mcp','prepare_scroll_capture')):
+            with self.subTest(by=by,method=method):
+                self.assertEqual(self.notes((1.3,None),(.4,None),times={'fonts':6.2,'app':2.1},by=by,method=method),
+                                 ['first capture of this run: '+method+' was ready after 1.3 s'+(' (the start of the MCP client is part of that)' if by=='mcp' else '')+
+                                  '; put.gd itself started in 2.1 s; '+self.LIST])
+
+    def test_a_first_capture_that_fails_says_so_too(self):
+        for code in ('scroll_helper_failed','gone'):
+            self.assertEqual(self.notes((10.5,code),times={'fonts':None}),
+                             ['first capture of this run: scroll.prepare failed after 10.5 s; put.gd itself started in an unknown time; '
+                              'the font list could not be built before that'])
+
+    def test_only_an_answer_that_says_so_was_ready(self):
+        for reply,how in (({'ok':True},'was ready'),({'ok':False,'error':{'code':'busy'}},'failed'),({'content':[],'isError':True},'failed'),
+                          ({'content':[{'type':'text','text':'{}'}],'isError':False},'answered'),({},'failed'),([],'failed')):
+            self.assertEqual(DriverContext._how(reply),how,reply)
+
+    def test_a_refusal_while_putgd_starts_is_no_capture_yet(self):
+        self.assertEqual(self.notes((.2,'initializing'),(1.3,None),times={'fonts':6.2,'app':2.1}),
+                         ['first capture of this run: scroll.prepare was ready after 1.3 s; put.gd itself started in 2.1 s; '+self.LIST])
+
+    def test_other_requests_are_not_the_first_capture(self):
+        self.assertEqual(self.notes((1,None),times={},method='scroll.capabilities'),[])
+
+
 class CleanupShellBounds(unittest.TestCase):
     """Validator B2, N1 and N3 on #680: the cleanup hook's own boundaries."""
     env=dict(desktop='mint-cinnamon-x11',host='boat',placement='guest',package='deb',destination='local')
