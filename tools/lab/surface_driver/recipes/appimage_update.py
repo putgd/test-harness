@@ -209,6 +209,7 @@ def restart(ctx, image, env, before, installed, wanted, channel, document):
     with proves(ctx, RESTART, 'Restart retires the old runtime and mount and starts the exact installed release', 'restart.json'):
         settings.live_click(ctx, 'restartAfterUpdate')
         candidate = wait_for_restart(ctx, before)
+        ctx.app_restarts()
         # The session socket listens before UpdateService settles the backup.
         ctx.wait(lambda: (_status(ctx)['install']['installed'] or {}).get('settled') is True,
                  'The restarted resident has processed the pending update', timeout=30)

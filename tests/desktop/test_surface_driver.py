@@ -19,7 +19,7 @@ from unittest.mock import Mock, call, patch
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
-from tools.lab.surface_driver.api import DriverFailed, Recipe, RecipeBlocked, RecipeFailed, ReceiptRow, Stopped
+from tools.lab.surface_driver.api import DriverFailed, GuestUnreachable, Recipe, RecipeBlocked, RecipeFailed, ReceiptRow, Stopped
 from tools.lab.surface_driver.catalog import Catalog, compare
 from tools.lab.surface_driver.context import DriverContext
 from tools.lab.surface_driver.profiles import load_profile
@@ -449,7 +449,7 @@ class StartedBeforeInput(unittest.TestCase):
                 return {'returncode':0,'stdout':'{"ok":true,"result":{}}','stderr':''}
             self.assertEqual(self.sent,[])      # the question comes before the input
             code=self.answers.pop(0) if len(self.answers)>1 else self.answers[0]
-            details={'errorLogId':'e1'} if code=='profile_not_found' else {}
+            details={'errorLogId':'e1'} if code=='files_rejected' else {}
             return {'returncode':0,'stdout':json.dumps({'ok':False,'error':{'code':code,'details':details}}),'stderr':''}
         target.cli=cli
         self.ctx.shell=lambda script,**_:{'returncode':0 if self.runs else 1,'stdout':'','stderr':''}
@@ -471,7 +471,7 @@ class StartedBeforeInput(unittest.TestCase):
         self.asked.clear();self.sent.clear()
 
     def test_the_first_input_waits_until_putgd_takes_uploads_and_leaves_no_trace(self):
-        self.answers=['initializing']*9+['profile_not_found']
+        self.answers=['initializing']*9+['files_rejected']
         self.ctx.keys('Tab')
         self.assertEqual((self.asked,self.sent),(['upload.files']*10+['errors.clear'],['key']))
         self.assertRegex(self.ctx.notes[0],'^put.gd was still starting: the first input waited 2.[0-9] s for it$')
@@ -479,7 +479,7 @@ class StartedBeforeInput(unittest.TestCase):
         self.assertEqual((len(self.asked),len(self.sent)),(11,3))
 
     def test_it_is_asked_again_after_each_start(self):
-        self.answers=['profile_not_found']
+        self.answers=['files_rejected']
         for again in (lambda:None,lambda:self.ctx.call('ui.quit'),lambda:self.ctx.app_restarts(),self.begin):
             again();self.asked.clear();self.sent.clear()
             self.ctx.keys('Tab')
@@ -498,10 +498,38 @@ class StartedBeforeInput(unittest.TestCase):
         self.assertEqual((self.sent,self.ctx.target.cli.call_count),(['key','key'],1))
         self.assertIn('did not say whether it has started',self.ctx.notes[0])
 
+    def test_a_lost_desktop_is_no_putgd_that_stands_still(self):
+        self.ctx.target.cli=Mock(side_effect=GuestUnreachable('gone'))
+        with self.assertRaises(GuestUnreachable):
+            self.ctx.keys('Tab')
+        self.assertEqual(self.sent,[])
+
+    def test_a_putgd_without_a_database_holds_nothing_up(self):
+        cli=self.ctx.target.cli
+        self.ctx.target.cli=lambda *args,timeout=60:self.fail('waited too long') if timeout>10 else cli(*args) if args[0]!='errors.clear' else (_ for _ in ()).throw(RecipeBlocked('no answer'))
+        self.answers=['files_rejected']
+        self.ctx.keys('Tab')
+        self.assertEqual(self.sent,['key'])
+        self.assertIn('stays in the Error log: no answer',self.ctx.notes[0])
+
+    def test_a_key_that_a_check_sends_without_the_driver_waits_too(self):
+        target=Target.__new__(Target)
+        target._require_released_modifiers=Mock(side_effect=AssertionError('the key came first'))
+        target.before_key=Mock(side_effect=RecipeBlocked('still starting'))
+        with self.assertRaisesRegex(RecipeBlocked,'still starting'):
+            Target.key.__wrapped__(target,['a'])
+        self.assertEqual(self.ctx.target.before_key,self.ctx._app_started)
+
     def test_every_way_to_click_or_type_waits(self):
-        point=dict(role='push button',rect=[10,10,20,20],pid=7,enabled=True)
-        self.ctx.accessible=lambda query:[point]
-        ways=dict(keys=lambda:self.ctx.keys('Tab'),text=lambda:self.ctx.type_text('a'),at=lambda:self.ctx.click_at(9,9),hover=lambda:self.ctx.hover(9,9),
+        # Nothing may be looked for before the wait either: it could move or go meanwhile.
+        self.ctx.accessible=self.ctx.geometry=self.ctx._place_of=self.ctx.notifications=Mock(side_effect=AssertionError('looked too early'))
+        self.ctx._current_window='album'
+        def held():
+            with self.ctx.held_keys('Shift'):
+                pass
+        ways=dict(click=lambda:self.ctx.click('text:Share album','album'),twice=lambda:self.ctx.double_click('text:Share album','album'),
+                  twice_at=lambda:self.ctx.double_click_at(9,9),own=lambda:self.ctx.hover_accessible({'owned':True,'pid':7}),held=held,
+                  leaves=lambda:self.ctx.drag((9,9),(19,19),leaves=True),notice=lambda:self.ctx.notification_action(1),keys=lambda:self.ctx.keys('Tab'),text=lambda:self.ctx.type_text('a'),at=lambda:self.ctx.click_at(9,9),hover=lambda:self.ctx.hover(9,9),
                   scroll=lambda:self.ctx.scroll(9,9,1),drag=lambda:self.ctx.drag((9,9),(19,19)),focus=lambda:self.ctx.focus('album'),
                   tray=lambda:self.ctx.click_accessible({'application':'panel'}),drawn=lambda:self.ctx.click_drawn(9,9,0,lambda image:True),
                   key=lambda:self.ctx.key_drawn('Tab',0,lambda image:True),dragged=lambda:self.ctx.drag_drawn((9,9),(19,19),0,lambda image:True))
@@ -515,6 +543,7 @@ class StartedBeforeInput(unittest.TestCase):
                 act()
             self.assertEqual(self.sent,[])
         self.begin()
+        self.ctx.geometry=lambda role:{'x':0,'y':0,'width':100,'height':80,'pid':7,'window_id':'10'}
         self.ctx.focus('album',looks_only=True)     # a look waits for nothing
         self.assertEqual(self.asked,[])
 
@@ -529,7 +558,7 @@ class StartedBeforeInput(unittest.TestCase):
             self.ctx.keys('Tab')
 
     def test_without_a_running_putgd_nothing_is_waited_for(self):
-        self.runs,self.answers=False,['initializing','profile_not_found']
+        self.runs,self.answers=False,['initializing','files_rejected']
         self.ctx.keys('Tab')
         self.assertEqual((self.asked,self.sent),([],['key']))
         self.runs=True;self.sent.clear()        # and once it runs, it is asked

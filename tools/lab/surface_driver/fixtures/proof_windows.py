@@ -87,7 +87,7 @@ class Page:
                 self.beside = False
                 self.window.fullscreen_on_monitor(Gdk.Display.get_default().get_default_screen(), 0)
             self.area.queue_draw()
-            self.reach(front=False)
+            self.reach(command['ask'], front=False)
         elif command['do'] == 'beside panel':
             self.goal = None
             self.beside, self.serial = True, self.serial + 1
@@ -101,19 +101,18 @@ class Page:
             self.area.queue_draw()
         elif command['do'] == 'raise':
             bring_up(self.window)
-            if hyprland() and not self.beside:
-                self.reach(front=True)
-            else:
-                say(state='up', active=True, full=True)
+            # Only Hyprland is known to leave a page behind that asked to come to the front.
+            self.reach(command['ask'], front=hyprland())
 
     PATIENCE = .6, 1.5      # seconds: before the page asks for the whole screen for the first time, and between two times
     GIVES_UP = 10
 
-    def reach(self, front):
+    def reach(self, ask, front):
         """Look ten times a second whether the page has the whole monitor, and with FRONT whether it is also the active window. It asks again
-        until it has: another window that opens beside it takes the whole screen from it, at any moment (Omarchy, 2026-12-31)."""
+        until it has: another window that opens beside it takes the whole screen from it, at any moment (Omarchy, 2026-12-31). Then it tells
+        the driver, which goes on only now, and asks no more: the next window beside it is one that the check opens."""
         now = time.monotonic()
-        self.goal = goal = dict(front=front, good=0, asked=now, patience=self.PATIENCE[0 if front else 1], until=now + self.GIVES_UP)
+        self.goal = goal = dict(ask=ask, front=front, good=0, asked=now, patience=self.PATIENCE[0], until=now + self.GIVES_UP)
         GLib.timeout_add(100, self.reached, goal)
 
     def reached(self, goal):
@@ -121,12 +120,13 @@ class Page:
         if goal is not self.goal:
             return False        # a newer command has taken its place
         box, now = self.monitor.get_geometry(), time.monotonic()
-        full = (self.area.get_allocated_width(), self.area.get_allocated_height()) == (box.width, box.height)
+        # Beside the panel it is maximized, and that is all it wants.
+        full = self.beside or (self.area.get_allocated_width(), self.area.get_allocated_height()) == (box.width, box.height)
         active = bool(self.window.is_active())
         goal['good'] = goal['good'] + 1 if full and (active or not goal['front']) else 0
-        if goal['good'] == 3 or now > goal['until']:
-            if goal['front']:
-                say(state='up', active=active, full=full)
+        if goal['good'] == 2 or now > goal['until']:
+            self.goal = None
+            say(state='there', ask=goal['ask'], active=active, full=full)
             return False
         if not goal['good'] and now - goal['asked'] >= goal['patience']:
             goal.update(asked=now, patience=self.PATIENCE[1])

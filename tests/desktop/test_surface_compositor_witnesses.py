@@ -957,6 +957,13 @@ class PixelWitness(unittest.TestCase):
                 with self.assertRaisesRegex(RecipeBlocked, 'the display could not be read'):
                     ctx.geometry('history')
                 self.assertEqual(ctx.target.display_image.call_count, tries + 3)
+                # History comes to rest like every other window: two looks that agree, each on a display of its own.
+                del ctx.geometry
+                ctx._press_open = False
+                ctx.target.display_image.return_value = Image.frombytes('RGB', self.screen[:2], self.screen[2])
+                tries = ctx.target.display_image.call_count
+                self.assertEqual(ctx.geometry('history')['x'], 113)
+                self.assertEqual(ctx.target.display_image.call_count, tries + 2)
 
     def test_a_history_the_display_does_not_show_keeps_its_rows_without_a_place(self):
         """A question can lie over History. Its rows are read all the same, History's say why they have no place, and grim's picture gives none."""

@@ -9,7 +9,7 @@ import shlex
 import sys
 import time
 from tools.lab import lab
-from .api import Context, DriverFailed, Frame, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
+from .api import Context, DriverFailed, Frame, GuestUnreachable, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
 from .catalog import Catalog, compare, image_modules
 from .critical import armed, critical, entry
 from .profiles import merge, settings_alias
@@ -23,8 +23,9 @@ CLEANUP_TIMEOUT_CAP = 600
 DOUBLE_CLICK_SECONDS = .4
 # How long a check of the map suite asks again while put.gd is still starting, and what is worth a remark.
 STARTING_SECONDS, STARTING_LONG = 60, 20
-# How long a window may take to come to rest before it is read or clicked, and the time between two looks at it.
-SETTLE_SECONDS, SETTLE_INTERVAL = 5, .1
+# How long a window may take to come to rest before it is read or clicked, the time between two looks at it, and how old the
+# earlier one of the two may be.
+SETTLE_SECONDS, SETTLE_INTERVAL, SETTLE_FRESH = 5, .1, 1
 # The place of a window and the size that its program gives it don't fit together, as while it opens or moves over for another one.
 MISMATCH = re.compile(r'compositor window for .* \(0 matches\); compositor has for pid \d+: ')
 DISPLAY_READ_FAILED = 'the display could not be read'
@@ -52,6 +53,7 @@ class DriverContext(Context):
 
     def __init__(self, target, environment, profile, catalog, out):
         self.target, self.environment, self.profile = target, environment, profile
+        target.before_key = self._app_started       # some checks press put.gd's hotkeys without a window to guard
         for key in ('desktop','host','placement','package','destination'):
             setattr(self,key,environment[key])
         # Live destinations are admitted here, before any evidence can exist,
@@ -254,6 +256,8 @@ class DriverContext(Context):
         while True:
             try:
                 answer = self.cli('upload.files', question, timeout=10)
+            except GuestUnreachable:
+                raise
             except RecipeBlocked as error:
                 # A check can hold put.gd still on purpose. That is no start, and what the check looks for tells the rest.
                 self._app_ready = True
@@ -273,7 +277,12 @@ class DriverContext(Context):
         self._app_ready = True
         took = time.monotonic()-asked
         if entry := (error.get('details') or {}).get('errorLogId'):
-            self.cli('errors.clear', json.dumps({'ids': [entry]}))
+            try:
+                self.cli('errors.clear', json.dumps({'ids': [entry]}), timeout=10)
+            except GuestUnreachable:
+                raise
+            except RecipeBlocked as error:      # a put.gd whose database didn't open keeps no Error log and gives no answer
+                self.note('the line of this question stays in the Error log: '+error.reason[:160])
         if took > 1:
             self.note('put.gd was still starting: the first input waited %.1f s for it%s' % (took, ', which is unusually long' if took > STARTING_LONG else ''))
 
@@ -518,25 +527,30 @@ class DriverContext(Context):
         return result
 
     def geometry(self, window):
-        """Where WINDOW is, once it stays there: two looks in a row have to agree. The look before counts too, so a window that
-        rests is read once. While it opens, or another one opens beside it, its place and size change for a moment (Omarchy, 2026-12-31)."""
+        """Where WINDOW is, once it stays there: two looks in a row have to agree. One that a step took less than a second ago
+        counts too. While a window opens, or another one opens beside it, its place and size change for a moment (Omarchy, 2026-12-31)."""
         if window == 'editor.canvas' or getattr(self, '_press_open', False):
             return self._geometry(window)       # the canvas follows its window; a drag moves what it holds
-        places, until = self.__dict__.setdefault('_places', {}), time.monotonic()+SETTLE_SECONDS
+        places, until, found = self.__dict__.setdefault('_places', {}), time.monotonic()+SETTLE_SECONDS, None
         while True:
+            first = found is None
             try:
                 found = self._geometry(window)
             except RecipeBlocked as error:
+                places.pop(window, None)
                 # A selector's cover has its own wait below.
                 if window in ('region', 'recsel') or not MISMATCH.search(str(error)) or time.monotonic() >= until:
                     raise
                 time.sleep(SETTLE_INTERVAL)
                 continue
-            place = [found.get(k) for k in ('pid', 'window_id', 'x', 'y', 'width', 'height')]
-            before, places[window] = places.get(window), place
-            if before == place:
+            now, place = time.monotonic(), [found.get(k) for k in ('pid', 'window_id', 'x', 'y', 'width', 'height')]
+            before, at = places.get(window, (None, 0))
+            places[window] = place, now
+            if before == place and (not first or now-at <= SETTLE_FRESH):
                 return found
-            if time.monotonic() >= until:
+            if first:
+                until = now+SETTLE_SECONDS      # the first look can itself have waited for the window
+            elif now >= until:
                 raise RecipeBlocked('the window %r did not come to rest within %d s; it was at %s, then at %s' % (window, SETTLE_SECONDS, before, place))
             time.sleep(SETTLE_INTERVAL)
 
@@ -1156,6 +1170,7 @@ class DriverContext(Context):
         HELD is called at the end of the way, with the button still down."""
         if steps < 1:
             raise ValueError('drag steps must be positive')
+        self._app_started()     # before a window is looked for: its place could be old after the wait
         source = self.geometry(self._current_window) if leaves else None
         head = self._input_head if head is None else head
         w,h = self._dimensions(head)
@@ -1640,6 +1655,7 @@ asyncio.run(main())
     def _hover_own(self, query):
         """An entry of a menu that put.gd's own current window has open: the window's guard answers for the point, as it
         does for a click there. The desktop shell's hit-test knows nothing of it."""
+        self._app_started()
         nodes = [n for n in self.accessible(dict(query, visible=True, showing=True)) if n.get('rect') and min(n['rect'][2:]) > 0]
         if len(nodes) != 1:
             raise RecipeBlocked('desktop input control is missing or ambiguous')

@@ -389,6 +389,7 @@ def desktop_transport(function):
 
 
 class Target:
+    before_key = None       # what the driver has to wait for before a key, set by it
     _virtual_outputs = None
     _in_gesture = False
     _kwin_buttons = False
@@ -953,6 +954,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
 
     @desktop_transport
     def key(self, codes):
+        if self.before_key:
+            self.before_key()
         self._require_released_modifiers()
         if self.physical and not (self.run / 'qmp.sock').exists():
             if 'alt_r' in codes:

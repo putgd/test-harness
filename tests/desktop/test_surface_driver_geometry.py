@@ -68,14 +68,15 @@ class SelectorMapping(unittest.TestCase):
             self.ctx.geometry('region')
         self.ctx._probe.assert_called_once()
 
-    def looks(self, *found, window='history'):
-        """(what geometry() answered, how often it looked) when the desktop said FOUND one after the other, and its last answer from then on."""
-        clock, left, seen = [10.0], list(found), []
+    def looks(self, *found, window='history', took=.1, later=0):
+        """(what geometry() answered, how often it looked) when the desktop said FOUND one after the other, and its last answer from then on.
+        Each look TOOK so many seconds, and the first came LATER than the end of the looks before."""
+        clock, left, seen = [getattr(self, 'ended', 10.0) + later], list(found), []
 
         def probe(name, query):
             answer = left.pop(0) if len(left) > 1 else left[0]
             seen.append(answer)
-            clock[0] += .1
+            clock[0] += took
             if isinstance(answer, Exception):
                 raise answer
             return dict(self.box, **answer)
@@ -86,7 +87,7 @@ class SelectorMapping(unittest.TestCase):
                 got = self.ctx.geometry(window)
             except RecipeBlocked as error:
                 got = str(error)
-        self.seconds = clock[0] - 10
+        self.seconds, self.ended = clock[0] - getattr(self, 'ended', 10.0) - later, clock[0]
         return got, len(seen)
 
     def test_a_window_is_where_two_looks_in_a_row_find_it(self):
@@ -94,7 +95,8 @@ class SelectorMapping(unittest.TestCase):
         wide, narrow = dict(x=0, width=950), dict(x=9, width=941)
         got, looks = self.looks(wide, narrow, narrow)
         self.assertEqual((got['x'], got['width'], looks), (9, 941, 3))
-        self.assertEqual(self.looks(narrow)[1], 1)                      # it rests: the look before is the first of the two
+        self.assertEqual(self.looks(narrow, later=.5)[1], 1)            # the step before has just looked: that is the first of the two
+        self.assertEqual(self.looks(narrow, later=5)[1], 2)             # what was seen five seconds ago says nothing about now
         self.assertEqual(self.looks(dict(narrow, window_id=99))[1], 2)  # a new window in the same place
         self.assertEqual(self.looks(dict(narrow, window_id=99), window='settings')[1], 2)
 
@@ -107,6 +109,17 @@ class SelectorMapping(unittest.TestCase):
         self.assertIn('0 matches', got)     # and the desktop's own words stay the reason
         self.assertLess(self.seconds, 6)
         self.assertEqual(self.looks(RecipeBlocked('geometry: live window match is missing or ambiguous (0 matches)'))[1], 1)     # not there at all
+
+    def test_what_was_seen_before_a_window_moved_counts_no_more(self):
+        moving = RecipeBlocked("geometry: compositor window for 'fm' (pid 7, 950x1034) is missing or ambiguous (0 matches); compositor has for pid 7: 'fm' [967, 38, 941, 1030]")
+        self.looks(dict(width=950))
+        got, looks = self.looks(moving, dict(width=950), dict(width=941))
+        self.assertEqual((got['width'], looks), (941, 4))
+
+    def test_a_window_that_was_waited_for_is_looked_at_twice_all_the_same(self):
+        for window in 'history', 'region':
+            got, looks = self.looks(dict(x=3), window=window, took=6)       # a selector's cover can take half a minute to come
+            self.assertEqual((got['x'], looks), (3, 2))
 
     def test_a_window_that_never_rests_is_not_clicked(self):
         got, _ = self.looks(*(dict(x=n) for n in range(99)))
