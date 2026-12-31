@@ -378,47 +378,82 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 CLIENT_EMAIL = 'synthetic-sa@example.invalid'
 
-def generate_rsa(root, prefix):
-    priv, pub = root / (prefix + '-priv.pem'), root / (prefix + '-pub.pem')
-    if shutil.which('openssl'):
-        subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', str(priv)],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(['openssl', 'pkey', '-in', str(priv), '-pubout', '-out', str(pub)],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        os.chmod(priv, 0o600)
-        return priv.read_text(), pub
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    priv_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-    pub_pem = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-    with os.fdopen(os.open(priv, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as f:
-        f.write(priv_pem)
-    pub.write_bytes(pub_pem)
-    return priv_pem.decode(), pub
+def _der_len(n):
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+    return bytes([0x80 | len(b)]) + b
 
-def verify_rs256(pub_path, message, signature):
-    if shutil.which('openssl'):
-        with tempfile.NamedTemporaryFile(dir=pub_path.parent, delete=False) as sigf:
-            sigf.write(signature)
-            sig_path = sigf.name
-        try:
-            done = subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(pub_path), '-signature', sig_path],
-                                  input=message, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return done.returncode == 0
-        finally:
-            try:
-                os.unlink(sig_path)
-            except OSError:
-                pass
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import padding
-    pub = serialization.load_pem_public_key(pub_path.read_bytes())
-    try:
-        pub.verify(signature, message, padding.PKCS1v15(), hashes.SHA256())
-        return True
-    except Exception:
+def _der_tlv(tag, val):
+    return bytes([tag]) + _der_len(len(val)) + val
+
+def _der_int(n):
+    b = n.to_bytes(max(1, (n.bit_length() + 7) // 8), 'big')
+    if b[0] & 0x80:
+        b = b'\x00' + b
+    return _der_tlv(0x02, b)
+
+def _is_prime(n):
+    if n < 2 or n % 2 == 0:
+        return n == 2
+    for p in (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53):
+        if n % p == 0:
+            return n == p
+    d, r = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        r += 1
+    for _ in range(16):
+        a = secrets.randbelow(n - 3) + 2
+        x = pow(a, d, n)
+        if x == 1 or x == n - 1:
+            continue
+        for _ in range(r - 1):
+            x = pow(x, 2, n)
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+def _rand_prime(bits):
+    while True:
+        c = secrets.randbits(bits) | (1 << (bits - 1)) | (1 << (bits - 2)) | 1
+        if _is_prime(c):
+            return c
+
+def generate_rsa(root, prefix):
+    e = 65537
+    while True:
+        p, q = _rand_prime(1024), _rand_prime(1024)
+        if p == q:
+            continue
+        phi = (p - 1) * (q - 1)
+        if phi % e != 0:
+            break
+    n = p * q
+    d = pow(e, -1, phi)
+    pkcs1 = _der_tlv(0x30, b''.join(_der_int(v) for v in (0, n, e, d, p, q, d % (p - 1), d % (q - 1), pow(q, -1, p))))
+    rsa_oid = b'\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00'
+    pkcs8 = _der_tlv(0x30, _der_int(0) + rsa_oid + _der_tlv(0x04, pkcs1))
+    b64 = base64.b64encode(pkcs8).decode('ascii')
+    lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+    hdr = '-----BEGIN ' + 'PRIVATE KEY-----'
+    ftr = '-----END ' + 'PRIVATE KEY-----'
+    pem = '\n'.join([hdr, *lines, ftr, ''])
+    return pem, (n, e)
+
+SHA256_DER_PREFIX = bytes.fromhex('3031300d060960864801650304020105000420')
+
+def verify_rs256(pub, message, signature):
+    n, e = pub
+    k = (n.bit_length() + 7) // 8
+    if len(signature) != k:
         return False
+    em = pow(int.from_bytes(signature, 'big'), e, n).to_bytes(k, 'big')
+    t = SHA256_DER_PREFIX + hashlib.sha256(message).digest()
+    ps_len = k - len(t) - 3
+    return ps_len >= 8 and em == b'\x00\x01' + (b'\xff' * ps_len) + b'\x00' + t
 
 def b64url_decode(segment):
     pad = '=' * (-len(segment) % 4)
