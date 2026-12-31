@@ -149,10 +149,11 @@ class PageAndPanel(unittest.TestCase):
             # At last it goes over the right one of the two windows, so that it changes no border while the tray menu is open (Omarchy, 2026-12-23).
             self.assertEqual([call.args[:2] for call in ctx.click_drawn.call_args_list], [(960, 1020), (1438, 1012)][:1 + same])
             self.assertEqual({call.kwargs['button'] for call in ctx.click_drawn.call_args_list}, {None})
+            # The pointer alone did not make it the active window (Omarchy, 2026-12-31).
+            self.assertEqual(ctx.focus.call_args_list, [mock.call(role, raise_window=True) for role in ('proof-paste', 'proof-page')[:1 + same]])
             asked = [call.args[0] for call in ctx.shell.call_args_list if 'dispatch' in call.args[0]]
             self.assertEqual(len(asked), int(full))     # Omarchy gives the new window the full screen
             self.assertTrue(all('address:0x5' in command and 'unset' in command for command in asked))
-            ctx.focus.assert_called_once_with('proof-paste', raise_window=True)
 
     def test_put_gds_window_does_not_stay_behind_the_page(self):
         def opened(full, kind='hyprctl'):

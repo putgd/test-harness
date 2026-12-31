@@ -448,7 +448,7 @@ def _leaves_full_screen(ctx, role):
 
 def _borders_rest(ctx, address):
     """Wait until Hyprland has made this window the active one and the screen is the same in two pictures. It fades the colours of both borders for
-    over half a second. A picture from the middle of that, compared with a later one, had both windows taken for the tray menu (Omarchy, 2026-12-31)."""
+    a while (Omarchy, 2026-12-31), and in a picture from the middle of that both windows would later look like a new tray menu."""
     last = [None]
 
     def rests():
@@ -484,7 +484,11 @@ def tray_reachable(ctx, page_rect, paste):
             ctx.blocked('the content of the page is not to be seen beside the other window')
         # Hyprland makes the window under the pointer the active one and colours both borders anew. While the tray menu is open the pointer
         # rests beside it, over the right one of the two: active only then, it had the borders taken for the menu (Omarchy, 2026-12-23).
-        right = max((ctx.geometry(role) for role in (paste.role, ctx.text.page.role)), key=lambda box: box['x'])
+        # The pointer alone is not enough: it lay over the right window for five seconds, and the left one stayed active (Omarchy, 2026-12-31).
+        places = {role: ctx.geometry(role) for role in (paste.role, ctx.text.page.role)}
+        role = max(places, key=lambda role: places[role]['x'])
+        right = places[role]
+        ctx.focus(role, raise_window=True)
         ctx.click_drawn(right['x'] + right['width'] // 2, right['y'] + right['height'] - 60, 0, lambda image: True, button=None)
         _borders_rest(ctx, right['window_id'])
         return place
