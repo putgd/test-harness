@@ -1503,16 +1503,43 @@ def _lane_tray_submenus(*, screen_tools=True, pins=True):
     return menus
 
 
-def _verify_served_submenus(ctx, rows):
-    """Check submenu children put.gd served (NativeTray::menuActivity) against the lane oracle."""
-    by_label = {r.get('label'): r for r in rows if r.get('submenu')}
+def _expected_submenus(ctx):
     # Check the installed build's actions independently of its served rows.
     # Even unavailable actions appear in the tray, disabled. A build can
     # include screen tools, pins, both or neither.
     capture = ctx.call('capabilities')['source']['capture']
     ctx.expect(('pickcolor' in capture) == ('ruler' in capture), 'screen tools are advertised together')
-    menus = _lane_tray_submenus(screen_tools='pickcolor' in capture, pins='pin' in capture)
-    for name, expected in menus.items():
+    return _lane_tray_submenus(screen_tools='pickcolor' in capture, pins='pin' in capture)
+
+
+def _verify_shown_submenus(ctx, layout):
+    """The same where put.gd has Qt's tray icon, which keeps no record of what the desktop asked for (Ubuntu's X11 session):
+    each submenu is opened by hand and the whole menu read on the screen: the rows LAYOUT, with the submenu's own below its name."""
+    def shown():
+        rows = [n for n in ctx.accessible({'name': '*', 'role': 'label', 'application': tray._profile(ctx)['icon']['application'],
+                                           'visible': True, 'showing': True})
+                if n.get('name') and n.get('rect') and any(a.get('role') == 'menu item' for a in n.get('ancestors', []))]
+        return tuple(n['name'].split('\t')[0] for n in sorted(rows, key=_top))     # the hotkey comes after a tab
+    def agrees(names, wanted):
+        return len(names) == len(wanted) and all(_agreed(name, want) for name, want in zip(names, wanted))
+    closed = tuple(layout)
+    for name, expected in _expected_submenus(ctx).items():
+        names = shown()
+        ctx.expect(agrees(names, closed), f'the menu shows only its own rows before "{name}" opens: {list(names)}')
+        tray._press(ctx, name, 'menu item')
+        looks = [names, names]
+        ctx.wait(lambda: looks.append(shown()) or looks[-1] != names and looks[-1] == looks[-2], 'the submenu opens: ' + name, timeout=10)
+        below = closed.index(name) + 1
+        ctx.expect(agrees(looks[-1], closed[:below] + expected + closed[below:]),
+                   f'with the tray submenu "{name}" open the menu shows {list(looks[-1])}, expected {list(expected)} below that row')
+        tray._press(ctx, name, 'menu item')
+        ctx.wait(lambda: agrees(shown(), closed), 'the submenu closes: ' + name, timeout=10)
+
+
+def _verify_served_submenus(ctx, rows):
+    """Check submenu children put.gd served (NativeTray::menuActivity) against the lane oracle."""
+    by_label = {r.get('label'): r for r in rows if r.get('submenu')}
+    for name, expected in _expected_submenus(ctx).items():
         row = by_label.get(name)
         ctx.expect(row is not None and isinstance(row.get('children'), list),
                    'served tray menu includes submenu children for: ' + name)
@@ -1586,8 +1613,11 @@ def _tray_menu_by_accessibility(ctx):
               if n.get('name') and n.get('visible', True) and n.get('showing', True) and _menu_chain(n) in menus]
     extra = sorted({n['name'] for n in inside} - {r['name'] for r in rows})
     ctx.expect(not extra, 'tray menu shows only the agreed rows; also: ' + ', '.join(extra))
-    menu = tray._menu_activity(ctx)
-    _verify_served_submenus(ctx, [r for r in menu['rows'] if r.get('visible')])
+    if ctx.desktop == 'ubuntu-gnome-x11' and (ctx.call('ui.snapshot')['diagnostics'].get('trayMenu') or {}).get('native') is False:
+        _verify_shown_submenus(ctx, layout)
+    else:
+        menu = tray._menu_activity(ctx)
+        _verify_served_submenus(ctx, [r for r in menu['rows'] if r.get('visible')])
     tray._menu_frame(ctx, 'tray-menu-agreed-layout')
     tray._press(ctx, 'region', 'menu item')
 

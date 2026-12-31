@@ -467,6 +467,36 @@ class TrayOracle(unittest.TestCase):
             with self.subTest(advertised=advertised, wrong=wrong), self.assertRaises(AssertionError):
                 check(advertised, wrong)
 
+    def test_a_tray_without_a_record_has_its_submenus_read_on_the_screen(self):
+        """Ubuntu's X11 session: the whole menu is read with each submenu open, whose rows stand below its name."""
+        capture, layout = dict.fromkeys(('pickcolor', 'ruler', 'pin')), outcomes.tray_layout()
+        menus = outcomes._lane_tray_submenus()
+        row = lambda name, y, parent='menu item': dict(name=name, rect=[1700, y, 90, 18], ancestors=[{'role': 'panel'}, {'role': parent}])
+        def look(rows_of, below=0):
+            opened, ctx = [], Mock()
+            ctx.expect, ctx.call.return_value = self.assertTrue, {'source': {'capture': capture}}
+            ctx.wait = lambda ready, words, timeout: next((True for _ in range(4) if ready()), None) or self.fail(words)
+            def accessible(query):
+                names = [name.replace('*', 'mixed\t') for name in layout]
+                if opened:
+                    at = names.index(opened[0]) + 1 + below
+                    names[at:at] = [name + '\tCtrl+1' for name in rows_of(opened[0])]
+                return [row('Wed 7:15', 1, 'panel'), *(row(name, 100 + 30 * i) for i, name in enumerate(names))][::-1]
+            ctx.accessible = accessible
+            def press(_ctx, name, role):
+                opened.remove(name) if name in opened else opened.append(name)
+            with patch.object(outcomes.tray, '_press', press), patch.object(outcomes.tray, '_profile', return_value={'icon': {'application': 'gnome-shell*'}}):
+                outcomes._verify_shown_submenus(ctx, layout)
+        look(menus.get)
+        # A row that also stands in the menu itself is as wrong inside a submenu as any other.
+        for wrong in (lambda name: menus[name][:-1], lambda name: menus[name][::-1], lambda name: (*menus[name], 'Another'), lambda name: (),
+                      *(lambda name, own=own.replace('*', 'mixed'): (*menus[name], own) for own in layout),
+                      lambda name: ('Settings', *menus[name])):
+            with self.assertRaises(AssertionError):
+                look(wrong)
+        with self.assertRaises(AssertionError):
+            look(menus.get, below=1)
+
     def test_every_action_submenu_matches_the_app(self):
         _, submenus = self.fixture()
         lane = outcomes._lane_tray_submenus()

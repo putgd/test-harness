@@ -139,18 +139,6 @@ except FileNotFoundError:
 BY_KEY, BY_PASSWORD = 1001, 1002    # the server's two accounts, storage_servers/sftp-entrypoint.sh
 
 
-def _over_test_upload(ctx, message):
-    """Whether put.gd's MESSAGE about the last step, or the cross that closes it, lies over the button Test upload (putgd/put.gd-desktop#4342).
-    One that has a place of its own beside the button covers nothing."""
-    shown = {'owned': True, 'visible': True, 'showing': True}
-    places = lambda **which: [row['rect'] for row in ctx.accessible({**shown, **which}) if row.get('rect')]
-    messages, crosses = places(name=message), places(name='Dismiss notice', role='push button')
-    buttons = places(name='Test upload*', role='push button')
-    if not messages or not buttons:     # with the button out of sight, a message that floats would lie over it once it is scrolled to
-        return bool(messages and crosses)
-    return any(x < X + W and X < x + w and y < Y + H and Y < y + h for x, y, w, h in messages + crosses for X, Y, W, H in buttons)
-
-
 @recipe('destinations.sftp', destinations=('local',), timeout=600, red=in_turn.red)
 @in_turn.check
 @page._failure_frame
@@ -164,14 +152,8 @@ def sftp(ctx):
     _typed(ctx, 'sftpServer', 'server', server.server)
     _typed(ctx, 'sftpUser', 'user', server.key_user)
     _typed(ctx, 'sftpFolder', 'folder', typed)
-
-    def looked_up(user, key):
-        # About a second after such a field is left, put.gd looks up how it will connect and switches the sign-in fields off meanwhile. What is typed
-        # into them then is lost: putgd/put.gd-desktop#4337. So nothing goes in before the line says the new way.
-        said = lambda end: ctx.accessible({'owned': True, 'name': 'Connects to %s as %s %s' % (server.server, user, end), 'visible': True})
-        ctx.wait(lambda: said('*') and bool(said('*id_ed25519')) == key, 'put.gd says how it will connect', timeout=20)
-    looked_up(server.key_user, key=False)
-    # Typed, not pasted: the program that fills the clipboard takes the keyboard for a moment, and then the lookup starts as well.
+    # Straight on to the next field, as a person does it: what is typed while put.gd looks up how it will connect must stay (putgd/put.gd-desktop#4337).
+    # Typed, not pasted: the program that fills the clipboard takes the keyboard for a moment.
     _field(ctx, 'sftpKeyFile')
     ctx.keys('Ctrl+A')
     ctx.type_text(server.key_file)
@@ -183,10 +165,6 @@ def sftp(ctx):
         _click(ctx, 'testDestination')
         ctx.wait(lambda: ctx.accessible({'owned': True, 'name': name, 'visible': True, 'enabled': True}), 'put.gd offers ' + control, timeout=45)
 
-    def uncovered(message):
-        if _by(ctx, lambda: _over_test_upload(ctx, message), 3):
-            ctx.note("put.gd's message lies over Test upload")
-            ctx.wait(lambda: not _over_test_upload(ctx, message), "put.gd's message no longer covers Test upload", timeout=30)
     trusted = "Trust key keeps the server's real fingerprint"
 
     def known():
@@ -197,7 +175,6 @@ def sftp(ctx):
     offered('Trust key for the real fingerprint', 'Trust the host key ' + server.fingerprint)
     _frame(ctx, 'unknown-server')
     in_turn.act(ctx, lambda: _click(ctx, 'sftpTrustKey'), known, shows=trusted)
-    uncovered('Host key * trusted.*')
 
     made = 'after Create folder the folder is on the server'
 
@@ -207,7 +184,6 @@ def sftp(ctx):
         ctx.expect(found, made)
     offered('Create folder', 'Create folder')
     in_turn.act(ctx, lambda: _click(ctx, 'sftpCreateFolder'), there, shows=made)
-    uncovered('Folder * created.*')
     _connected(ctx, label)
     _frame(ctx, 'connected')
 
@@ -227,7 +203,6 @@ def sftp(ctx):
     _typed(ctx, 'sftpFolder', 'folder', '/upload')      # the other folder belongs to the first account
     _emptied(ctx, 'sftpKeyFile')
     ctx.wait(lambda: not now().get('keyFile'), 'no key file is saved any more')
-    looked_up(server.password_user, key=False)
     _edit_secret(ctx, 'sftpPassword', secret)
 
     def store():

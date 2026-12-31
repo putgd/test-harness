@@ -14,7 +14,7 @@ import time
 from tools.lab.surface_driver import marker
 from tools.lab.surface_driver.api import recipe
 from tools.lab.surface_driver.catalog import image_modules
-from . import in_turn
+from . import in_turn, tray
 from .settings import choose, frame, opened, patch, persisted, saved, value_is, visible
 from .settings_effects import _files, _invoke, _script
 from .settings_input import click as live_click, controls, enter_text
@@ -47,6 +47,8 @@ print(json.dumps({'size': im.size, 'corners': [at(0, 0), at(w - 1, h - 1)], 'all
 
 def _shot(ctx, test, width=0):
     """Take a screenshot of the desktop, as its hotkey does. TEST looks at the saved picture, and the picture is a new one."""
+    # put.gd's own banner about the screenshot before is on GNOME's screen for some seconds, and it would be in this picture.
+    tray.no_banner(ctx)
     try:
         with marker.window(ctx, full=True) as page, marker.fresh(ctx, page) as mark:
             path = _invoke(ctx, 'desktop')['items'][0]['local']['path']

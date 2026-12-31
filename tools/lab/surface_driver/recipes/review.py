@@ -735,7 +735,7 @@ def trim_reset(ctx):
     ctx.click('text:' + ctx.wait(trim_row, 'Edits lists the trim'), window='review')
     ctx.wait(lambda: (_state(ctx, rid)['selectedEdit'] or {}).get('kind') == 'trim', 'a click on its row selects the trim')
     _frame(ctx, 'trim-row', None)
-    _each(ctx, lambda: ctx.click('reviewPanelRowVerb', window='review'), lambda: shows(
+    _each(ctx, lambda: _reset_on_the_row(ctx), lambda: shows(
         'Reset brings both ends back', lambda: ctx.wait(lambda: ends() == [0, None], 'Reset brings both ends back')))
     ctx.expect([k for k in ('masks', 'cuts') if _inspect(ctx, rid)['edit'][k]] == ['cuts'], 'nothing but the cut is left in the edit')
     _broken(ctx, lambda ctx: edit_now(ctx, {'op': 'removeCut', 'cutId': cut['id']}), lambda: shows(
@@ -1533,9 +1533,23 @@ def _covers_drawn(ctx, rid):
 def _rows(ctx):
     """The rows of the Edits list that are on screen."""
     here = {'pid': ctx.geometry('review')['pid'], 'visible': True, 'showing': True}
-    if ctx.profile.get('at_spi', {}).get('object_names') is False:      # Mint: a row is known by its name, "Trim, 1 second to 4 seconds"
-        return ctx.accessible({**here, 'role': 'filler', 'name': '*, *'})
-    return ctx.accessible({**here, 'objectName': 'reviewPanelRow'})
+    # Mint: a row is known by its name, "Trim, 1 second to 4 seconds".
+    spoken = lambda: ctx.accessible({**here, 'role': 'filler', 'name': '*, *'})
+    if ctx.profile.get('at_spi', {}).get('object_names') is False:
+        return spoken()
+    named = ctx.accessible({**here, 'objectName': 'reviewPanelRow'})
+    return spoken() if not named and allow_missing_object_names(ctx) else named
+
+
+def _reset_on_the_row(ctx):
+    """The Trim row's own button. The panel has a second one with the same spoken name, so without put.gd's names for them the row decides."""
+    if ctx.profile.get('at_spi', {}).get('object_names') is not False and not allow_missing_object_names(ctx):
+        return ctx.click('reviewPanelRowVerb', window='review')
+    query = {'pid': ctx.geometry('review')['pid'], 'visible': True, 'showing': True, 'name': 'Reset trim'}
+    found = lambda: [n for n in ctx.accessible(query) if any(a['name'].startswith('Trim, ') for a in n['ancestors'])]
+    node, = ctx.wait(lambda: nodes if len(nodes := found()) == 1 else None, 'the Trim row has its button')
+    x, y, w, h = node['rect']
+    ctx.click_at(round(x + w / 2), round(y + h / 2))
 
 
 def _panel_matches(ctx, rid, cover, opened):

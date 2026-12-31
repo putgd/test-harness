@@ -1,5 +1,4 @@
 """Plan disposable desktops without starting a display or a check."""
-import inspect
 import json
 import os
 from pathlib import Path
@@ -115,8 +114,7 @@ class ContainerProfiles(unittest.TestCase):
 
     def test_budgie_restarts_only_the_running_bridge(self):
         rules = profiles.load_profile('fedora44-budgie-wayland')['compositor']['window_rules']
-        script = (guest.LABWC_RULES.replace('MERGE', inspect.getsource(guest.merge_labwc_rules))
-                  .replace('RULES_JSON', repr(json.dumps(rules))))
+        script = guest.labwc_rules_script(rules)
         body = '\n'.join(script.splitlines()[1:-1])
         with tempfile.TemporaryDirectory() as folder, patch('os.pidfd_open', side_effect=ProcessLookupError) as stop, \
                 patch('subprocess.Popen') as start, patch('time.sleep'), patch('builtins.print'):
@@ -152,11 +150,35 @@ class ContainerProfiles(unittest.TestCase):
                 stop.assert_called_once_with(2)
                 stop.reset_mock()
                 self.assertEqual(start.call_args.args[0], ['/usr/bin/python3', bridge])
+            with self.assertRaises(SystemExit) as done:     # the next check of the same job finds the rules in place
+                exec(body, {})
+            self.assertFalse(done.exception.code)
+            stop.assert_not_called()
+            self.assertEqual(start.call_count, 2)
             process(2, 'python3', '/usr/libexec/budgie-desktop/labwc_bridge.py')
             with self.assertRaisesRegex(AssertionError, 'bridge is not running exactly once'):
                 exec(body, {})
             stop.assert_not_called()
             self.assertEqual(start.call_count, 2)
+
+    def test_only_a_labwc_that_captures_its_windows_needs_the_places(self):
+        from tools.lab.surface_driver import labwc_rules
+        target = Mock()
+        target.session.return_value = json.dumps(dict(rules=[1, 2], heldAfterBridgeWrite=True))
+        profile = profiles.load_profile('fedora-budgie-wayland')
+        own = list(profile['compositor']['window_rules'])
+        labwc_rules.prepare(target, profile, report := {})
+        self.assertEqual(profile['compositor']['window_rules'], own + labwc_rules.LABWC_RULES)
+        self.assertEqual(report, {'window_rules': {'count': 2, 'held': True}})
+        self.assertEqual(target.session.call_args.args[0], guest.labwc_rules_script(profile['compositor']['window_rules']))
+        target.reset_mock()
+        older = profiles.load_profile('fedora44-budgie-wayland')
+        older['compositor']['qt_buffers'] = True
+        for other in (older, profiles.load_profile('ubuntu-budgie-x11'), profiles.load_profile('ubuntu-gnome-wayland')):
+            before = json.dumps(other)
+            labwc_rules.prepare(target, other, report := {})
+            self.assertEqual((json.dumps(other), report), (before, {}))
+        target.session.assert_not_called()
 
     def test_map_accepts_these_ids_only_for_container_results(self):
         model = surface_map.load_model()

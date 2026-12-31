@@ -310,8 +310,7 @@
       },
       "testDestination": {
         "name": "Test upload*",
-        "role": "push button",
-        "label": "Connection test"
+        "role": "push button"
       }
     }
   }

@@ -103,8 +103,8 @@ def load_profile(desktop, directory=None):
 
 
 def allow_missing_object_names(ctx):
-    """Ubuntu 24.04 GNOME X11 can omit object names with the distribution’s Qt."""
-    if ctx.profile.get('desktop') != 'ubuntu-gnome-x11' or ctx.package != 'deb':
+    """Ubuntu 24.04 with GNOME or Budgie on X11 can omit object names with the distribution’s Qt."""
+    if ctx.profile.get('desktop') not in ('ubuntu-gnome-x11', 'ubuntu-budgie-x11') or ctx.package != 'deb':
         return False
     if ctx.profile.get('at_spi', {}).get('object_names') is True:
         return False

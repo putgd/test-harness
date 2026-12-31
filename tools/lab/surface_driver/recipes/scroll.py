@@ -881,7 +881,9 @@ def full_screen(ctx):
     s.expect_end(state="cancelled")
     s.over()
     with s.due():
-        s.expect(result.ok, "the saved picture is right: " + str(result), known=2821)
+        # On Plasma X11 torn frames damage the picture (#4363), on top of the stripe other desktops have.
+        torn = ctx.desktop == "kubuntu-kde-x11"
+        s.expect(result.ok, "the saved picture is right: " + str(result), known=4363 if torn else 2821)
 
 
 CHORD = "Ctrl+Alt+7"

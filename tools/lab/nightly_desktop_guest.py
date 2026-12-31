@@ -741,6 +741,14 @@ assert len(old)==1,'the Budgie labwc bridge is not running exactly once'
 command=['/usr/bin/python3',args[1]]
 env=dict(v.split('=',1) for v in Path('/proc/%d/environ'%pid).read_bytes().decode().split('\0') if '=' in v)
 original=rc.read_text()
+def holds(text):
+ import xml.etree.ElementTree as ET
+ held=[(e.get('identifier'),e.get('title'),e.get('serverDecoration'),[(a.get('name'),a.get('x'),a.get('y')) for a in e])
+       for e in ET.fromstring(text).iter('windowRule')]
+ return all((r['app_id'],r['title'],'no',[('MoveTo',str(r['position'][0]),str(r['position'][1]))]) in held for r in RULES)
+if holds(original):  # an earlier check of this session has put them there
+ print(json.dumps(dict(rcXml=str(rc),rules=RULES,bridgeBefore=pid,bridgeAfter=pid,heldAfterBridgeWrite=True)))
+ raise SystemExit
 merged=merge_labwc_rules(original,RULES)  # a bad rule or rc.xml fails here, with the bridge still running
 start=lambda:subprocess.Popen(command,env=env,cwd=env.get('HOME','/'),stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
@@ -768,11 +776,7 @@ try:
   assert time.monotonic()<deadline,'the restarted labwc bridge did not write rc.xml'
   time.sleep(.2)
  time.sleep(1)
- import xml.etree.ElementTree as ET
- held=[(e.get('identifier'),e.get('title'),e.get('serverDecoration'),[(a.get('name'),a.get('x'),a.get('y')) for a in e])
-       for e in ET.fromstring(rc.read_text()).iter('windowRule')]
- for r in RULES:
-  assert (r['app_id'],r['title'],'no',[('MoveTo',str(r['position'][0]),str(r['position'][1]))]) in held,'the bridge dropped a lab window rule'
+ assert holds(rc.read_text()),'the bridge dropped a lab window rule'
  assert p.poll() is None and own(bridge)=={p.pid:command},'the labwc bridge is not running exactly once after the restart'
 except BaseException:
  # Leave the session as it was: no bridge of ours still writing, its own rc.xml, one bridge running.
@@ -789,13 +793,18 @@ NIGHTLY_LABWC
 '''
 
 
+def labwc_rules_script(rules):
+    """What installs RULES in the running Budgie session and prints a report."""
+    import inspect
+    merge_labwc_rules('<labwc_config/>', rules)  # refuse a bad rule before the bridge is touched
+    return (LABWC_RULES.replace('MERGE', inspect.getsource(merge_labwc_rules))
+            .replace('RULES_JSON', repr(json.dumps(rules))))
+
+
 def prepare_labwc_rules(run, out, rules):
     """Install the profile's labwc window rules in this disposable guest's Budgie session."""
-    import inspect
     lab.verify_owned_guest(run)
-    merge_labwc_rules('<labwc_config/>', rules)  # refuse a bad rule before the guest's bridge is touched
-    script = (LABWC_RULES.replace('MERGE', inspect.getsource(merge_labwc_rules))
-              .replace('RULES_JSON', repr(json.dumps(rules))))
+    script = labwc_rules_script(rules)
     report = json.loads(lab.guest_session(run, script, timeout=90))
     lab.write_json(Path(out)/'labwc-rules.json', report)
     return report

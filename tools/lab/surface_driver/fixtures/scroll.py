@@ -852,6 +852,9 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         size = ctx._dimensions(head)
         with armed(ctx.review):
             try:
+                # As a hand does: go there, then press. A press that comes together with the way there counted at the old place on KDE.
+                ctx.target.pointer(*start, *size, head=head)
+                time.sleep(.08)
                 ctx._press(*start, *size, "left", head)
                 self._pull(start, end, size, head)
             finally:

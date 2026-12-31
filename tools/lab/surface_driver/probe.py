@@ -2523,6 +2523,9 @@ def _settings_choices(here, verified, controls, alias, branch, scope):
             return []
         # The title of another card can be the row caption in this one.
         captions = [r for r in captions if r.get('ancestors', [])[:len(branch)] == branch]
+        if len(captions) > 1:
+            # Save & share: the exceptions under the section's own card have a Destination row each. Theirs lies deeper.
+            captions = [r for r in captions if r['ancestors'][:-4] == branch] or captions
     if not captions:
         return []
     if len(captions) != 1:
@@ -3076,7 +3079,15 @@ def x11_foreground(query):
         hit = x11_hit(query['point'])
         if 'gnome_tray' in query:
             return gnome_tray_hit(query, hit)
-        return {'ok': hit['pid'] == query['desktop_node']['pid'], 'backend':'x11-hit-test',
+        node = query['desktop_node']
+        layer = hit['pid'] is None and not hit.get('client') and hit['name'] == 'unnamed X11 window'
+        menu = any(part.get('role') == 'menu item' for part in (node, *node.get('ancestors', ())))
+        if (layer or menu) and fnmatch.fnmatchcase(node.get('application', ''), 'gnome-shell*'):
+            # GNOME Shell draws its panel and menus on a layer of its own over all X11 windows, which has no name and no process.
+            # Only the shell can tell what is there. Of an open menu the X server doesn't know at all: it names the window
+            # behind it, while the shell has the pointer and picks what it draws on top.
+            return shell_witness_hit(dict(query, compositor={'kind': 'gnome-lab-witness'}, shell_application='gnome-shell*'))
+        return {'ok': hit['pid'] == node['pid'], 'backend':'x11-hit-test',
                 'obscuring_window':hit['name'], 'obscuring_window_id':hit['path'][-1] if hit['path'] else None}
     target = query['geometry']
     wid = str(target['window_id'])
@@ -3171,6 +3182,13 @@ def x11_pointer():
         xlib.XCloseDisplay(display)
 
 
+def x11_exists(wid):
+    try:
+        return bool(run('xwininfo', '-id', wid))
+    except subprocess.CalledProcessError:
+        return False
+
+
 def x11_ancestors(wid):
     chain = [str(wid)]
     for _ in range(12):
@@ -3245,7 +3263,8 @@ def x11_unmanaged_foreground(query):
         hit = x11_hit(centre)
         if len(rows) == 1 and wid in hit['path'] and not cover:
             return {'ok':True,'backend':'native-selector-keyboard-grab','target':wid,'obscuring_window':None}
-    if not ok and query.get('recorder_grab') and selector_process(target['pid']):
+    if not ok and query.get('recorder_grab') and (selector_process(target['pid']) or verified_helper_process(target['pid'], ('putgd',))):
+        # On Ubuntu's X11 session the selector for pictures belongs to putgd itself (NativeRegionOverlay in X11SourceAdapter).
         # Both selectors take the whole keyboard and leave the input focus where it was. The one for pictures also tells
         # a screen reader so, which Mint doesn't always pass on.
         centre = (target['x']+target['width']/2,target['y']+target['height']/2)
@@ -3908,7 +3927,13 @@ def layout(query):
         rank = {wid: len(tops)-index for index, wid in enumerate(tops)}
         for w in x11_windows({'title': '.*', 'owned': False}):
             frame = w.get('frame') or {k: w[k] for k in ('x', 'y', 'width', 'height')}
-            chain = x11_ancestors(w['window_id'])
+            try:
+                chain = x11_ancestors(w['window_id'])
+            except subprocess.CalledProcessError:
+                # A banner that closes just now is in the list and gone a moment later (Budgie, 2026-12-30). A window that is still there fails.
+                if x11_exists(w['window_id']):
+                    raise
+                continue
             if len(chain) == 1 and w['window_id'] not in rank:
                 continue  # the root window itself (xdotool search matches it)
             top = chain[-2] if len(chain) > 1 else chain[-1]
