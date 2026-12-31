@@ -105,6 +105,11 @@ def pending():
     return bool(_state.pending) or bool(set(_signal.sigpending()) & set(SIGNALS))
 
 
+def inside():
+    """Whether a section holds the deadline and the signals back now. Nothing in it may wait for long."""
+    return bool(_state.depth)
+
+
 def _record(review, text, error):
     if review is not None:
         try:

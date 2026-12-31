@@ -22,6 +22,7 @@ sys.path.insert(0,str(ROOT))
 from tools.lab.surface_driver.api import DriverFailed, GuestUnreachable, Recipe, RecipeBlocked, RecipeFailed, ReceiptRow, Stopped
 from tools.lab.surface_driver.catalog import Catalog, compare
 from tools.lab.surface_driver.context import DriverContext
+from tools.lab.surface_driver.critical import critical
 from tools.lab.surface_driver.profiles import load_profile
 from tools.lab.surface_driver.receipts import write_receipts
 from tools.lab.surface_driver.run import guard_target, main, native_endpoint, run_recipes, verify_physical_endpoints
@@ -517,8 +518,39 @@ class StartedBeforeInput(unittest.TestCase):
         target._require_released_modifiers=Mock(side_effect=AssertionError('the key came first'))
         target.before_key=Mock(side_effect=RecipeBlocked('still starting'))
         with self.assertRaisesRegex(RecipeBlocked,'still starting'):
-            Target.key.__wrapped__(target,['a'])
+            Target.key(target,['a'])
         self.assertEqual(self.ctx.target.before_key,self.ctx._app_started)
+
+    def test_the_lock_is_proved_between_the_wait_and_the_key(self):
+        order=[]
+        target=Target.__new__(Target)
+        target.before_key=lambda:order.append('wait')
+        target._verify_endpoints=lambda:order.append('endpoints')
+        target.heartbeat=lambda force=False:order.append('lock')
+        target._require_released_modifiers=Mock(side_effect=OSError)
+        with self.assertRaisesRegex(RecipeBlocked,'^key desktop transport unavailable'):
+            Target.key(target,['a'])
+        self.assertEqual(order,['wait','endpoints','lock'])
+
+    def test_nothing_is_waited_for_in_a_clean_up_or_while_a_key_is_down(self):
+        self.answers=['initializing']
+        for way in 'clean-up','held':
+            self.begin()
+            with self.subTest(way=way):
+                if way=='held':
+                    self.ctx._held_codes=['shift']
+                    self.ctx._app_started()
+                    self.ctx._held_codes=[]
+                else:
+                    with critical():
+                        self.ctx._app_started()
+                self.assertEqual((self.asked,self.ctx._app_ready),([],False))     # the next input asks
+
+    def test_an_answer_that_is_none_is_asked_for_once(self):
+        self.ctx.target.cli=Mock(return_value={'returncode':1,'stdout':'no such command','stderr':''})
+        self.ctx.keys('Tab','Tab')
+        self.assertEqual((self.sent,self.ctx.target.cli.call_count),(['key','key'],1))
+        self.assertIn('no readable answer',self.ctx.notes[0])
 
     def test_every_way_to_click_or_type_waits(self):
         # Nothing may be looked for before the wait either: it could move or go meanwhile.

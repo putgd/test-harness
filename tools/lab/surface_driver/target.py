@@ -384,7 +384,7 @@ def desktop_transport(function):
         except RecipeBlocked:
             raise
         except (OSError, RuntimeError) as error:
-            raise RecipeBlocked(function.__name__+' desktop transport unavailable: '+type(error).__name__) from error
+            raise RecipeBlocked(function.__name__.strip('_')+' desktop transport unavailable: '+type(error).__name__) from error
     return invoke
 
 
@@ -952,10 +952,13 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         return (config.get('name') == 'container' and config.get('transport') == 'local'
                 and config.get('host') in ('127.0.0.1', '::1') and config.get('vnc_port') == 5900)
 
-    @desktop_transport
     def key(self, codes):
         if self.before_key:
-            self.before_key()
+            self.before_key()       # it can take long, so the lock and the endpoints are proved after it, right before the key
+        self._key(codes)
+
+    @desktop_transport
+    def _key(self, codes):
         self._require_released_modifiers()
         if self.physical and not (self.run / 'qmp.sock').exists():
             if 'alt_r' in codes:

@@ -121,6 +121,11 @@ class SelectorMapping(unittest.TestCase):
             got, looks = self.looks(dict(x=3), window=window, took=6)       # a selector's cover can take half a minute to come
             self.assertEqual((got['x'], looks), (3, 2))
 
+    def test_the_reason_names_two_places_also_when_the_window_was_gone_between_them(self):
+        moving = RecipeBlocked("geometry: compositor window for 'fm' (pid 7, 950x1034) is missing or ambiguous (0 matches); compositor has for pid 7: 'fm' [967, 38, 941, 1030]")
+        got, _ = self.looks(dict(x=3), moving, dict(x=4), took=3)
+        self.assertRegex(got, r'it was at \[.*, 3, .*\], then at \[.*, 4, ')
+
     def test_a_window_that_never_rests_is_not_clicked(self):
         got, _ = self.looks(*(dict(x=n) for n in range(99)))
         self.assertIn("the window 'history' did not come to rest within 5 s", got)

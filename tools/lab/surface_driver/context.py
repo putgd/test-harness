@@ -11,7 +11,7 @@ import time
 from tools.lab import lab
 from .api import Context, DriverFailed, Frame, GuestUnreachable, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
 from .catalog import Catalog, compare, image_modules
-from .critical import armed, critical, entry
+from .critical import armed, critical, entry, inside as critical_inside
 from .profiles import merge, settings_alias
 from .target import input_release, probe_limits, qcodes
 from .receipts import Evidence
@@ -246,8 +246,9 @@ class DriverContext(Context):
 
         The question is an upload of a file that isn't there to a destination that isn't there: put.gd looks at its start first and
         refuses it either way. The refusal gets a line in its Error log, which is taken out again."""
-        if getattr(self, '_app_ready', True) or self._while_starting or self._press_open:
-            return
+        if (getattr(self, '_app_ready', True) or getattr(self, '_while_starting', False) or getattr(self, '_press_open', False)
+                or getattr(self, '_held_codes', None) or critical_inside()):
+            return      # a button or key is down, or the deadline is held back (also in all cleaning up): no time to wait
         socket = getattr(self.target, 'socket', None)
         if not socket or self.shell('test -S '+shlex.quote(socket))['returncode']:
             return      # no put.gd runs: nothing to wait for, and asked again at the next input
@@ -266,7 +267,9 @@ class DriverContext(Context):
             try:
                 error = json.loads(answer['stdout']).get('error') or {}
             except (ValueError, AttributeError):
-                return  # it doesn't answer as put.gd does; what comes next says so better
+                self._app_ready = True      # it doesn't answer as put.gd does; what comes next says so better
+                self.note('put.gd gave no readable answer to whether it has started')
+                return
             if error.get('code') != 'initializing':
                 break
             if time.monotonic() >= min(self._deadline, asked+STARTING_SECONDS):
@@ -531,13 +534,13 @@ class DriverContext(Context):
         counts too. While a window opens, or another one opens beside it, its place and size change for a moment (Omarchy, 2026-12-31)."""
         if window == 'editor.canvas' or getattr(self, '_press_open', False):
             return self._geometry(window)       # the canvas follows its window; a drag moves what it holds
-        places, until, found = self.__dict__.setdefault('_places', {}), time.monotonic()+SETTLE_SECONDS, None
+        places, until, found, last = self.__dict__.setdefault('_places', {}), time.monotonic()+SETTLE_SECONDS, None, None
         while True:
             first = found is None
             try:
                 found = self._geometry(window)
             except RecipeBlocked as error:
-                places.pop(window, None)
+                last = places.pop(window, (last,))[0]
                 # A selector's cover has its own wait below.
                 if window in ('region', 'recsel') or not MISMATCH.search(str(error)) or time.monotonic() >= until:
                     raise
@@ -545,13 +548,14 @@ class DriverContext(Context):
                 continue
             now, place = time.monotonic(), [found.get(k) for k in ('pid', 'window_id', 'x', 'y', 'width', 'height')]
             before, at = places.get(window, (None, 0))
+            last = before or last
             places[window] = place, now
             if before == place and (not first or now-at <= SETTLE_FRESH):
                 return found
             if first:
                 until = now+SETTLE_SECONDS      # the first look can itself have waited for the window
             elif now >= until:
-                raise RecipeBlocked('the window %r did not come to rest within %d s; it was at %s, then at %s' % (window, SETTLE_SECONDS, before, place))
+                raise RecipeBlocked('the window %r did not come to rest within %d s; it was at %s, then at %s' % (window, SETTLE_SECONDS, last, place))
             time.sleep(SETTLE_INTERVAL)
 
     def _geometry(self, window):

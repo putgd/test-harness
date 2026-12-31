@@ -29,20 +29,27 @@ class Raising(unittest.TestCase):
                 windows.bring_up(window)
             self.assertEqual((window.hide.called, window.present.called), (anew, True))
 
-    def reach(self, looks, desktop='Hyprland', do='raise', beside=False):
+    def reach(self, looks, desktop='Hyprland', do='raise', beside=False, drawn=0, mapped=0):
         """What the page did after the command DO, while each of LOOKS, (active, width), came a tenth of a second after the one before."""
         with mock.patch.dict(sys.modules, {'gi': mock.MagicMock(), 'gi.repository': mock.MagicMock()}):
             spec = importlib.util.spec_from_file_location('proof_windows_under_test', SCRIPT)
             windows = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(windows)
         page, clock, said, asked = windows.Page.__new__(windows.Page), [50.0], [], []
-        page.window, page.area, page.monitor, page.beside, page.serial, page.goal = mock.Mock(), mock.Mock(), mock.Mock(), beside, 0, None
-        page.monitor.get_geometry.return_value = SimpleNamespace(width=1920, height=1080)
+        page.window, page.area, page.monitor, page.beside, page.serial, page.goal, page.draws = mock.Mock(), mock.Mock(), mock.Mock(), beside, 0, None, 3
+        windows.Gdk.Display.get_default.return_value = type('GdkWaylandDisplay', (), dict(get_default_screen=lambda self: 'screen'))()
+        shown = []      # when it was shown as a new window: DRAWN seconds later it is drawn for the first time
+        page.window.show.side_effect = lambda: shown.append(clock[0])
+        page.window.get_mapped.side_effect = lambda: not shown or clock[0] >= shown[-1] + mapped
+        page.monitor.get_geometry.return_value = SimpleNamespace(x=0, y=0, width=1920, height=1080)
+        page.content, page.pixbuf, page.area.get_scale_factor.return_value = {'image': 'a'}, mock.Mock(), 1
+        page.pixbuf.get_width.return_value = page.pixbuf.get_height.return_value = 9
+        page.area.get_allocated_width.return_value = 1920
         page.area.get_allocated_height.return_value = 1080
-        page.window.fullscreen_on_monitor.side_effect = lambda *_: asked.append(round(clock[0] - 50, 1))
-        with mock.patch.dict(os.environ, XDG_CURRENT_DESKTOP=desktop), mock.patch.object(windows, 'say', lambda **row: said.append(row)), \
+        page.window.fullscreen_on_monitor.side_effect = page.window.maximize.side_effect = lambda *_: asked.append(round(clock[0] - 50, 1))
+        with mock.patch.dict(os.environ, XDG_CURRENT_DESKTOP=desktop), mock.patch.object(windows, 'say', lambda **row: row['state'] == 'there' and said.append(row)), \
              mock.patch.object(windows.time, 'monotonic', lambda: clock[0]):
-            page.do(dict(do=do, ask=7))
+            page.do(dict(do=do, ask=7, image='a'))
             (delay, look, goal), = [call.args for call in windows.GLib.timeout_add.call_args_list]
             self.assertEqual((delay, look, said), (100, page.reached, []))      # it says nothing before it has looked
             again, ticks = True, 0
@@ -51,6 +58,8 @@ class Raising(unittest.TestCase):
                     break
                 ticks += 1
                 clock[0] = 50 + ticks / 10
+                if shown and clock[0] >= shown[-1] + drawn:
+                    page.draw(page.area, mock.Mock())
                 page.window.is_active.return_value, page.area.get_allocated_width.return_value = active, width
                 again = look(goal)
         return SimpleNamespace(page=page, said=said, asked=asked, again=again, seconds=round(clock[0] - 50, 1), goal=goal)
@@ -58,11 +67,12 @@ class Raising(unittest.TestCase):
 
     def test_a_page_that_is_there_says_so_at_once_and_asks_no_more(self):
         """A window that the check opens beside it afterwards keeps its place: nothing of the page still runs."""
-        for desktop in 'Hyprland', 'KDE', 'GNOME', 'labwc':
+        for desktop in 'Hyprland', 'KDE', 'GNOME', 'Budgie:labwc', 'X-Cinnamon':
             for do in 'raise', 'show':
                 with self.subTest(desktop=desktop, do=do):
                     got = self.reach([(True, 1920)] * 9, desktop, do)
-                    self.assertEqual((got.said, got.asked, got.seconds, got.again, got.page.goal), (self.THERE, [], .2, False, None))
+                    anew = do == 'raise' and desktop in ('KDE', 'GNOME', 'Budgie:labwc')      # these need a new window to come to the front
+                    self.assertEqual((got.said, got.asked, got.seconds, got.again, got.page.goal), (self.THERE, [0] * anew, .2, False, None))
 
     def test_on_hyprland_a_page_that_stays_behind_comes_as_a_new_window(self):
         """Omarchy, 2026-12-23: the paste window had taken the whole screen, and the page never came back."""
@@ -79,7 +89,20 @@ class Raising(unittest.TestCase):
         got = self.reach([(False, 930)] * 9 + [(False, 1920)] * 9, desktop='sway')
         self.assertEqual((got.asked, got.page.window.hide.called, got.said), ([.6], False, [dict(self.THERE[0], active=False)]))
         got = self.reach([(True, 1880)] * 9, desktop='KDE', beside=True)      # beside the panel it has all that it wants
-        self.assertEqual((got.asked, got.said), ([], self.THERE))
+        self.assertEqual((got.asked, got.page.window.fullscreen_on_monitor.called, got.said), ([0], False, self.THERE))
+
+    def test_the_size_of_the_window_that_went_away_does_not_count(self):
+        """GTK tells the old size until the window that was shown anew is drawn."""
+        for how in dict(drawn=.5), dict(mapped=.5):
+            for desktop in 'KDE', 'GNOME', 'Budgie:labwc':
+                for beside in False, True:
+                    with self.subTest(how=how, desktop=desktop, beside=beside):
+                        got = self.reach([(True, 1920)] * 9, desktop, beside=beside, **how)
+                        self.assertEqual((got.said, got.seconds, got.asked), (self.THERE, .6, [0]))
+                        window = got.page.window
+                        self.assertEqual((window.maximize.called, window.fullscreen_on_monitor.called), (beside, not beside))
+        got = self.reach([(True, 930)] * 6 + [(True, 1920)] * 9, drawn=.3)       # and the same where Hyprland gets a new window
+        self.assertEqual((got.asked, got.said, got.seconds), ([.6], self.THERE, 1.0))
 
     def test_a_page_that_never_gets_the_screen_says_that_and_a_newer_command_ends_the_wait(self):
         got = self.reach([(True, 930)] * 200)
