@@ -725,13 +725,20 @@ def _start_server(ctx, name, source, extra=None):
     if extra:
         extra(scope, root)
     scope.write(root + '/server.py', source.encode('utf-8'))
-    scope.launch(['python3', '-u', root + '/server.py', root], name=name)
+    scope.launch(['sh', '-c', 'python3 -u ' + shlex.quote(root + '/server.py') + ' ' + shlex.quote(root)
+                  + ' 2>' + shlex.quote(root + '/err.txt')], name=name)
 
     def read_port():
         reply = ctx.shell('cat ' + shlex.quote(root + '/port') + ' 2>/dev/null')
         return int(reply['stdout'].strip()) if reply['returncode'] == 0 and reply['stdout'].strip().isdigit() else None
 
-    port = ctx.wait(read_port, 'local loopback server ' + name + ' listens', timeout=15)
+    try:
+        port = ctx.wait(read_port, 'local loopback server ' + name + ' listens', timeout=40)
+    except Exception:
+        err = ctx.shell('cat ' + shlex.quote(root + '/err.txt') + ' 2>/dev/null')['stdout'].strip()
+        if err:
+            ctx.note(name + ' stderr: ' + err[-500:])
+        raise
     endpoint = 'http://127.0.0.1:%d' % port
 
     def set_control(**values):
@@ -1024,7 +1031,7 @@ with os.fdopen(os.open(sxcu_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
     in_turn.end(ctx)
 
 
-@recipe('destinations.custom-manual', destinations=('local',), timeout=420, red=in_turn.red)
+@recipe('destinations.custom-manual', destinations=('local',), timeout=540, red=in_turn.red)
 @in_turn.check
 @page._failure_frame
 def custom_manual(ctx):
