@@ -1522,6 +1522,84 @@ class AClickOnABanner(unittest.TestCase):
         self.assertEqual(moved, [(1581, 50, None, True), (1581, 40, 'left', True)])       # the words end at 47
         self.assertEqual(asked, [1, 1, 2, 2])
 
+    @staticmethod
+    def omarchy(card=True, title=(200, 210, 240)):
+        """The top right of Omarchy's screen: a card with a border, its title and a line above its button, on a wallpaper that is nowhere of one colour."""
+        size = 1920 * 1080 * 3
+        image = Image.frombytes('RGB', (1920, 1080), (bytes(range(251)) * (size // 251 + 1))[:size])
+        if card:
+            image.paste((122, 162, 247), (1535, 31, 1915, 144))
+            image.paste((26, 27, 38), (1537, 33, 1913, 142))
+            image.paste((59, 62, 78), (1537, 107, 1913, 108))
+            image.paste(title, (1601, 46, 1735, 60))
+        return image
+
+    def test_a_card_that_moves_on_is_compared_with_the_picture_that_had_it_there(self):
+        """After a first move, the picture of the first look shows only wallpaper at the new place. The same wallpaper there again is not the title."""
+        def screen(down):
+            image, card = self.omarchy(card=False), self.omarchy().crop((1535, 31, 1915, 144))
+            image.paste(card, (1535, 31 + down))
+            return image
+
+        def ocr(_ctx, image, **_how):
+            read.append(image.size)
+            return [{'rect': [61, 13, 134, 14], 'text': 'Upload complete'}] if image.width == 368 else []
+
+        def click_drawn(x, y, _head, still, button):
+            if not still(images.pop(0)):
+                raise RecipeBlocked('the drawn target moved or was covered before the input')
+            clicked.append((x, y))
+        for downs, there, reads in (((0, 200, 200), 253, 2), ((0, 200, 60, 60), 113, 3)):
+            images, clicked, read = [screen(down) for down in downs], [], []
+            ctx = SimpleNamespace(profile={'notification_server': 'quickshell', 'notifications': {}}, wait=lambda ready, words, timeout: ready(), note=lambda words: None,
+                                  click_drawn=click_drawn, target=SimpleNamespace(capture_image=lambda _head, images=images: images.pop(0)))
+            with self.subTest(downs=downs), patch.object(tray, '_ocr', ocr):
+                tray._click_title(ctx, 'Upload complete')
+                self.assertEqual((clicked, len(read)), ([(1668, there)], reads))
+
+    def click_on_omarchy(self, *images, on_card=True):
+        """Where the click went, and the size of each picture that was read. IMAGES: the first look, then what is there just before each input."""
+        images, sizes, clicked = list(images), [], []
+
+        def ocr(_ctx, image, **_how):
+            sizes.append(image.size)
+            strip = image.width == 500
+            rect = [1601 - (1420 if strip else 1540), 46 - (30 if strip else 33), 134, 14]
+            return [{'rect': rect, 'text': 'Upload complete'}] if strip or on_card else []
+
+        def click_drawn(x, y, _head, still, button):
+            self.assertTrue(still(images.pop(0)))
+            clicked.append((x, y, button))
+        ctx = SimpleNamespace(profile={'notification_server': 'quickshell', 'notifications': {}}, wait=lambda ready, words, timeout: ready(),
+                              click_drawn=click_drawn, target=SimpleNamespace(capture_image=lambda _head: images.pop(0)))
+        with patch.object(tray, '_ocr', ocr):
+            tray._click_title(ctx, 'Upload complete')
+        return clicked, sizes
+
+    def test_on_omarchy_only_the_card_is_read_and_only_once(self):
+        """tray.click_opens_putgd, 2026-12-31: on a busy machine two readings of the strip took 13 and 7 seconds, and the card is gone after eight."""
+        there = [(1668, 53, 'left')]
+        self.assertEqual(self.click_on_omarchy(self.omarchy(), self.omarchy()), (there, [(368, 109)]))
+        # Other pixels where the title was: only a reading says whether it is still there.
+        self.assertEqual(self.click_on_omarchy(self.omarchy(), self.omarchy(title=(90, 90, 90))), (there, [(368, 109)] * 2))
+        # No card is seen, or it doesn't say these words: the strip, as before.
+        self.assertEqual(self.click_on_omarchy(self.omarchy(card=False), self.omarchy(card=False)), (there, [(500, 510)]))
+        self.assertEqual(self.click_on_omarchy(self.omarchy(), self.omarchy(), on_card=False), (there, [(368, 109), (500, 510)]))
+
+    def test_the_picture_from_before_a_click_on_a_card_is_kept_after_it(self):
+        for error, kept in ((None, ['seen', 'click', 'kept']), (RecipeBlocked('closed'), ['seen', 'click', 'kept']), (RecipeFailed('no'), ['seen', 'click', 'kept']), (Stopped('over'), ['seen', 'click'])):
+            done = []
+
+            def click(_ctx, _notice, error=error, done=done):
+                done.append('click')
+                if error:
+                    raise error
+            with self.subTest(error=error), patch.object(tray, '_card_clicked', click), \
+                    patch.object(tray.in_turn, 'picture', lambda _ctx, label, image, done=done: done.append('kept')), \
+                    self.assertRaises(type(error)) if error else contextlib.nullcontext():
+                tray._card_clicked_and_kept(SimpleNamespace(note=lambda words: None, target=SimpleNamespace(capture_image=lambda _head: done.append('seen'))), {}, 'failed')
+            self.assertEqual(done, kept)
+
     def test_a_banner_plasma_does_not_name_is_clicked_where_it_is_read(self):
         missing = 'notification is not uniquely drawn in the desktop accessibility tree'       # k72, 2026-12-22: it lay there in full
         self.assertEqual(self.click(missing, kind=RecipeBlocked, server='plasmashell'), ['Upload complete'])
