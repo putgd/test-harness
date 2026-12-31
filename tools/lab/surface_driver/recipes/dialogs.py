@@ -84,11 +84,16 @@ def _frame(ctx, label, backend, mode=None):
     ctx.frame(label, window='putgdFileDialog' if reference else None, reference=reference)
 
 
-def _chooser_seen(ctx, title):
-    """Notes how the desktop lists its file window: whether it has the keyboard, and what screen readers are told of it."""
+def _chooser_seen(ctx, title, portal=None):
+    """Notes how the desktop lists its file window: whether it has the keyboard, and what screen readers are told of it.
+    PORTAL: the question that got no answer on X11. Asked once more, it says what is missing."""
     keep = lambda rows, *keys: [{key: row.get(key) for key in keys} for row in rows][:6]
     windows = ctx.windows({'title': '^' + re.escape(title) + '$', 'owned': False})
     ctx.note('file window as the desktop lists it: ' + json.dumps(keep(windows, 'pid', 'window_id', 'states')))
+    if portal:
+        with beside_the_failure(ctx, 'what is missing'):
+            ctx.windows({**portal, 'x11_portal': dict(portal['x11_portal'], why=True)})
+        return
     nodes = ctx.accessible({'name': title, 'owned': False})
     ctx.note('and as screen readers get it: ' + json.dumps(keep(nodes, 'role', 'pid', 'rect', 'visible', 'showing')))
 
@@ -146,7 +151,7 @@ def _ready(ctx, inspect, backend, mode):
         except RecipeFailed as error:
             if not isinstance(error, Stopped):
                 with beside_the_failure(ctx, 'what the desktop has of its file window'):
-                    _chooser_seen(ctx, state['title'])
+                    _chooser_seen(ctx, state['title'], spec if 'x11_portal' in spec else None)
             raise
         # Desktop-owned portal windows are outside the private app family.
         # Bind the input guard to the observed chooser title and process, never

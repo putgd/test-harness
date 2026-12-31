@@ -2830,7 +2830,11 @@ def x11_portal_windows(found, request):
                             'visible': True, 'showing': True}, toplevel=True, detail=False)
         top = [n for n in nodes if n['role'] in ('dialog', 'file chooser', 'frame')
                and n.get('rect') and min(n['rect'][2:]) > 0]
-        if len(top) != 1 or not x11_foreground({'geometry': window})['ok']:
+        front = x11_foreground({'geometry': window}) if len(top) == 1 else None
+        if request.get('why'):      # asked once the check has given up
+            raise RuntimeError('screen readers get %s; in front: %s; the keyboard is with window %s' % (
+                [(n['role'], n.get('rect')) for n in nodes], front, x11_focus_owner()))
+        if not (front and front['ok']):
             return []
     return [window]
 

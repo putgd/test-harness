@@ -27,6 +27,7 @@ from ..browser import default_browser, open_and_verify
 from ..catalog import image_modules
 from ..fixtures.base import Scope, disposable
 from ..receipts import write_json
+from .. import tray_pixels
 from . import editor, history, selectors, tray
 
 
@@ -1619,8 +1620,57 @@ def tray_menu(ctx):
         ctx.note('tray_capture_count=1; region from the tray menu uploaded with the dragged size')
 
 
+def _tray_menu_on_the_screen(ctx, layout):
+    """The same for Plasma on X11. There put.gd has Qt's tray icon, which keeps no record of what the desktop asked for, and Plasma lists
+    no row of the open menu for screen readers (Kubuntu 26.04, 2026-12-31). The rows are read off the screen, and a submenu's in a menu
+    that was opened anew, since the way from one submenu to the next crosses other rows."""
+    def opened():
+        menu = tray._drawn_beside_the_tree(ctx)
+        tray._icon_input(ctx, 'right')
+        box = ctx.wait(menu.box, 'a menu drawn above the panel', timeout=10)
+        tray._pointer_beside(ctx, menu, box)
+        ctx._tray_drawn, ctx._tray_rows_drawn = menu, True
+        return menu
+
+    def closed(menu):
+        tray._dismiss_menu(ctx, keys=False)
+        ctx.wait(lambda: menu.box() is None, 'the tray menu closes', timeout=10)
+
+    def shows(menu, wanted, what, beside=()):
+        """BESIDE: rows of the menu itself that may be read with a submenu's, because they are lit now."""
+        read = []
+
+        def agrees():
+            # Every second look takes words closer together as two rows: Plasma draws a submenu over the end of the menu's own.
+            lines = menu._lines(gap=10 if len(read) % 2 else 24)[1]
+            missing = [label for label, line in zip(wanted, tray_pixels.align(wanted, lines)) if line is None]
+            extra = tray_pixels.unknown_lines((*wanted, *beside), lines)
+            twice = tray_pixels.repeated_labels(wanted, lines)
+            read.append('it reads %s; missing or out of order: %s; not agreed: %s; twice: %s' % ([line['text'] for line in lines], missing, extra, twice))
+            return not (missing or extra or twice)
+        try:
+            ctx.wait(agrees, what, timeout=15)
+        except RecipeFailed:
+            ctx.expect(False, what + ': ' + (read[-1] if read else 'nothing could be read'))
+        ctx.note(what)
+
+    menu = opened()
+    shows(menu, layout, 'the tray menu shows the agreed rows, in order, and no other')
+    tray._menu_frame(ctx, 'tray-menu-agreed-layout')
+    closed(menu)
+    for name, expected in _expected_submenus(ctx).items():
+        menu = opened()
+        menu.press(name, opens=True)
+        shows(menu, expected, 'the submenu "%s" shows its agreed rows, in order, and no other' % name, beside=(name,))
+        closed(menu)
+    opened()
+    tray._press(ctx, 'region', 'menu item')
+
+
 def _tray_menu_by_accessibility(ctx):
     layout = _lane_tray_layout(ctx)
+    if tray._plasma(ctx) and (ctx.call('ui.snapshot')['diagnostics'].get('trayMenu') or {}).get('native') is False:
+        return _tray_menu_on_the_screen(ctx, layout)
     tray._menu(ctx)
     rows = []
     for name in layout:
