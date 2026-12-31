@@ -2830,10 +2830,14 @@ def x11_portal_windows(found, request):
                             'visible': True, 'showing': True}, toplevel=True, detail=False)
         top = [n for n in nodes if n['role'] in ('dialog', 'file chooser', 'frame')
                and n.get('rect') and min(n['rect'][2:]) > 0]
+        if len(top) > 1:
+            # KDE lists its folder window twice: the one on the screen, and Qt's own empty one, 640 by 480, that no X11 window belongs to.
+            box = [window[k] for k in ('x', 'y', 'width', 'height')]
+            top = [n for n in top if all(abs(a - b) <= 2 for a, b in zip(n['rect'], box))]
         front = x11_foreground({'geometry': window}) if len(top) == 1 else None
         if request.get('why'):      # asked once the check has given up
-            raise RuntimeError('screen readers get %s; in front: %s; the keyboard is with window %s' % (
-                [(n['role'], n.get('rect')) for n in nodes], front, x11_focus_owner()))
+            raise RuntimeError('screen readers get %s and X11 %s; in front: %s; the keyboard is with window %s' % (
+                [(n['role'], n.get('rect')) for n in nodes], [window[k] for k in ('x', 'y', 'width', 'height')], front, x11_focus_owner()))
         if not (front and front['ok']):
             return []
     return [window]
