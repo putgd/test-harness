@@ -10,9 +10,9 @@ from ..api import DriverFailed, RecipeBlocked, RecipeFailed
 
 def enabled(ctx):
     compositor = ctx.profile.get('compositor') or {}
-    return (getattr(getattr(ctx, 'recipe', None), 'name', None) == 'text.three_ways'
+    return (getattr(getattr(ctx, 'recipe', None), 'name', None) is not None
             and ctx.host == 'container' and ctx.placement == 'native' and ctx.destination == 'local'
-            and ctx.desktop == ctx.profile.get('desktop') == 'ubuntu-budgie-wayland' and ctx.package == 'deb'
+            and bool(ctx.desktop) and ctx.desktop == ctx.profile.get('desktop')
             and ctx.profile.get('session') == 'wayland' and ctx.profile.get('scale', 1) == 1
             and compositor.get('kind') == 'toplevel-pixels' and compositor.get('qt_buffers') is True
             and getattr(ctx.target, 'buffer_witness', None) is not None)

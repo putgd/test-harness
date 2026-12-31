@@ -117,11 +117,16 @@ def _turn_check_off(ctx):
 def capture(ctx, scope, page, lines):
     """Drag a region around LINES with the hotkey; (what was on screen inside the drag, the page's place)."""
     rect = page.show(lines=lines, font='Sans 24')
-    text.click_page(ctx, page, rect)
     x, y, w, h = rect
-    ctx.hover(x + w // 2, max(4, y - 4 * text.EDGE))
-    shown = ctx.target.capture_image(0).convert('RGB').crop((x - text.EDGE, y - text.EDGE, x + w + text.EDGE, y + h + text.EDGE))
-    ctx.keys(text.CHORD)
+    if getattr(page, 'witness', None):
+        shown = ctx.target.capture_image(0).convert('RGB').crop((x - text.EDGE, y - text.EDGE, x + w + text.EDGE, y + h + text.EDGE))
+        text.click_page(ctx, page, rect)
+        page.witness.key(text.CHORD)
+    else:
+        text.click_page(ctx, page, rect)
+        ctx.hover(x + w // 2, max(4, y - 4 * text.EDGE))
+        shown = ctx.target.capture_image(0).convert('RGB').crop((x - text.EDGE, y - text.EDGE, x + w + text.EDGE, y + h + text.EDGE))
+        ctx.keys(text.CHORD)
     text.select(ctx, rect)
     return shown, rect
 
