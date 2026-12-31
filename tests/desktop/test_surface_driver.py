@@ -26,6 +26,7 @@ from tools.lab.surface_driver.profiles import load_profile
 from tools.lab.surface_driver.receipts import write_receipts
 from tools.lab.surface_driver.run import guard_target, main, native_endpoint, run_recipes, verify_physical_endpoints
 from tools.lab import desktop_lock, lab
+from tools.lab.record_run import RunError
 from tools.lab.surface_driver.target import Target
 from tools.lab.surface_map import surface_map
 sys.path.insert(0,str(ROOT/'tests/desktop'))
@@ -1038,6 +1039,115 @@ class EndpointSafety(unittest.TestCase):
             self.assertEqual(main(args),2)
         self.target.require_lock.assert_called_once_with('f44','owned')
         for operation in (self.target.start,self.target.identity,self.target.screenshot):operation.assert_not_called()
+
+
+def session_environment():
+    """In place of record_run's, which looks for a desktop's shell. The ssh route sends a function's source, so this is one."""
+    shell = Path(os.environ['SD_TEST_SHELL']).read_text().split()
+    if not shell:
+        raise RunError('no desktop session process')
+    return {'HOME': os.environ['HOME'], 'PATH': os.environ['PATH'], 'XDG_RUNTIME_DIR': shell[0], 'DISPLAY': shell[1]}, 'cinnamon'
+
+
+class CommandsOnThisMachine(unittest.TestCase):
+    """With the "local" transport the driver runs a command itself. Whatever happens, a check is told what the ssh route tells it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.shell = self.folder / 'shell'
+        self.shell.write_text('/run/user/7 :7')
+        self.enterContext(patch.dict(os.environ, SD_TEST_SHELL=str(self.shell)))
+        self.enterContext(patch('tools.lab.record_run.session_environment', session_environment))
+        cli = self.folder / 'putgd-cli'
+        cli.write_text('#!/bin/sh\necho "$@"\ncat\necho wrong >&2\nexit 4\n')
+        cli.chmod(0o700)
+        self.here, self.ssh = self.target(), self.target()
+        self.ssh.physical.endpoint = 'elsewhere'    # the same machine, by the route for another one
+
+    def target(self):
+        from tools.lab.physical_host import PhysicalHost
+        target = Target.__new__(Target)
+        target.physical = PhysicalHost({'transport': 'local', 'host': '127.0.0.1', 'run': str(self.folder),
+                                        'profile': {'name': 'mint-cinnamon-x11'}})
+        target.run, target.root, target.bin_dir, target._lock = self.folder, str(self.folder / 'root'), str(self.folder), None
+        target.socket = str(self.folder / 'session.sock')
+        return target
+
+    def both(self, ask):
+        """What ASK gives, which both routes must agree on: a reply, or the kind and words of an error."""
+        def answer(target):
+            try:
+                return ask(target)
+            except Exception as error:
+                return type(error).__name__, str(error)
+        reply = answer(self.here)
+        self.assertEqual(reply, answer(self.ssh))
+        return reply
+
+    def test_status_and_both_outputs_come_back_apart(self):
+        self.assertEqual(self.both(lambda t: t.execute('echo said; echo wrong >&2; exit 3')),
+                         {'returncode': 3, 'stdout': 'said\n', 'stderr': 'wrong\n'})
+        self.assertEqual(self.both(lambda t: t.execute('kill -9 $$'))['returncode'], -9)
+        self.assertEqual(self.both(lambda t: t.execute('false; echo $UNSET on'))['stdout'], ' on\n')    # not under the prefix's set -eu
+
+    def test_every_command_goes_to_the_session_that_is_there_now(self):
+        def ask():
+            return self.both(lambda t: t.execute('echo $DISPLAY $PIPEWIRE_RUNTIME_DIR $XDG_RUNTIME_DIR $(umask)'))['stdout'].split()
+        private = self.here.root + '/runtime'
+        self.assertEqual(ask(), [':7', '/run/user/7', private, '0077'])
+        self.shell.write_text('/run/user/8 :8')     # a new login
+        self.assertEqual(ask(), [':8', '/run/user/8', private, '0077'])
+        self.assertEqual(self.both(lambda t: t.session('echo $DISPLAY $XDG_RUNTIME_DIR')), ':8 /run/user/8\n')
+
+    def test_a_restarted_resident_gets_the_next_command(self):
+        reply = '#!/bin/sh\necho %s\n'
+        for resident in ('first', 'second'):
+            (self.folder / 'putgd-cli').write_text(reply % resident)
+            self.assertEqual(self.both(lambda t: t.cli('capabilities'))['stdout'], resident + '\n')
+
+    def test_parameters_reach_the_cli_on_stdin_only(self):
+        with patch('subprocess.run', side_effect=subprocess.run) as run:
+            reply = self.both(lambda t: t.cli('share.inspect', '{"link": "$HOME `id` \u00e9 secret"}'))
+        self.assertEqual(reply, {'returncode': 4, 'stderr': 'wrong\n', 'stdout': '--socket %s --params-stdin share.inspect\n'
+                                 '{"link": "$HOME `id` \u00e9 secret"}' % self.here.socket})
+        self.assertNotIn('secret', repr([call.args for call in run.call_args_list]))
+
+    def test_a_command_that_hangs_ends_at_its_time_limit(self):
+        for ask in (lambda t: t.execute('exec sleep 60', timeout=1), lambda t: t.cli('capabilities', timeout=1)):
+            took = []
+            def timed(target):
+                began = time.monotonic()
+                try:
+                    return ask(target)
+                finally:
+                    took.append(time.monotonic() - began)
+            (self.folder / 'putgd-cli').write_text('#!/bin/sh\nexec sleep 60\n')
+            self.assertEqual(self.both(timed), ('RecipeBlocked', 'target session command unavailable: LabError exit 1'))
+            for seconds in took:
+                self.assertTrue(1 <= seconds < 6, took)
+
+    def test_no_session_runs_nothing(self):
+        self.shell.write_text('')       # signed out
+        ran = self.folder / 'ran'
+        self.assertEqual(self.both(lambda t: t.execute('touch ' + str(ran))),
+                         ('RecipeBlocked', 'target session command unavailable: LabError exit 1'))
+        self.assertEqual(self.both(lambda t: t.execute("printf '\\377'"))[0], 'RecipeBlocked')
+        self.assertFalse(ran.exists())
+        for target in (self.here, self.ssh):
+            with self.assertRaises(lab.LabError):
+                target.session('touch ' + str(ran))
+        self.assertFalse(ran.exists())
+
+    def test_a_lost_lock_stops_the_command(self):
+        for ask in (lambda t: t.execute('true'), lambda t: t.cli('capabilities')):
+            for target in (self.here, self.ssh):
+                target.heartbeat = Mock(side_effect=RecipeBlocked('no longer held'))
+            with patch('subprocess.run') as run:
+                self.assertEqual(self.both(ask), ('RecipeBlocked', 'no longer held'))
+            run.assert_not_called()
+            self.here.heartbeat.assert_called_with(force=True)
 
 
 class ProbeInterpreter(unittest.TestCase):
