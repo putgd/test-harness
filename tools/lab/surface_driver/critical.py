@@ -316,6 +316,6 @@ for _value in list(globals().values()):
     for _function in ([_value] if callable(_value) and hasattr(_value, '__code__') else
                       vars(_value).values() if isinstance(_value, type) else ()):
         if (getattr(_function, '__module__', None) == __name__ and hasattr(_function, '__code__')
-                and _function.__name__ not in ('entry', 'pending', 'replaced', '_codes')):
+                and _function.__name__ not in ('entry', 'pending', 'inside', 'replaced', '_codes')):
             _ENTRY.update(_codes(_function.__code__))
 del _value, _function

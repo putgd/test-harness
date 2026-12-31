@@ -251,6 +251,18 @@ class AimedRelease(Handlers):
         self.inject(self.held_still)
 
 
+class Questions(unittest.TestCase):
+    def test_a_signal_during_a_question_is_delivered_at_once(self):
+        """Nothing comes after a question that would deliver a signal held back: a stop would wait for the next input."""
+        for question in critical.inside, critical.pending:
+            came = []
+            critical._Deferring(lambda number, _frame: came.append(number))(signal.SIGTERM, SimpleNamespace(f_code=question.__code__, f_back=None))
+            self.assertEqual((came, critical._state.pending), ([signal.SIGTERM], []), question.__name__)
+        self.assertFalse(critical.inside())
+        with critical.critical():
+            self.assertTrue(critical.inside())
+
+
 class PressBookkeeping(unittest.TestCase):
     def test_an_unconfirmed_press_withholds_later_input(self):
         target = Input(False, 0, arm_on=None)

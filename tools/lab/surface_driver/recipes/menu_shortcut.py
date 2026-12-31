@@ -89,6 +89,7 @@ def quiet_screen(ctx):
 
 def _press(ctx, action):
     # Not ctx.keys: that wants one of put.gd's windows in front, and here the desktop's menu is.
+    ctx._app_started()
     with input_release(ctx.review, label='a key chord'):
         ctx.target.key(qcodes(tray.CHORDS[action]))
 
