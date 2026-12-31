@@ -555,7 +555,8 @@ class FirstCapture(unittest.TestCase):
         for by,method in (('call','scroll.prepare'),('call','recording.prepare'),('cli','scroll.prepare'),('mcp','prepare_scroll_capture')):
             with self.subTest(by=by,method=method):
                 self.assertEqual(self.notes((1.3,None),(.4,None),times={'fonts':6.2,'app':2.1},by=by,method=method),
-                                 ['first capture of this run: '+method+' was ready after 1.3 s; put.gd itself started in 2.1 s; '+self.LIST])
+                                 ['first capture of this run: '+method+' was ready after 1.3 s'+(' (the start of the MCP client is part of that)' if by=='mcp' else '')+
+                                  '; put.gd itself started in 2.1 s; '+self.LIST])
 
     def test_a_first_capture_that_fails_says_so_too(self):
         for code in ('scroll_helper_failed','gone'):

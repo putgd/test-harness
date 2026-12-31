@@ -1468,7 +1468,7 @@ class DriverContext(Context):
             self._press_open = False
 
     @contextlib.contextmanager
-    def _first_capture(self, method):
+    def _first_capture(self, method, also=''):
         """The run's first capture starts put.gd's helper for the first time. How long that took is noted, whichever way it was asked for
         and also when it failed: the font list is there by then (Target.build_font_list), and a slow start of put.gd must stay visible."""
         if self._first_capture_noted or method not in FIRST_CAPTURE:
@@ -1483,8 +1483,8 @@ class DriverContext(Context):
                 self._first_capture_noted = True
                 times = getattr(self.target, 'first_start', {})
                 fonts, app = times.get('fonts'), times.get('app')
-                self.note('first capture of this run: %s %s after %.1f s; put.gd itself started in %s; %s' % (
-                    method, answer['how'], took, 'an unknown time' if app is None else '%.1f s' % app,
+                self.note('first capture of this run: %s %s after %.1f s%s; put.gd itself started in %s; %s' % (
+                    method, answer['how'], took, also, 'an unknown time' if app is None else '%.1f s' % app,
                     'the font list could not be built before that' if fonts is None else 'the font list was built before that, in %.1f s' % fonts))
 
     @staticmethod
@@ -1583,7 +1583,7 @@ asyncio.run(main())
 '''
         code = 'HELPER='+repr(helper)+'\nSOCKET='+repr(self.target.socket)+'\nTOOL='+repr(tool)+'\nARGS='+repr(arguments or {})+'\n'+code
         self._check_time()
-        with self._first_capture(tool) as first:
+        with self._first_capture(tool, ' (the start of the MCP client is part of that)') as first:
             result = self.shell(shlex.quote(python)+" - <<'SD_MCP'\n"+code+'SD_MCP\n')
             if result['returncode']:
                 raise RecipeBlocked('official MCP client/helper unavailable or failed; configure mcp_python and mcp_helper in profile')
