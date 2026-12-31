@@ -776,8 +776,14 @@ class EditorPointer(_KWinPointer):
         self.assertEqual(self.buttons(), [])
 
     def test_other_drags_keep_their_original_transport(self):
-        for host, desktop, recipe in (('container', 'neon-unstable-kde-wayland', 'editor.tool_line'),
-                                      ('boat', 'neon-unstable-kde-wayland', 'editor.tool_pen'),
+        self.ctx.host, self.ctx.desktop = 'container', 'neon-unstable-kde-wayland'
+        self.ctx.profile = load_profile('neon-unstable-kde-wayland')
+        self.stroke(recipe='editor.tool_line')
+        self.assertEqual(self.buttons(), [True, False])
+        self.mouse.rel.assert_not_called()
+        self.assertEqual(self.mouse.move_to.call_args_list, [call(400, 300), call(410, 310), call(420, 300)])
+        self.mouse.reset_mock()
+        for host, desktop, recipe in (('boat', 'neon-unstable-kde-wayland', 'editor.tool_pen'),
                                       ('container', 'neon-kde-wayland', 'editor.tool_pen')):
             with self.subTest(host=host, desktop=desktop, recipe=recipe):
                 self.ctx.host, self.ctx.desktop, self.ctx.profile = host, desktop, load_profile(desktop)

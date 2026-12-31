@@ -79,9 +79,8 @@ class Gnome(_Devices):
     NAME = 'org.gnome.Mutter.RemoteDesktop'
     FINISH, FINGER = 1, 4
 
-    def __init__(self, *, absolute=False):
+    def __init__(self):
         super().__init__()
-        self._bind_absolute = absolute
         from gi.repository import GLib
         self.variant, self.bus = GLib.Variant, _session_bus()
         self.path = self.bus.call_sync(self.NAME, '/org/gnome/Mutter/RemoteDesktop', self.NAME, 'CreateSession', None, None, 0, -1).unpack()[0]
