@@ -190,7 +190,7 @@ class Pod(unittest.TestCase):
                 ctx = SimpleNamespace(host=host, placement=placement, destination=destination, recipe=recipe(name),
                                       profile={'guest': 'claimed'}, blocked=Mock(side_effect=RecipeBlocked('refused')),
                                       target=SimpleNamespace(placement=placement, physical=True, shell_baseline=recipe(name)),
-                                      desktop='mint-cinnamon-x11', fixture=Mock())
+                                      desktop='mint-cinnamon-x11', fixture=Mock(), while_starting=nullcontext)
                 with self.assertRaises(RecipeBlocked):
                     recipe(name).function(ctx)
                 ctx.fixture.assert_not_called()

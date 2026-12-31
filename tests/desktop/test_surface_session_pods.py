@@ -44,7 +44,7 @@ class Admission(unittest.TestCase):
             self.assertIs(r.red, keyring._starts_without if name == shell.PROMPT else in_turn.red)
             self.assertEqual('unsafe', suite_plan.classify(r, shell.SESSION[name])[0])
             self.assertIsNone(suite_plan.suite.parked(name, shell.SESSION[name], 'container'))
-            ctx = NS(recipe=r, host='container', target=NS(), fixture=Mock(), red=False)
+            ctx = NS(recipe=r, host='container', target=NS(), fixture=Mock(), red=False, while_starting=nullcontext)
             self.assertRaises(RecipeBlocked, r.function, ctx)
             ctx.fixture.assert_not_called()
 
@@ -572,7 +572,7 @@ class Mint(unittest.TestCase):
         for fault, current, rect in (('faint', faint, icon), ('two', two, icon),
                                      ('moved', before, [480, 470, 16, 18])):
             ctx = NS(host='container', desktop=shell.MINT, recipe=NS(name=shell.PANEL),
-                     _input_poisoned=False, _press_open=False, shell_failure=lambda **kw: None,
+                     _input_poisoned=False, _press_open=False, _app_started=lambda: None, shell_failure=lambda **kw: None,
                      _dimensions=lambda head: before.size, _pointer_click=Mock(),
                      target=NS(capture_image=lambda head: current, pointer=Mock()))
             ctx.click_drawn = lambda *a, **kw: DriverContext.click_drawn(ctx, *a, **kw)
@@ -691,7 +691,7 @@ class Mint(unittest.TestCase):
                      target=target, wait=wait, expect=expect, frame=Mock(), note=Mock(),
                      blocked=lambda reason, issue: blocked(reason), review=Mock(), shell_failure=lambda **kw: None,
                      _dimensions=lambda head: before.size, _pointer_click=Mock(),
-                     _input_poisoned=False, _press_open=False, _held_codes=set())
+                     _input_poisoned=False, _press_open=False, _held_codes=set(), _app_started=lambda: None)
             ctx.click_drawn = lambda *a, **kw: DriverContext.click_drawn(ctx, *a, **kw)
             ctx.key_drawn = lambda *a: DriverContext.key_drawn(ctx, *a)
             lines = [dict(text=s, rect=[24, 11 + i * 26, 86, 5]) for i, s in enumerate(names)]
