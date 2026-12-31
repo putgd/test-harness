@@ -40,6 +40,12 @@ def _click_editor(ctx, object_name, label):
     ctx.click('text:' + label if _no_object_names(ctx) else object_name, window='editor')
 
 
+def _label_shown(ctx, pid, pattern):
+    """Whether a visible QLabel in PID exposes PATTERN via AT-SPI name or text."""
+    base = {'owned': True, 'pid': pid, 'visible': True}
+    return bool(ctx.accessible({**base, 'name': pattern}) or ctx.accessible({**base, 'text': pattern}))
+
+
 def _choose_tool(ctx, op, tool, label, key=None):
     if editor._inspect(ctx, op)['view']['tool'] == tool:
         editor._view(ctx, op, action='tool', tool='select')
@@ -342,12 +348,21 @@ def insert_image_file(ctx):
                 state = ctx.wait(lambda: (s if s.get('open') and s.get('backend') == 'fallback' else None)
                                  if (s := inspect_dialog()) else None,
                                  'Insert image file dialog opens', timeout=12)
-                ctx.profile.setdefault('windows', {}).setdefault('putgdFileDialog', {})['title'] = '^' + re.escape(state['title']) + '$'
-                ctx.focus('putgdFileDialog', raise_window=False)
-                albums.file_names(ctx, scope, '"%s"' % overlay_path)
-                ctx.frame('insert-chooser', window='putgdFileDialog')
-                ctx.keys('Return')
-                ctx.wait(lambda: not inspect_dialog()['open'], 'Insert image file dialog closes', timeout=12)
+                file_dialog = ctx.profile.setdefault('windows', {}).setdefault('putgdFileDialog', {})
+                had_title, prev_title = 'title' in file_dialog, file_dialog.get('title')
+                file_dialog['title'] = '^' + re.escape(state['title']) + '$'
+                try:
+                    ctx.focus('putgdFileDialog', raise_window=False)
+                    # Insert image opens FileDialog::Mode::Open (single ExistingFile), where QFileDialog expects an unquoted path.
+                    albums.file_names(ctx, scope, overlay_path)
+                    ctx.frame('insert-chooser', window='putgdFileDialog')
+                    ctx.keys('Return')
+                    ctx.wait(lambda: not inspect_dialog()['open'], 'Insert image file dialog closes', timeout=12)
+                finally:
+                    if had_title:
+                        file_dialog['title'] = prev_title
+                    else:
+                        file_dialog.pop('title', None)
                 ctx.wait(lambda: any(s['kind'] == 'image' for s in editor._inspect(ctx, op)['shapes']),
                          'chosen PNG is added as an image layer', timeout=15)
 
@@ -422,26 +437,36 @@ def codes_copy(ctx):
         text.text_available(ctx)
         qr_path, _ = _qr_image(scope)
         with editor._session(ctx, path=qr_path) as op:
-            _choose_tool(ctx, op, 'copyText', 'Copy text')
-            pid = ctx.geometry('editor')['pid']
-            ctx.wait(lambda: (
-                ctx.accessible({'owned': True, 'pid': pid, 'name': QR_LINK, 'visible': True})
-                and ctx.accessible({'owned': True, 'pid': pid, 'name': 'Copy', 'visible': True, 'enabled': True})
-                and ctx.accessible({'owned': True, 'pid': pid, 'name': 'Open link', 'visible': True, 'enabled': True})
-            ), 'Copy text surfaces the QR code link with enabled Copy and Open link buttons', timeout=40)
-            text.sentinel(scope)
-            shows = 'another program pastes the exact decoded QR code link after clicking Copy'
+            prev_scroll = ctx.profile.get('scroll_into_view')
+            ctx.profile['scroll_into_view'] = True
+            try:
+                _choose_tool(ctx, op, 'copyText', 'Copy text')
+                pid = ctx.geometry('editor')['pid']
+                ctx.wait(lambda: (
+                    _label_shown(ctx, pid, QR_LINK)
+                    and ctx.accessible({'owned': True, 'pid': pid, 'name': 'Copy', 'visible': True, 'enabled': True})
+                    and ctx.accessible({'owned': True, 'pid': pid, 'name': 'Open link', 'visible': True, 'enabled': True})
+                ), 'Copy text surfaces the QR code link with enabled Copy and Open link buttons', timeout=40)
+                text.sentinel(scope)
+                shows = 'another program pastes the exact decoded QR code link after clicking Copy'
 
-            def copied():
-                got = []
-                try:
-                    ctx.wait(lambda: got.append((text.clipboard(scope) or b'').decode('utf-8', 'replace')) or got[-1] == QR_LINK,
-                             shows, timeout=8)
-                finally:
-                    in_turn.found(ctx, expected_code=QR_LINK, clipboard_text=got and got[-1])
+                def copied():
+                    got = []
+                    try:
+                        ctx.wait(lambda: got.append((text.clipboard(scope) or b'').decode('utf-8', 'replace')) or got[-1] == QR_LINK,
+                                 shows, timeout=8)
+                    finally:
+                        pasted = got[-1] if got else ''
+                        in_turn.found(ctx, matched_qr_link=pasted == QR_LINK,
+                                      clipboard_length=len(pasted), expected_length=len(QR_LINK))
 
-            in_turn.act(ctx, lambda: _click_editor(ctx, 'editorCopyCode', 'Copy'), copied, shows=shows)
-            ctx.frame('codes-copy', window='editor')
+                in_turn.act(ctx, lambda: _click_editor(ctx, 'editorCopyCode', 'Copy'), copied, shows=shows)
+                ctx.frame('codes-copy', window='editor')
+            finally:
+                if prev_scroll is None:
+                    ctx.profile.pop('scroll_into_view', None)
+                else:
+                    ctx.profile['scroll_into_view'] = prev_scroll
     in_turn.end(ctx)
 
 
@@ -457,7 +482,7 @@ def codes_redacted(ctx):
         with editor._session(ctx, path=qr_path) as op:
             _choose_tool(ctx, op, 'copyText', 'Copy text', key='G')
             pid = ctx.geometry('editor')['pid']
-            ctx.wait(lambda: ctx.accessible({'owned': True, 'pid': pid, 'name': QR_LINK, 'visible': True}),
+            ctx.wait(lambda: _label_shown(ctx, pid, QR_LINK),
                      'Copy text detects the QR code before redaction', timeout=40)
 
             def redact_qr():
@@ -478,7 +503,7 @@ def codes_redacted(ctx):
                 marks = editor._inspect(ctx, op)['shapes']
                 outside = truth.outside_changed(saved, original, marks) if marks else False
                 codes_left = len(editor._inspect(ctx, op)['text'].get('codes') or [])
-                link_shown = bool(ctx.accessible({'owned': True, 'pid': pid, 'name': QR_LINK, 'visible': True}))
+                link_shown = _label_shown(ctx, pid, QR_LINK)
                 in_turn.found(ctx, qr_solid_black=qr_black, outside_changed=outside,
                               codes_reported=codes_left, code_link_visible=link_shown)
                 ctx.expect(qr_black and not outside and codes_left == 0 and not link_shown, shows)
@@ -576,7 +601,7 @@ def dismiss_suggestion(ctx):
                 _quick_redact_menu(ctx, 'Email addresses')
                 ctx.wait(lambda: (
                     editor._inspect(ctx, op)['text']['state'] == 'completed'
-                    and ctx.accessible({'owned': True, 'pid': pid, 'name': 'No matches found*', 'visible': True})
+                    and _label_shown(ctx, pid, 'No matches found*')
                 ), 'a second Quick redact leaves the dismissed email alone', timeout=40)
 
             shows_dismissed = 'the dismissed email address is completely readable in the saved picture even after running Quick redact again'
