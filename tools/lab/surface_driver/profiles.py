@@ -7,6 +7,7 @@ HERE = Path(__file__).resolve().parent
 # Plasma on Wayland draws put.gd's own windows alike everywhere, and so do GNOME and Hyprland: these selectors for them serve the others too.
 # Budgie takes them from GNOME. What a desktop has of its own in such a file goes on top.
 OWN_WINDOWS_AS = {'aurora-kde-wayland': 'kubuntu-kde-wayland', 'debian-kde-wayland': 'kubuntu-kde-wayland',
+                  'neon-kde-wayland': 'kubuntu-kde-wayland',
                   'fedora-gnome-wayland': 'ubuntu-gnome-wayland', 'fedora-budgie-wayland': 'ubuntu-gnome-wayland',
                   'omarchy-hyprland-wayland': 'nixos-hyprland-wayland'}
 OWN_WINDOWS = ('editor.json', 'history.json', 'settings.json')

@@ -49,13 +49,25 @@ def _drawn(ctx, words):
                 parts.append(part)
         time.sleep(.5)
     ctx.note('%d different pictures of the place of the banners' % len(parts))
+    # One way of reading can take a 0 for a 6, and does so in every picture of the same banner (Hyprland on NixOS, 2026-12-31).
+    # So the numbers count once two ways read the same; what only one way ever read is the answer when nothing else is.
+    ways = (lambda part: tray._ocr(ctx, part, layout=6), lambda part: tray._ocr(ctx, part, layout=11, uneven=True),
+            lambda part: tray._ocr(ctx, tray._dark_on_light(part), layout=6))
+    read_by = {}
     # The last ones first would be those from after the banner; in the middle it is drawn in full.
     for part in sorted(parts[:14], key=lambda part: abs(parts.index(part) - len(parts) // 2)):
-        for layout, uneven in ((6, False), (11, True)):
-            read = ' '.join(line['text'] for line in tray._ocr(ctx, part, layout=layout, uneven=uneven))
-            if found := words.search(read):
-                in_turn.picture(ctx, 'the-banner', part)
-                return [int(number) for number in found.groups()]
+        for number, way in enumerate(ways):
+            if found := words.search(' '.join(line['text'] for line in way(part))):
+                by, _ = read_by.setdefault(tuple(int(number) for number in found.groups()), (set(), part))
+                by.add(number)
+                if len(by) > 1:
+                    in_turn.picture(ctx, 'the-banner', part)
+                    return [int(number) for number in found.groups()]
+    if read_by:
+        numbers, (_, part) = next(iter(read_by.items()))
+        ctx.note('only one way of reading found numbers in the banner: ' + json.dumps([list(n) for n in read_by]))
+        in_turn.picture(ctx, 'the-banner', part)
+        return list(numbers)
     for part in parts[:3]:
         in_turn.picture(ctx, 'no-banner-read', part)
     return None
