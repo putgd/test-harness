@@ -217,6 +217,8 @@ class Scroll:
             def restore():
                 self._display("back", json.dumps(before), cleanup=True)
                 self.ctx.shell(f"{manager}systemctl --user stop {unit}.timer", cleanup=True)
+                time.sleep(2)   # the next check starts on a display that has settled
+                self.ctx.target.screen_resized()
             self.scope.defer("display scale", restore, priority=-950)
             self.scaled = True
         self._display("set", str(wanted))

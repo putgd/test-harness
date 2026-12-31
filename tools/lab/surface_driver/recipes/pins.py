@@ -17,6 +17,7 @@ import time
 from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
 from tools.lab.surface_driver.catalog import image_modules
+from tools.lab.surface_driver.fixtures.scroll import Scroll
 from tools.lab.surface_driver.fixtures.uploads import TERMINAL, track
 from . import editor, history, in_turn, selectors, text, tray
 
@@ -848,6 +849,86 @@ def drag_move(ctx):
 
         in_turn.act(ctx, do_drag, moved, shows=shows)
     in_turn.end(ctx)
+
+
+def _left_behind(screen, box, pointer, edge):
+    """How many pixels are not the white backdrop outside the pin's BOX, and where. POINTER is the parked mouse arrow."""
+    from PIL import ImageDraw
+    rest, (x, y, w, h), (px, py) = screen.copy(), box, pointer
+    draw = ImageDraw.Draw(rest)
+    draw.rectangle((x - 5, y - 5, x + w + 5, y + h + 5), fill='white')
+    draw.rectangle((px - 30, py - 30, px + 90, py + 120), fill='white')
+    # The lines are only a little darker than white.
+    dark = rest.crop((edge, edge, rest.width - edge, rest.height - edge)).convert('L').point(lambda v: 255 if v < 254 else 0)
+    return dark.histogram()[255], dark.getbbox()
+
+
+@recipe('pin.drag', desktop_drawn=True, timeout=300, red=in_turn.red)
+@in_turn.check
+def drag_scaled(ctx):
+    """On KDE Wayland at 150 %, drag a pin about and see that nothing of it stays where it was (put.gd-desktop #4521)."""
+    if not ctx.environment['desktop'].endswith('kde-wayland'):
+        ctx.blocked('this check sets the scale of a KDE Wayland display')
+    Image, _, _ = image_modules()
+    from PIL import ImageDraw
+    scale = 1.5
+    with _lane(ctx) as (scope, canvas):
+        Scroll(scope).scale(scale)
+        canvas.up()
+        picture = _pin_picture(240, 160)
+        pin = _open_pin(ctx, scope, picture, 'scaled')
+        canvas.up()
+        edge = round(EDGE_MARGIN * scale)
+        parked = edge + 40, edge + 40
+        # The lab's pointer counts in the desktop's own units, the screen's picture in pixels.
+        own = lambda x, y: (round(x / scale), round(y / scale))
+        moves = 'the pin is drawn at its new place'
+        clears = 'nothing of the pin is left where it was'
+
+        def box():
+            now = _pin_by_id(ctx, pin['id'])
+            return now and [round(now[side] * scale) for side in ('x', 'y', 'width', 'height')]
+
+        def look():
+            ctx.click_drawn(*own(*parked), 0, lambda _: True, button=None)
+            time.sleep(.4)
+            return seen.screen(ctx), box()
+
+        def moved(before, by):
+            screen, now = look()
+            drawn = _match_pin_interior(screen, now, picture, inset=6, near=18)[0] if now else 0
+            in_turn.found(ctx, before=before, dragged_by=by, now=now, drawn_there=round(drawn, 3))
+            ctx.expect(now and drawn >= .90 and all(abs(now[side] - before[side] - by[side]) <= 3 for side in (0, 1)), moves)
+
+        def clean():
+            screen, now = look()
+            left, where = _left_behind(screen, now, parked, edge) if now else (None, None)
+            in_turn.found(ctx, now=now, pixels_left=left, where=where)
+            ctx.expect(left == 0, clears)
+
+        def drag(before, by):
+            start = before[0] + before[2] * .25, before[1] + before[3] * .6
+            ctx.drag_drawn(own(*start), own(start[0] + by[0], start[1] + by[1]), 0, lambda _: True, steps=9)
+            time.sleep(.3)
+
+        for by in ((151, 97), (-133, 89), (-151, -97)):
+            before = box()
+            drag(before, by)
+            moved(before, by)
+            clean()
+        before, by = box(), (133, -89)
+        in_turn.act(ctx, lambda: drag(before, by), lambda: moved(before, by), shows=moves)
+        ctx.frame('after-four-drags')
+
+        def line():
+            backdrop = Image.new('RGB', (600, 300), 'white')
+            ImageDraw.Draw(backdrop).line((20, 10, 580, 10), fill=(250, 250, 250), width=2)
+            canvas.show(backdrop)
+        in_turn.look(ctx, line, clean, canvas.clear, shows=clears)
+    in_turn.end(ctx)
+
+
+drag_scaled.made_for = lambda desktop, having: desktop.endswith('-kde-wayland')   # suite.py asks
 
 
 # ------------------------------------------------------------------ 4. Resize a pinned window with the mouse wheel
