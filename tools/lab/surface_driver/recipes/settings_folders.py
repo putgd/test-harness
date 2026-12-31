@@ -98,8 +98,19 @@ class Folder:
                 if only_one:
                     return True
                 bar = folder.split('/')[-3:]
-                return bool(self.ctx.wait(lambda: all(self.ctx.accessible({**pid, 'name': glob.escape(part)}) for part in bar), 'its path bar shows ' + ' / '.join(bar)))
+
+                def shows_folder():
+                    if all(self.ctx.accessible({**pid, 'name': glob.escape(part)}) for part in bar):
+                        return True
+                    fields = self.ctx.accessible({**pid, 'states': {'editable': True}})
+                    return {said.rstrip('/') for n in fields
+                            for said in (str(n.get('text') or n.get('value') or ''),) if said.startswith('/')} == {folder}
+
+                return bool(self.ctx.wait(shows_folder, 'its path bar shows ' + ' / '.join(bar)))
             except RecipeFailed:
+                fields = [str(n.get('text') or n.get('value') or '') for n in self.ctx.accessible({**pid, 'states': {'editable': True}})]
+                if any(fields):
+                    self.ctx.note("the file manager's editable fields say: " + repr(fields)[:400])
                 self.ctx.note("the file manager's window says: " + '; '.join(dict.fromkeys(row['name'] for row in self.ctx.accessible(pid) if row['name']))[:700])
                 raise
         if name == 'folio':
@@ -173,12 +184,16 @@ def _shows(ctx, press, path, only_one=False):
         finally:
             in_turn.found(ctx, file_manager_windows=[window.get('title') for window in windows], it_has_the_whole_path_open=right)
         ctx.expect(right, shows)
+    framed = False
     try:
         in_turn.act(ctx, press, seen, shows=shows)
         time.sleep(1)
         ctx.expect(ctx.folder.open(), 'the folder stays open')
         ctx.frame('folder')
+        framed = True
     finally:
+        if not framed and ctx.folder.pid and ctx.folder.open():
+            ctx.frame('folder')
         ctx.folder.close()
 
 
