@@ -192,6 +192,11 @@
         "role": "combo box",
         "label": "While selecting"
       },
+      "colorPickerFormat": {
+        "name": "*",
+        "role": "combo box",
+        "label": "Color picker format"
+      },
       "historyRetentionChoice": {
         "name": "*",
         "role": "combo box",
