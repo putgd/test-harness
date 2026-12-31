@@ -272,12 +272,12 @@ class Running(unittest.TestCase):
         self.assertEqual(target.cleanup_doubts,['private session root cleanup refused: still running: putgd-record'])
         self.assertTrue(Path(target.root).exists())
         late.kill()
-        # A file that can't be removed is named without the folder this check runs in; rmtree tells its last part alone.
+        # A file that can't be removed is named without the folder this check runs in; rmtree tells its last part alone, or its folder.
         made();state=Path(target.root)/'state';state.mkdir();(state/'session.sock').touch();state.chmod(0o500)
         beside('kio-worker','while :; do sleep .1; done')
         said,=target.close()
         state.chmod(0o700)
-        self.assertRegex(said,'^private session root cleanup refused: PermissionError at (state/)?session.sock; its processes: kio-worker(, sleep)?$')
+        self.assertRegex(said,'^private session root cleanup refused: PermissionError at (state|session.sock|state/session.sock); its processes: kio-worker(, sleep)?$')
         self.assertEqual(target.cleanup_doubts,[])
         # The first try to remove it meets a folder that is still written to.
         made();target.CLEANUP_SECONDS=5
