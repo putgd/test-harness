@@ -1439,8 +1439,12 @@ class Menu:
                     solid = solid.resize((solid.width * 8, solid.height * 8), Image.NEAREST).crop((0, 0, *two.size))
                     changed = ImageChops.darker(popups, solid)
                     # On dark Settings only the card's thin outline and letters may differ. The filter erases both.
+                    # On dark History the filter can keep only a small island over bright controls behind the card.
                     # Require one shorter card in the original tray menu's place on both settling frames.
-                    if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and not changed.getbbox():
+                    solid_box = changed.getbbox()
+                    incomplete = (not solid_box or solid_box[1] > self.place[1] + 16
+                                  or solid_box[2] - solid_box[0] < (self.place[2] - self.place[0]) * .6) if getattr(self, 'place', None) else False
+                    if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and incomplete:
                         replacement = self.replacement_box(two)
                         # tray_pixels.changed groups pixels in fours. A faint side border can
                         # appear one cell farther out when the shorter card replaces its parent.

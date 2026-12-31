@@ -151,7 +151,7 @@ def neighbours_colour(image, panel, box):
             for count, colour in part.getcolors(part.width * part.height):
                 if max(abs(a - b) for a, b in zip(colour, bare)) >= 100:
                     drawn[colour] += count
-                    if max(colour) - min(colour) <= 40:
+                    if hue(colour) == 'plain':
                         neutral[colour] += count
         if neutral:
             return neutral.most_common(1)[0][0]

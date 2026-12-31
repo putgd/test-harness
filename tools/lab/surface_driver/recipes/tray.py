@@ -896,18 +896,31 @@ def _dismiss_drawn_menu(ctx, opened, *, pressed=None):
         except RecipeFailed:
             ctx.blocked('the desktop above the Mint panel did not return after Esc', 670)
         return
-    for attempt in ('key', 'icon'):
+    def same_bounds(image):
+        # A tray tooltip (such as the holiday tooltip on Omarchy) can overlap the open menu's top
+        # rows after it settled. Its bounds next to the icon are still the same popup, and leaving
+        # it open collapses it over the bar when put.gd quits.
+        drawn = opened['showing'](image)
+        return drawn is not None and all(abs(a - b) <= 4 for a, b in zip(drawn, box))
+    for attempt in ('key', 'icon', 'beside'):
         try:
             if attempt == 'key':
-                ctx.key_drawn('Esc', 0, showing)
-            else:
+                ctx.key_drawn('Esc', 0, same_bounds)
+            elif attempt == 'icon':
                 x, y, w, h = opened['icon']
-                ctx.click_drawn(x + w / 2, y + h / 2, 0, lambda image: showing(image) and _same_icon(
+                ctx.click_drawn(x + w / 2, y + h / 2, 0, lambda image: same_bounds(image) and _same_icon(
                     image, opened['panel'], opened['glyphs'], opened['icon']), button='right')
+            else:
+                if (_profile(ctx).get('pixels') or {}).get('reveal') != 'omarchy-pin':
+                    return
+                width, height = ctx.target.capture_image(0).size
+                ctx.click_drawn(width // 2, height - 40, 0, same_bounds)
         except RecipeBlocked:
-            return
+            if not same_bounds(ctx.target.capture_image(0)):
+                return
+            continue
         time.sleep(1)
-        if not showing(ctx.target.capture_image(0)):
+        if not same_bounds(ctx.target.capture_image(0)):
             return
 
 
