@@ -164,6 +164,8 @@ class TheBar(unittest.TestCase):
 class Desktop(Context):
     """A screen with a tray menu, and a put.gd that saves an area of it or all of it. STAYS: no shortcut closes the menu. ALWAYS: every one does."""
 
+    place = (260, 100, 380, 280)
+
     def __init__(self, out, red, stays=False, always=False):
         super().__init__(out, red, names=('shortcut.closes-tray-menu',))
         self.fixture = lambda name: SimpleNamespace(output_dir='/pictures')
@@ -190,7 +192,7 @@ class Desktop(Context):
         if self.banner:
             screen.paste((20, 20, 20), (240, 200, 390, 290))
         if self.menu:
-            screen.paste((250, 250, 250), (260, 100, 380, 280))
+            screen.paste((250, 250, 250), self.place)
         elif self.pointed:
             self.rested += 1
             if self.rested > 2:                 # the icon's tooltip comes after a while
@@ -210,7 +212,7 @@ class Desktop(Context):
         self.saved = self.looks()
 
     def drag_drawn(self, start, end, head, still_drawn):
-        self.saved = self.looks().crop((*start, *end))
+        self.saved = self.looks().crop((*map(min, start, end), *map(max, start, end)))
 
     def wait(self, right, what, timeout=0):
         self.expect(right(), what)
@@ -250,6 +252,19 @@ class Mint(Desktop):
 
     def state(self, identity):
         return 'failed' if identity in self.failed else 'accepted'
+
+
+class TopBar(Mint):
+    """GNOME on X11: the menu hangs on the top bar, and a drag that starts on that bar selects nothing (2026-12-31)."""
+    place = (260, 0, 380, 180)
+
+    def __init__(self, out, red):
+        super().__init__(out, red)
+        self.desktop = 'ubuntu-gnome-x11'
+
+    def drag_drawn(self, start, *how):
+        self.expect(start[1] > 30, 'the drag starts below the bar')
+        super().drag_drawn(start, *how)
 
 
 class OverTheMenu(unittest.TestCase):
@@ -358,11 +373,12 @@ class OverTheMenu(unittest.TestCase):
             with self.subTest(desktop):
                 self.assertEqual(menu_shortcut.stays_open(SimpleNamespace(desktop=desktop)), desktop in kept)
 
-    def test_the_drag_starts_below_the_bar_of_gnome(self):
-        """GNOME on X11, 2026-12-31: the drag started on the top bar, and the selection never got it."""
-        self.assertEqual(menu_shortcut.below_the_bar((1652, 16, 1900, 616), 1080), (1652, 54, 1900, 616))
-        self.assertEqual(menu_shortcut.below_the_bar((1400, 600, 1700, 1040), 1080), (1400, 600, 1700, 1040))
-        self.assertIsNone(menu_shortcut.below_the_bar(None, 1080))
+    def test_the_drag_starts_away_from_the_panel(self):
+        self.assertEqual(menu_shortcut.drag_over((1652, 16, 1900, 616), 1080), ((1900, 616), (1652, 16)))
+        self.assertEqual(menu_shortcut.drag_over((1400, 440, 1700, 1040), 1080), ((1400, 440), (1700, 1040)))
+
+    def test_gnome_asks_to_close_the_menu_and_then_the_shortcut_works(self):
+        self.assertFalse(self.run_check(kind=TopBar, red=False).menu)
 
     def test_mint_is_never_said_to_close_the_menu(self):
         for red in (False, True):

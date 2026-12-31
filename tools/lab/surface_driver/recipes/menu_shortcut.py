@@ -12,7 +12,7 @@ from . import in_turn, tray
 
 GONE = 'the shortcut for an area closes the menu first: the picture shows what lay behind it'
 KEPT = 'the shortcut for the desktop leaves the menu open: it is in the picture'
-# The desktops of stays_open() own their popups (#3884, #3922, #4443).
+# The desktops of stays_open() own their popups (#3884, #3922, #4443, #4446).
 ASKS = "the menu stays open, and put.gd's message on the screen asks to close it and try again"
 AGAIN = 'with the menu closed, the same shortcut selects an area: the picture shows what lies there'
 MESSAGE = 'Close it, then try again.'
@@ -32,10 +32,10 @@ def inner(box):
     return box and (box[0] + 16, box[1] + 16, box[2] - 16, box[3] - 16)
 
 
-def below_the_bar(box, height):
-    """BOX without a panel along the top of a screen of HEIGHT: the icon there changes with the menu. On GNOME's X11 session a drag that
-    starts on that panel goes to GNOME, not to put.gd's selection (Ubuntu 24.04, 2026-12-31)."""
-    return box and (box[0], max(box[1], height // 20), *box[2:])
+def drag_over(box, height):
+    """Where a drag over BOX starts and ends: it starts at the corner away from the panel the menu hangs on. HEIGHT is the screen's. On
+    GNOME's X11 session a drag that starts on the top bar never reaches put.gd (putgd/put.gd-desktop#4467); one may end there."""
+    return (box[2:], box[:2]) if box[1] + box[3] < height else (box[:2], box[2:])
 
 
 def shared(saved, shown):
@@ -122,7 +122,7 @@ def closes_tray_menu(ctx):
         time.sleep(.5)
         opened = seen.screen(ctx)
         # Without a tree of the menu, tray.py has already looked for it at the icon.
-        box = below_the_bar(inner(ctx._tray_drawn.box() if tray._by_pixels(ctx) else place(before, opened)), opened.height)
+        box = inner(ctx._tray_drawn.box() if tray._by_pixels(ctx) else place(before, opened))
         if not box or not is_open(before, box):
             ctx.blocked('the place of the menu could not be told from the screen')
         return before, opened, box
@@ -185,7 +185,7 @@ def closes_tray_menu(ctx):
             if action == 'region':
                 ctx.wait(lambda: tray._recent_state(ctx, operation['id']) not in tray.TERMINAL and tray._selector(ctx), 'the selector is on the screen', timeout=8)
                 ctx.frame('selector')
-                ctx.drag_drawn(box[:2], box[2:], 0, lambda _picture: True)
+                ctx.drag_drawn(*drag_over(box, before.height), 0, lambda _picture: True)
             settled = tray._settled(ctx, operation)
             ctx.expect(settled['state'] == 'completed', 'the capture is finished')
             saved = seen.picture(ctx, tray._saved_paths(ctx, settled)[0])
