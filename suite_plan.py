@@ -39,7 +39,7 @@ LOCAL_LANES = set("""
     destinations_effects dialogs editor editor_extras editor_text encrypt_buttons encrypt_files
     encrypted_flows entries error_log everyday history history_copy_delete history_view notices
     outcomes pick_ruler pins recognition recording recording_settings review scroll selector_owner
-    selectors settings settings_pages shell_menus shortener_flows text tray
+    selectors settings settings_more settings_pages shell_menus shortener_flows text tray
 """.split())
 # Mixed lanes need an exact ID and the declared fixtures we reviewed. An
 # empty tuple can still use the driver's private app profile at run time.
