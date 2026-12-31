@@ -30,14 +30,6 @@
     "blurStyleBlur": {
       "name": "Blur style: blur",
       "role": "check box"
-    },
-    "blurStrengthValue": {
-      "name": "Blur radius",
-      "role": "spin button"
-    },
-    "textSize": {
-      "name": "Text size in image pixels",
-      "role": "spin button"
     }
   },
   "control_names": {
