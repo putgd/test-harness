@@ -472,6 +472,17 @@ class Prompt(unittest.TestCase):
             self.assertRaises(RecipeBlocked, keyring._answer_synthetic, ctx, ring, (1, 2, 3, 4))
         ctx.target.key.assert_not_called()
 
+    def test_the_field_may_shrink_a_little_with_its_first_letter_but_not_move_away(self):
+        first = (813, 528, 1076, 549)
+        ring = NS(locked=lambda: True, prompter=lambda: (':1.2', 123), prompt=((':1.2', 123), first))
+        ctx = NS(accessible=lambda query: [dict(pid=123, states=dict(focused=True))])
+        for now, fine in ((first, True), ((813, 530, 1076, 548), True), ((813, 548, 1076, 569), False), (None, False)):
+            with self.subTest(now), patch.object(keyring, '_field', return_value=now):
+                if fine:
+                    self.assertTrue(keyring._same_prompt(ctx, ring, first, focused=True))
+                else:
+                    self.assertRaisesRegex(RecipeBlocked, 'the field was at', keyring._same_prompt, ctx, ring, first)
+
     def test_changed_prompter_never_gets_input(self):
         ring = NS(locked=lambda: True, prompter=lambda: (':1.3', 123), prompt=((':1.2', 123), (1, 2, 3, 4)))
         ctx = NS(target=Mock(), _frames_withheld='typing')
