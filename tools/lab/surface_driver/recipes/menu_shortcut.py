@@ -32,6 +32,13 @@ def inner(box):
     return box and (box[0] + 16, box[1] + 16, box[2] - 16, box[3] - 16)
 
 
+def below_the_bar(ctx, box):
+    """BOX without GNOME's top bar, where the icon changes with the menu. On X11 a drag that starts on that bar goes to GNOME, not to
+    put.gd's selection (Ubuntu 24.04, 2026-12-31)."""
+    icon = (getattr(ctx, '_gnome_tray', None) or {}).get('icon')
+    return box and icon and (box[0], max(box[1], icon['rect'][1] + icon['rect'][3] + 4), *box[2:]) or box
+
+
 def shared(saved, shown):
     """Both pictures without what only one of them has. At a scale like 125% a chosen area is up to two pixels larger or smaller."""
     size = min(saved.width, shown.width), min(saved.height, shown.height)
@@ -116,7 +123,7 @@ def closes_tray_menu(ctx):
         time.sleep(.5)
         opened = seen.screen(ctx)
         # Without a tree of the menu, tray.py has already looked for it at the icon.
-        box = inner(ctx._tray_drawn.box() if tray._by_pixels(ctx) else place(before, opened))
+        box = below_the_bar(ctx, inner(ctx._tray_drawn.box() if tray._by_pixels(ctx) else place(before, opened)))
         if not box or not is_open(before, box):
             ctx.blocked('the place of the menu could not be told from the screen')
         return before, opened, box

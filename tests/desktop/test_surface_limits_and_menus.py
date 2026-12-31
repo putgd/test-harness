@@ -358,6 +358,15 @@ class OverTheMenu(unittest.TestCase):
             with self.subTest(desktop):
                 self.assertEqual(menu_shortcut.stays_open(SimpleNamespace(desktop=desktop)), desktop in kept)
 
+    def test_the_drag_starts_below_the_bar_of_gnome(self):
+        """GNOME on X11, 2026-12-31: the drag started on the top bar, and the selection never got it."""
+        gnome = SimpleNamespace(_gnome_tray={'icon': {'rect': [1799, 0, 42, 32]}})
+        self.assertEqual(menu_shortcut.below_the_bar(gnome, (1652, 16, 1900, 616)), (1652, 36, 1900, 616))
+        self.assertEqual(menu_shortcut.below_the_bar(gnome, (1652, 54, 1900, 616)), (1652, 54, 1900, 616))
+        self.assertIsNone(menu_shortcut.below_the_bar(gnome, None))
+        for other in (SimpleNamespace(), SimpleNamespace(_gnome_tray=None)):
+            self.assertEqual(menu_shortcut.below_the_bar(other, (1652, 16, 1900, 616)), (1652, 16, 1900, 616))
+
     def test_mint_is_never_said_to_close_the_menu(self):
         for red in (False, True):
             with patch.object(in_turn, 'look', wraps=in_turn.look) as look, suppress(RecipeFailed):
