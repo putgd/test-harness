@@ -92,7 +92,7 @@ GATED = {
 UNSAFE = {
     'events', 'hotkey_back', 'keyring', 'shorteners', 'upload_estimate', 'upload_limit',
     'tray.keyboard_layout_change', 'tray.in_flight_limit', 'tray.locked_session',
-    'settings.shortcut_refresh', 'scroll.fractional', 'pins.drag_scaled',
+    'settings.shortcut_refresh', 'scroll.fractional',
     'scroll.memory', 'text.redact_runaway', 'text.failures', 'text.nothing_on_disk',
     'text.redact_own', 'albums.check_settings',
     'outcomes.file_manager_upload',
