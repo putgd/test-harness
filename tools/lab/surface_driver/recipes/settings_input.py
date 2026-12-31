@@ -222,7 +222,7 @@ def click(ctx, control, *, after_window=None):
     if not query:
         ctx.blocked('Settings live control query missing: ' + control)
     geometry = live_geometry(ctx)
-    if options is not ctx.profile['settings']:
+    if options is not ctx.profile.get('settings'):
         ctx.focus('settings')       # borrowed from Mint: the script below brings nothing to the front
     owner = observe(ctx, geometry, foreground=True, options=options)
     ctx.focus('settings')       # a question or a file window that has closed since is still the target of the input otherwise

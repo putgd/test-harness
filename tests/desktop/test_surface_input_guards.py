@@ -500,7 +500,8 @@ class SettingsWithoutIds(unittest.TestCase):
         sharing = {'name': '*', 'role': 'combo box', 'label': 'Sharing', 'under': 'Capture output'}
 
         def words(control='defaultCaptureSharing'):
-            return settings_input(ctx, control).get('live_controls', {}).get(control)
+            options = settings_input(ctx, control)
+            return options['live_controls'][control] if options.get('foreground_script') else None      # without it click() doesn't ask for them
 
         self.assertEqual(words(), sharing)
         self.assertIsNone(words('archiveRoot'))             # a field has a name of its own
@@ -518,19 +519,22 @@ class SettingsWithoutIds(unittest.TestCase):
     def test_both_ways_into_settings_find_such_a_drop_down(self):
         from tools.lab.surface_driver.recipes import destinations, settings_input
         ctx = self.ctx
-        ctx.click_at, ctx.scroll, ctx.frame, ctx.focus = Mock(), Mock(), Mock(), Mock()
+        ctx.click_at, ctx.scroll, ctx.frame, steps = Mock(), Mock(), Mock(), []
+        ctx.focus = lambda window, **_: steps.append('focus ' + window)
         row = {'pid': 7, 'name': 'Automatic', 'role': 'combo box', 'enabled': True, 'rect': [300, 200, 90, 30]}
         geometry = {'x': 0, 'y': 0, 'width': 800, 'height': 600, 'pid': 7, 'window_id': 9}
         witness = {'pid': 7, 'active': 9, 'x': 330, 'y': 215}
-        ctx.shell = Mock(return_value={'returncode': 0, 'stdout': json.dumps(witness)})
+        ctx.shell = lambda script, **_: steps.append(script) or {'returncode': 0, 'stdout': json.dumps(witness)}
         for click in (settings_input.click, destinations._click):
+            steps.clear()
             with patch.object(settings_input, 'live_geometry', return_value=geometry), patch.object(settings_input.time, 'sleep'), \
                     patch.object(settings_input, 'controls', return_value=[row]) as controls:
                 click(ctx, 'r2Jurisdiction')
             self.assertEqual(controls.call_args.args[1]['label'], 'Jurisdiction')
-        # Another program's window in front is noticed, not pushed away.
-        self.assertEqual(ctx.focus.call_args_list[0], call('settings'))
-        self.assertFalse([sent for sent in ctx.shell.call_args_list if 'windowactivate' in sent.args[0]])
+            # The driver's own way to the front comes first; the script after it only looks, and pushes no other program's window away.
+            self.assertEqual(steps[0], 'focus settings')
+            self.assertIn('getactivewindow', steps[1])
+            self.assertFalse([step for step in steps if 'windowactivate' in step or 'windowraise' in step])
         self.assertEqual([call.args for call in ctx.click_at.call_args_list], [(330, 215)] * 2)
 
     def test_missing_owner_stops_before_the_walk(self):
