@@ -4041,6 +4041,123 @@ CLICK = 'Click to open in browser.'
 ASKED = "python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())' %s\n"
 
 
+OPENS_PUTGD = 12811      # the last number of the first version whose notifications offer Omarchy a click that opens put.gd (put.gd-desktop#4461)
+
+
+@recipe('notification.click-opens-putgd', desktop_drawn=True, timeout=480, red=in_turn.red)
+@in_turn.check
+def click_opens_putgd(ctx):
+    """On Omarchy a click on a notification without a link opens put.gd's window and no other program's. With a link it still opens the link.
+
+    Omarchy itself does something with a click that the program offers nothing for: it opens https://NAME/ when the program's name is a host
+    name, as put.gd is (put.gd-desktop#4457). So this clicks only where put.gd offers a click of its own. Red: looked at before each click.
+    """
+    from .editor import _hyprland
+    from .settings_updates import _status
+    from .update_browser import _uncovered
+    _ready(ctx)
+    version = _status(ctx)['build']['version']
+    number = re.match(r'v?\d+\.\d+\.(\d+)', version)
+    if not number or int(number[1]) < OPENS_PUTGD:
+        ctx.blocked('put.gd %s is older than the first version whose notifications open put.gd on Omarchy (build %d)' % (version, OPENS_PUTGD))
+    _banners_on(ctx)
+    server, folder = ctx.fixture('loopback-s3'), ctx.target.root + '/files/click'
+    names = [folder + '/one.txt', folder + '/two.txt']
+    _shell(ctx, 'mkdir -p -m 700 -- %s && echo first > %s && echo second > %s' % tuple(map(shlex.quote, [folder] + names)))
+
+    def putgd():
+        # The private Firefox below is called putgdsurface and some letters.
+        return [w for w in json.loads(_shell(ctx, 'hyprctl clients -j')) if re.fullmatch('putgd(-.*)?', w['class']) and w['mapped']]
+
+    def sent(title, paths, refused=False):
+        """A new notification, while none of put.gd's windows is open and the pointer is away from it."""
+        for window in putgd():
+            _hyprland(ctx, 'close({window="address:%s"})' % window['address'], 'closewindow address:' + window['address'])
+        ctx.wait(lambda: not putgd(), "put.gd's window is closed", timeout=10)
+        ctx.clear_screen()
+        _pointer_away(ctx)
+        known = {n['id'] for n in ctx.notifications()}
+        server.control(failWrites=refused)
+        try:
+            ctx.call('upload.files', {'paths': paths, 'profileId': server.profile_id})
+            return _notice(ctx, title, exclude=known, timeout=30)
+        finally:
+            server.control()
+
+    def without_a_link(title, label, refused):
+        def another():
+            notice = sent(title, names, refused)
+            ctx.expect(notice['actions'][-2:] == ['default', 'Open put.gd'], 'the notification offers a click that opens put.gd')
+            return notice
+        notice, clicked = another(), []
+        in_turn.picture(ctx, label, ctx.target.capture_image(0))
+        opens = 'a click on "%s" opens put.gd' % title
+
+        def click():
+            this = another() if ctx.red else notice       # the red run waited before this click, and a card is gone after ten seconds
+            clicked.append(True)
+            _card_clicked(ctx, this)
+
+        def opened():
+            try:
+                ctx.wait(putgd, opens, timeout=15 if clicked else 4)
+            finally:
+                in_turn.found(ctx, notification=title, clicked=bool(clicked), windows_of_putgd=len(putgd()))
+        with _other_windows(ctx) as others:
+            in_turn.act(ctx, click, opened, shows=opens)
+            in_front = lambda: json.loads(_shell(ctx, 'hyprctl activewindow -j')).get('address') in [w['address'] for w in putgd()]
+            ctx.wait(in_front, "put.gd's window has the keyboard", timeout=5)
+            ctx.shell('sleep 4')        # a browser needs longer than put.gd
+            _frame(ctx, label + '-clicked')
+            ctx.expect(not others(), 'the click opens no window of another program')
+    without_a_link('Finished with errors', 'failed', refused=True)        # with a button
+    without_a_link('Upload complete', 'complete', refused=False)          # several files have several links: without any button
+
+    def asked(link):
+        """How often anyone asked the server for this link."""
+        wanted = unquote(urlsplit(link).path).lstrip('/')
+        events = json.loads(_shell(ctx, ASKED % shlex.quote(server.endpoint + '/__events')))
+        return sum(event['method'] == 'GET' and event['object'] == wanted for event in events)
+
+    def one_link(old):
+        now = (ctx.clipboard_text() or '').split()
+        return now[0] if len(now) == 1 and now != old and now[0].startswith(server.endpoint + '/') else None
+
+    def with_a_link():
+        old = (ctx.clipboard_text() or '').split()
+        notice = sent('Upload complete', names[:1])
+        ctx.expect('default' in notice['actions'][::2] and 'Open put.gd' not in notice['actions'], 'the notification of one file offers its link')
+        link = ctx.wait(lambda: one_link(old), 'the link of the file is on the clipboard')
+        return notice, link, asked(link)
+
+    # Started only now: a website that put.gd's click opened would have been a tab in it, not a window.
+    with default_browser(ctx, 'firefox', restrict_to=server.endpoint):
+        _uncovered(ctx)
+        now, clicked = list(with_a_link()), []
+        in_turn.picture(ctx, 'link', ctx.target.capture_image(0))
+        fetches = 'a click on the notification of one file opens its link in the browser'
+
+        def click():
+            if ctx.red:
+                now[:] = with_a_link()
+            clicked.append(True)
+            _card_clicked(ctx, now[0])
+
+        def fetched():
+            _, link, before = now
+            try:
+                ctx.wait(lambda: asked(link) > before, fetches, timeout=45 if clicked else 4)
+            finally:
+                in_turn.found(ctx, notification='Upload complete, one file', clicked=bool(clicked), times_the_server_was_asked_for_the_link=asked(link) - before)
+        in_turn.act(ctx, click, fetched, shows=fetches)
+        _host_opened(ctx, 'notification-link', now[0].get('at', 0))
+        _frame(ctx, 'link-clicked')
+        ctx.expect(not putgd(), "put.gd's own window stays closed after the click on a link")
+    in_turn.end(ctx)
+# suite.py asks. No other desktop does anything with a click that a program offers nothing for, so put.gd offers this one on Omarchy only.
+click_opens_putgd.made_for = lambda desktop, having: desktop.startswith('omarchy')
+
+
 @recipe('notification.upload-complete', desktop_drawn=True, timeout=480, red=in_turn.red)
 @in_turn.check
 def upload_complete(ctx):

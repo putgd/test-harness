@@ -203,6 +203,7 @@
 
   {"id": "notification.upload-complete", "surface": "notifications", "kind": "state", "label": "Upload complete: Uploaded. / N files uploaded. / Album uploaded. + copy result + Click to open in browser.", "source": "src/ui/TrayController.cpp"},
   {"id": "notification.open-in-browser", "surface": "notifications", "kind": "button", "label": "Open in browser (default action; body click)", "method": "history.openLink", "source": "src/ui/TrayController.cpp"},
+  {"id": "notification.click-opens-putgd", "surface": "notifications", "kind": "state", "label": "A click on a notification without a link opens put.gd (Omarchy only: there it would open the website https://put.gd/ instead)", "source": "src/ui/NativeTray.cpp"},
   {"id": "notification.saved-locally", "surface": "notifications", "kind": "state", "label": "Saved locally", "source": "src/ui/TrayController.cpp"},
   {"id": "notification.local-save-failed", "surface": "notifications", "kind": "state", "label": "Local save failed", "source": "src/ui/TrayController.cpp"},
   {"id": "notification.completed-with-problem", "surface": "notifications", "kind": "state", "label": "Finished with errors (partial: X of N uploaded, M failed)", "source": "src/ui/TrayController.cpp"},
