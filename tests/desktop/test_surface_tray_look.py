@@ -2138,6 +2138,14 @@ class TheBarOfNixOS(unittest.TestCase):
         bar.paste((214, 214, 210), (1860, 8, 1874, 22))  # neutral white volume icon
         self.assertEqual(neighbours_colour(bar, (0, 0, 1920, 28), box), (214, 214, 210))
 
+    def test_cool_plain_theme_icons_are_not_rejected_for_antialiased_edges(self):
+        # Omarchy Tokyo Night bar (#1a1b26) draws icons in #a9b1d6 (chroma 45, plain in hue()).
+        # Anti-aliased edges blend toward the bar into (130, 136, 166) (chroma 36).
+        bar, box = Image.new("RGB", (1920, 26), (26, 27, 38)), (1787, 8, 1795, 19)
+        bar.paste((169, 177, 214), (1820, 8, 1832, 18))  # solid icon body
+        bar.paste((130, 136, 166), (1819, 8, 1820, 18))  # dimmed anti-aliased edge
+        self.assertEqual(neighbours_colour(bar, (0, 0, 1920, 26), box), (169, 177, 214))
+
 
 class RecordHotkey(unittest.TestCase):
     def test_the_pattern_stands_still_only_where_a_window_is_found_by_its_pixels(self):

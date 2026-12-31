@@ -196,6 +196,50 @@ class OmarchyReplacementMenu(unittest.TestCase):
         ctx._tray_drawn.replacement_box = mock.Mock(side_effect=AssertionError('unexpected recovery'))
         self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
 
+    def test_partial_solid_island_on_dark_history_still_recovers_full_card(self):
+        # Behind a dark submenu over dark History, a small bright control (Search/Filter) can leave
+        # a single ~40x40 island through MinFilter(5) while erasing the rest of the card.
+        ctx = self.opened()
+        self.card.paste((80, 80, 90), (470, 110, 526, 166))
+        self.card.paste('white', (433, 122, 439, 130))
+        row = tray._node(ctx, '3 seconds', 'menu item')
+        self.assertEqual(row['rect'], [433, 122, 58, 8])
+
+    def test_dismiss_drawn_menu_closes_omarchy_card_even_with_tooltip_overlap(self):
+        from PIL import Image
+        box = (1672, 28, 1908, 452)
+        base = Image.new('RGB', (1920, 1080), (26, 27, 38))
+        with_tooltip = base.copy()
+        with_tooltip.paste((220, 220, 220), (1680, 32, 1890, 54))  # holiday tooltip inside top of menu
+        state = {'open': True, 'clicks': []}
+
+        def click_drawn(x, y, head, guard, button='left'):
+            if not guard(with_tooltip):
+                raise RecipeBlocked('guard rejected')
+            state['clicks'].append((x, y, button))
+            if button == 'left':
+                state['open'] = False
+
+        ctx = SimpleNamespace(
+            profile={'tray': {'pixels': {'reveal': 'omarchy-pin'}}},
+            target=SimpleNamespace(capture_image=lambda head: with_tooltip if state['open'] else base),
+            key_drawn=lambda key, head, guard: self.assertTrue(guard(with_tooltip)),
+            click_drawn=click_drawn,
+        )
+        opened = {
+            'box': box,
+            'image': base,
+            'icon': [1787, 8, 8, 11],
+            'panel': (0, 0, 1920, 26),
+            'glyphs': [],
+            'lines': {},
+            'showing': lambda img: box if state['open'] else None,
+        }
+        with mock.patch.object(tray, '_same_icon', return_value=False), mock.patch('time.sleep'):
+            tray._dismiss_drawn_menu(ctx, opened)
+        self.assertFalse(state['open'])
+        self.assertEqual(state['clicks'], [(960, 1040, 'left')])
+
     def test_a_served_row_cannot_replace_missing_pixels_or_choose_between_two_rows(self):
         ctx = self.opened()
         for copies in (0, 2):
