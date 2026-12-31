@@ -37,6 +37,24 @@ PROCESS_STARTED = None  # set at a fresh child's start (main() or the server's c
 VERIFIED_HELPER_SHA256 = {}  # Supplied over stdin from the controller-side installation receipt.
 
 
+def load_libraries():
+    """What readings import, for the process they are split off from (target.py). This asks the desktop nothing and opens nothing.
+
+    Not pyatspi: it starts libatspi as it is loaded, and that belongs to each reading.
+    """
+    import importlib
+    try:
+        import gi
+        gi.require_version('Atspi', '2.0')
+    except (ImportError, ValueError):
+        pass
+    for module in ('dbus', 'dbus.bus', 'dbus.service', 'dbus.mainloop.glib', 'gi.repository.GLib', 'gi.repository.Atspi'):
+        try:
+            importlib.import_module(module)
+        except (ImportError, ValueError):
+            pass    # the reading that needs it says so
+
+
 def bound_calls():
     # pyatspi has loaded libatspi's binding; the timeout is process-wide.
     atspi = sys.modules.get('gi.repository.Atspi')

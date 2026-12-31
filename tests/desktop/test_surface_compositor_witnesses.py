@@ -1008,7 +1008,7 @@ def geometry(query):
 '''
         server = subprocess.Popen([sys.executable, '-c', 'import json, sys; exec(json.loads(sys.stdin.readline()))'],
                                   env=dict(os.environ, XDG_SESSION_TYPE='wayland'), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        server.stdin.write(json.dumps('SOURCE=%r\nHELPER_DIGESTS={}\nPRELOAD=False\nLIMITS=%r\n%s' % (source, probe_limits(), PROBE_SERVER))+'\n')
+        server.stdin.write(json.dumps('SOURCE=%r\nHELPER_DIGESTS={}\nLIMITS=%r\n%s' % (source, probe_limits(), PROBE_SERVER))+'\n')
         self.addCleanup(lambda: (server.stdin.close(), server.wait(10), server.stdout.close()))
         turns = []
 

@@ -111,7 +111,7 @@ app.exec()
 
 
 PROBE_SERVER = r'''
-import json, os, re, subprocess, sys
+import json, os, re, select, signal, socket, subprocess, sys
 def stalled(stderr):
     # The fresh child's faulthandler dump (LIMITS['dump']): innermost frames first.
     if isinstance(stderr, bytes):
@@ -131,29 +131,97 @@ functions = {'accessible':'accessible', 'geometry':'geometry', 'control':'contro
              'shell_state':'shell_state', 'compositor_windows':'compositor_windows_probe',
              'clear_screen':'clear_screen', 'live_controls':'live_controls',
              'raise_toplevel':'raise_toplevel'}
-waiting = None
-def fresh_child(source):
-    # With PRELOAD, the interpreter for this request was started after the last one and has already imported gi,
-    # which is most of a probe's time. It opened no connection and saw no window. If it is gone, start one as usual.
-    global waiting
-    child, waiting = waiting, None
-    if child is None or child.poll() is not None:
-        return subprocess.run([sys.executable,'-'],
-                              input=source, capture_output=True,
-                              text=True, timeout=LIMITS['kill'])
+def reading_code(name, query):
+    # The walk budget starts here, a stall leaves frames on stderr before the kill (12 s unless asked for more), and the
+    # probe's own error reaches the caller verbatim instead of a bare non-zero exit (#805).
+    return ("import faulthandler as _fh, json as _json, time as _time\n"
+            "_fh.dump_traceback_later(" + repr(LIMITS['dump']) + ", exit=False)\n"
+            "PROCESS_STARTED = _time.monotonic()\n"
+            "try:\n    _reply = {'ok': True, 'result': " + functions[name] + '(' + repr(query) + ")}\n"
+            "except Exception as _error:\n"
+            "    _reply = {'ok': False, 'error': type(_error).__name__ + ': ' + str(_error),"
+            " **getattr(_error, 'probe_reply', dict)()}\n"
+            "print(_json.dumps(_reply), flush=True)\n")
+def new_interpreter(name, query):
+    # Source and query reach the child on stdin only (#726).
+    child_source = ("__name__ = 'surface_driver_probe'\n" + SOURCE + "\nVERIFIED_HELPER_SHA256 = " + repr(HELPER_DIGESTS) +
+                    "\nWALK_SECONDS = " + repr(LIMITS['walk']) + "\n" + reading_code(name, query))
+    return subprocess.run([sys.executable, '-'], input=child_source, capture_output=True, text=True, timeout=LIMITS['kill'])
+# The starter: a process that has loaded Python, the probe's source and the libraries it imports, which is most of a
+# reading's time, and does nothing else. Every reading is a new process split off from it. The starter never reads the
+# desktop, so there is no earlier answer, cache or connection a reading could inherit. nothing_open() checks before each
+# split that it holds no connection and no thread. If it ever does, readings start an interpreter each, as they did before.
+def nothing_open(channel):
+    held = {}
+    for fd in os.listdir('/proc/self/fd'):
+        try:
+            held[int(fd)] = os.path.basename(os.readlink('/proc/self/fd/' + fd))
+        except OSError:
+            pass    # the listing's own
+    more = [name for fd, name in held.items() if fd not in (0, 1, 2, channel.fileno())]
+    # ctypes may keep the file of its own library open (Ubuntu 26.04). That is no connection.
+    return all(name.startswith('libffi.so') for name in more) and len(os.listdir('/proc/self/task')) == 1
+def split_off(code, channel):
+    said = [os.memfd_create(name) for name in ('stdout', 'stderr')]
+    child = os.fork()
+    if not child:
+        status = 1
+        try:
+            os.dup2(said[0], 1)
+            os.dup2(said[1], 2)
+            for fd in (*said, channel.detach()):
+                os.close(fd)
+            exec(compile(code, '<reading>', 'exec'), namespace)
+            status = 0
+        except BaseException:
+            sys.excepthook(*sys.exc_info())
+        finally:
+            os._exit(status)
+    watched = os.pidfd_open(child)
+    in_time = watched in select.select([watched, channel], [], [], LIMITS['kill'])[0]     # the channel only when the server is gone
+    if not in_time:
+        os.kill(child, signal.SIGKILL)
+    status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    os.close(watched)
+    texts = []
+    for fd in said:
+        with open(fd, 'rb') as stream:
+            stream.seek(0)
+            texts.append(stream.read().decode('utf-8', 'replace'))
+    return [in_time, status, *texts]
+def be_the_starter(channel):
+    with open(os.devnull, 'r+b', buffering=0) as nothing:
+        os.dup2(nothing.fileno(), 0)    # the requests and the replies are the server's alone
+        os.dup2(nothing.fileno(), 1)
+    namespace.get('load_libraries', lambda: None)()
+    for line in channel.makefile('rb'):
+        channel.sendall(json.dumps(split_off(json.loads(line), channel) if nothing_open(channel) else None).encode() + b'\n')
+def reading(name, query):
+    global starter, answers
+    if starter is not None:
+        try:
+            starter.sendall(json.dumps(reading_code(name, query)).encode() + b'\n')
+            reply = json.loads(answers.readline())
+        except (OSError, ValueError):
+            starter = answers = None
+            raise RuntimeError('fresh accessibility probe lost its starter') from None     # it may have run: never ask twice
+        if reply is not None:
+            in_time, status, stdout, stderr = reply
+            if not in_time:
+                raise subprocess.TimeoutExpired('reading', LIMITS['kill'], stderr=stderr)
+            return subprocess.CompletedProcess('reading', status, stdout, stderr)
+        starter = answers = None    # closed, so it ends
+    return new_interpreter(name, query)
+starter, its_end = socket.socketpair()
+answers = starter.makefile('rb')
+if not os.fork():
     try:
-        stdout, stderr = child.communicate(source, timeout=LIMITS['kill'])
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.communicate()
-        raise
-    return subprocess.CompletedProcess(child.args, child.returncode, stdout, stderr)
-def preload():
-    global waiting
-    if PRELOAD and waiting is None:
-        waiting = subprocess.Popen([sys.executable, '-c', 'import sys\ntry:\n import dbus, dbus.service, dbus.mainloop.glib, gi\n'
-                                    'except ImportError:\n pass\nexec(compile(sys.stdin.read(), "<stdin>", "exec"))'],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        answers.close()
+        starter.close()
+        be_the_starter(its_end)
+    finally:
+        os._exit(0)
+its_end.close()
 while True:
     line = sys.stdin.buffer.readline(1024 * 1024 + 1)
     if not line:
@@ -163,8 +231,8 @@ while True:
     try:
         request = json.loads(line)
         # AT-SPI keeps client-side caches and a busy recording need not leave
-        # its event queue idle. Use a fresh bounded interpreter for accessibility
-        # observations, over this same SSH channel. X11 geometry/foreground
+        # its event queue idle. Use a new bounded process for each accessibility
+        # observation, over this same SSH channel. X11 geometry/foreground
         # checks stay in-process, so typing and drag steps pay no startup cost.
         name, query = request['probe'], request['query']
         fresh = (name in ('accessible','control','live_controls') or bool(query.get('accessible')) or
@@ -174,21 +242,7 @@ while True:
                   name in ('geometry','foreground','windows','layout','compositor_windows','quickshell_card')))
         if fresh:
             try:
-                # Source and query reach the child on stdin only (#726). Its
-                # walk budget starts here, a stall leaves frames on stderr before
-                # the kill (12 s unless asked for more), and the probe's own error reaches the caller
-                # verbatim instead of a bare non-zero exit (#805).
-                child_source = ("__name__ = 'surface_driver_probe'\n" + SOURCE +
-                                "\nVERIFIED_HELPER_SHA256 = " + repr(HELPER_DIGESTS) + "\nWALK_SECONDS = " + repr(LIMITS['walk']) + "\n" +
-                                "\nimport faulthandler as _fh, json as _json, time as _time\n"
-                                "_fh.dump_traceback_later(" + repr(LIMITS['dump']) + ", exit=False)\n"
-                                "PROCESS_STARTED = _time.monotonic()\n"
-                                "try:\n    _reply = {'ok': True, 'result': " + functions[name] + '(' + repr(query) + ")}\n"
-                                "except Exception as _error:\n"
-                                "    _reply = {'ok': False, 'error': type(_error).__name__ + ': ' + str(_error),"
-                                " **getattr(_error, 'probe_reply', dict)()}\n"
-                                "print(_json.dumps(_reply))\n")
-                child = fresh_child(child_source)
+                child = reading(name, query)
             except subprocess.TimeoutExpired as expired:
                 raise RuntimeError('fresh accessibility probe timed out' + stalled(expired.stderr)) from None
             if child.returncode:
@@ -201,7 +255,6 @@ while True:
         response = {'ok':False, 'error':type(error).__name__ + ': ' + str(error)}
     sys.stdout.write(json.dumps(response) + '\n')
     sys.stdout.flush()
-    preload()
 '''
 
 
@@ -631,8 +684,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         """One owned SSH channel, with a fresh native witness for every request.
 
         Keeping the X11 interpreter alive removes SSH startup from each
-        character and drag step. Accessibility reads use fresh children on
-        that channel. No witness is cached; a lost channel blocks input.
+        character and drag step. Each accessibility read is a new process on
+        that channel, with connections of its own. No witness is cached; a lost channel blocks input.
         A request that can change the desktop (foreground raise: xdotool
         windowactivate/windowraise) forces the lock heartbeat, like real input.
         """
@@ -660,7 +713,7 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             self._probe_process = subprocess.Popen(args+[command], stdin=subprocess.PIPE,
                                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
             self._probe_source = source
-            self._probe_bootstrap = (json.dumps('SOURCE='+repr(source)+'\nHELPER_DIGESTS='+repr(digests)+'\nPRELOAD='+repr(os.environ.get('PUTGD_PROBE_PRELOAD')=='1')+'\nLIMITS='+repr(probe_limits())+'\n'+PROBE_SERVER)+'\n').encode()
+            self._probe_bootstrap = (json.dumps('SOURCE='+repr(source)+'\nHELPER_DIGESTS='+repr(digests)+'\nLIMITS='+repr(probe_limits())+'\n'+PROBE_SERVER)+'\n').encode()
         elif source != self._probe_source:
             self._probe_failed = True
             raise RecipeBlocked('desktop probe source changed during the run; start a new identified run')

@@ -402,7 +402,7 @@ class Machine:
             raise CouldntRun('the virtual machine did not load what this check needs before it') from error
         yield (['--placement', 'guest', '--guest', self.profile, '--run', str(self.run_folder), '--profiles', str(self.profiles),
                 '--session-root', '/dev/shm/m' + uuid.uuid4().hex[:8]],
-               dict(os.environ, PUTGD_LAB_SSH_SHARE='1', PUTGD_PROBE_PRELOAD='1'))
+               dict(os.environ, PUTGD_LAB_SSH_SHARE='1'))
 
     def passed(self):
         # With two, a check may leave another extension or main monitor. A permission stays until the guest goes back.
