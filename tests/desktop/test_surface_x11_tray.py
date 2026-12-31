@@ -172,10 +172,17 @@ class PanelInput(unittest.TestCase):
             self.ctx.begin(SimpleNamespace(name=name, timeout=30))
             self.assertFalse(hasattr(self.ctx, '_gnome_tray'))
             self.assertNotIn('panel_witness', tray._profile(self.ctx))
+            self.assertEqual(tray._profile(self.ctx)['menu']['role'], 'label')      # they read the same menu, though
         self.witness.reset_mock()
         self.assertEqual(self.ctx.profile['focus']['backend'], 'ewmh')
         self.assertFalse(probe.foreground(dict(desktop_node=self.icon, point=[220, 16]))['ok'])
-        self.witness.assert_not_called()
+        self.assertEqual(self.witness.call_args_list, [call('Pick', 220, 16)])      # asked what it shows there, and that isn't this icon
+
+    def test_a_row_whose_label_ends_with_its_shortcut_is_that_row_and_no_other(self):
+        self.ctx.begin(SimpleNamespace(name='tray.tray_menu_upload_clipboard', timeout=30))
+        for label, found in (('Upload clipboard', 1), ('Upload clipboard\tCtrl+Shift+6', 1), ('Upload clipboard\tCtrl+Shift+5', 0), ('Upload clipboard later', 0)):
+            self.row['name'] = label
+            self.assertEqual(len(tray._nodes(self.ctx, 'Upload clipboard', 'menu item')), found, label)
 
     def local(self, name):
         ctx = self.ctx

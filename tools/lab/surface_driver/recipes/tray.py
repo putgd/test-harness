@@ -55,13 +55,15 @@ def _focus(ctx, window):
 def _profile(ctx):
     policy = ctx.profile.get('tray', {})
     recipes = policy.get('gnome_panel_recipes')
-    if (isinstance(recipes, list) and getattr(getattr(ctx, 'recipe', None), 'name', None) in recipes
-            and ctx.host == 'container' and ctx.placement == 'native' and ctx.destination == 'local'):
+    if not isinstance(recipes, list) or ctx.host != 'container' or ctx.placement != 'native' or ctx.destination != 'local':
+        return policy
+    # GNOME Shell of Ubuntu 24.04 names the label in a menu's row and not the row.
+    menu = {'role': 'label', 'enabled_from_parent': True}
+    if getattr(getattr(ctx, 'recipe', None), 'name', None) in recipes:
         # The panel and its menu are shell actors. Leave the private resident
         # in the background so Settings cannot obscure the row in the X tree.
-        return dict(policy, panel_witness='gnome-x11', menu_prepare_background=True,
-                    menu={'role': 'label', 'enabled_from_parent': True})
-    return policy
+        return dict(policy, panel_witness='gnome-x11', menu_prepare_background=True, menu=menu)
+    return dict(policy, menu_prepare_background=True, menu=menu)
 
 
 def _shell(ctx, script):
@@ -110,12 +112,12 @@ def _nodes(ctx, name, role=None):
                 and not (menu_policy.get('reject_origin') and x == 0 and y == 0))
     # A trailing * matches a prefix (accessible() matches names as globs).
     exact = (lambda n: n.get('name', '').startswith(name[:-1])) if name.endswith('*') else (lambda n: n.get('name') == name)
-    if (is_menu and _profile(ctx).get('panel_witness') == 'gnome-x11'
-            and ctx.recipe.name == 'tray.tray_menu_capture_region_edit' and name == LABELS['edit']):
-        # _local sets this shortcut. If it is part of the label, require the
+    chord = next((CHORDS.get(action) for action, label in LABELS.items() if label == name), None)
+    if is_menu and menu_policy.get('enabled_from_parent') and chord:
+        # _local sets these shortcuts. If one is part of the label, require the
         # entire pair. Keep both forms in one query so a duplicate blocks.
         query['name'] = glob.escape(name) + '*'
-        exact = lambda n: n.get('name') in (name, name + '\t' + CHORDS['edit'])
+        exact = lambda n: n.get('name') in (name, name + '\t' + chord)
     nodes = [n for n in ctx.accessible(query)
              if exact(n) and n.get('visible', True) and (not roles or n.get('role') in roles)
              and n.get('showing', True) and on_screen(n)]
@@ -205,7 +207,8 @@ def _press(ctx, name, role=None, button='left'):
                               opens=bool(node.get('submenu')) and ('cinnamon' in ctx.environment['desktop'] or _plasma(ctx)))
         return node
     # Preserve shell/application ownership through the independent hit-test.
-    query = {'name': node['name'] if node.get('drawn') else name, 'role': node['role']}
+    with_shortcut = node.get('name', '').startswith(name + '\t')
+    query = {'name': node['name'] if node.get('drawn') or with_shortcut else name, 'role': node['role']}
     if node.get('drawn'):
         query['within'] = node['rect']
     if node.get('pid'):
