@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -218,6 +219,7 @@ class Running(unittest.TestCase):
         fixtures='private session root cleanup refused: %d folders of its fixtures are left'
         (Path(target.root)/'fx-pending').mkdir(mode=0o700)
         self.assertEqual(target.close(),[fixtures%1])
+        self.assertEqual(target.cleanup_doubts,[fixtures%1])
         self.assertTrue(Path(target.root).exists())
         self.assertEqual(target.guest_local_cleanup,[])
         # A fixture directory left by a scope that could not reach the guest holds guest state alone.
@@ -234,18 +236,21 @@ class Running(unittest.TestCase):
         target.CLEANUP_SECONDS=.3
         target.execute=lambda script,**kwargs:execute(script.replace("Path('/proc/self/mountinfo').read_text()",repr(mountinfo)),**kwargs)
         self.assertEqual(target.close(),['private session root cleanup refused: mounted in it: runtime/doc'])
-        self.assertEqual(target.guest_local_cleanup,[])
+        self.assertEqual((target.guest_local_cleanup,target.cleanup_doubts),([],[]))
         self.assertTrue(Path(target.root).exists())
         target.execute=execute
         Path(target.root).chmod(0o755)
         self.assertEqual(target.close(),['private session root cleanup refused: it is not the folder this run made'])
+        self.assertEqual(target.cleanup_doubts,['private session root cleanup refused: it is not the folder this run made'])
         self.assertTrue(Path(target.root).exists())
 
     def test_the_private_session_root_is_removed_once_it_is_at_rest(self):
         target=Target.__new__(Target)
         target._rfb=None;target.monitor_pid=None;target.started=False
-        target.root=str(self.path/'busy')
+        target.root=str(self.path/'busy SECONDS')
         def execute(script,**kwargs):
+            # The shell and the interpreter of the cleanup have the private runtime too, as in a real run.
+            script='export XDG_RUNTIME_DIR='+shlex.quote(target.root+'/runtime')+'\n'+script
             reply=subprocess.run(script,shell=True,text=True,capture_output=True,timeout=20)
             return {'returncode':reply.returncode,'stdout':reply.stdout,'stderr':reply.stderr}
         target.execute=execute
@@ -264,8 +269,16 @@ class Running(unittest.TestCase):
         self.assertFalse(Path(target.root).exists())
         made();late=beside('putgd-record','while :; do sleep .1; done');target.CLEANUP_SECONDS=.3
         self.assertEqual(target.close(),['private session root cleanup refused: still running: putgd-record'])
+        self.assertEqual(target.cleanup_doubts,['private session root cleanup refused: still running: putgd-record'])
         self.assertTrue(Path(target.root).exists())
         late.kill()
+        # A file that can't be removed is named without the folder this check runs in; rmtree tells its last part alone.
+        made();state=Path(target.root)/'state';state.mkdir();(state/'session.sock').touch();state.chmod(0o500)
+        beside('kio-worker','while :; do sleep .1; done')
+        said,=target.close()
+        state.chmod(0o700)
+        self.assertRegex(said,'^private session root cleanup refused: PermissionError at (state/)?session.sock; its processes: kio-worker(, sleep)?$')
+        self.assertEqual(target.cleanup_doubts,[])
         # The first try to remove it meets a folder that is still written to.
         made();target.CLEANUP_SECONDS=5
         broken='import shutil\nremove,tries=shutil.rmtree,[]\ndef rmtree(path):\n tries.append(1)\n if len(tries)<%d:raise OSError(39,"Directory not empty",str(path)+"/state")\n remove(path)\nshutil.rmtree=rmtree\nroot='
@@ -274,10 +287,21 @@ class Running(unittest.TestCase):
         self.assertFalse(Path(target.root).exists())
         made();target.CLEANUP_SECONDS=.3
         target.execute=lambda script,**kwargs:execute(script.replace('root=',broken%99,1),**kwargs)
-        self.assertEqual(target.close(),['private session root cleanup refused: OSError at state; its processes: none'])
+        said,=target.close()
+        self.assertRegex(said,'^private session root cleanup refused: OSError at state; its processes: kio-worker(, sleep)?$')
         # A fault of the cleanup itself is told as well.
-        target.execute=lambda script,**kwargs:{'returncode':1,'stdout':'','stderr':'Traceback\nNameError: x\n'}
-        self.assertEqual(target.close(),['private session root cleanup refused: NameError: x'])
+        target.execute=lambda script,**kwargs:{'returncode':1,'stdout':'','stderr':'Traceback\n  File "<stdin>", line 7, in <module>\nNameError: /home/somebody/x\n'}
+        self.assertEqual(target.close(),['private session root cleanup refused (line 7, NameError)'])
+
+    def test_what_keeps_put_gd_from_ending_is_a_doubt(self):
+        target=Target.__new__(Target)
+        target._rfb=None;target.monitor_pid=None;target.started=True;target._created_root=True
+        target.root=str(self.path/'none');target.cli=lambda *a:{'returncode':1}
+        rejected='resident quit was rejected; private session retained'
+        self.assertEqual((target.close(),target.cleanup_doubts),([rejected],[rejected]))
+        target=self.closing_target(RecipeBlocked('no answer'))
+        target.close()
+        self.assertEqual(target.cleanup_doubts,['resident quit transport unavailable; private session retained'])
 
     def closing_target(self, transport):
         """A target with every cleanup step armed, whose guest commands all fail the same way."""

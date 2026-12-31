@@ -351,9 +351,9 @@ class Verdict(unittest.TestCase):
         self.assertEqual(results.verdict(self.out, 'a.one', COMMIT)[0], COULDNT_RUN)
 
     def test_a_cleanup_that_failed_is_told_beside_the_result(self):
-        left = {'cleanup_errors': ['private session root cleanup refused: still running: putgd-record', 'another']}
+        left = {'cleanup_errors': ['private session root cleanup refused: mounted in it: runtime/doc', 'another']}
         self.assertEqual(self.judge(proved='the link opens', environment=left), (
-            PASSED, 'the link opens; cleanup after it failed: private session root cleanup refused: still running: putgd-record'))
+            PASSED, 'the link opens; cleanup after it failed: private session root cleanup refused: mounted in it: runtime/doc'))
         said = self.judge(proved='a long story ' * 30, environment={'cleanup_errors': ['private ' * 60]})[1]
         self.assertIn('…; cleanup after it failed: private private', said)
         self.assertLess(len(said), 300)
@@ -361,6 +361,7 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.judge('failed', cause='cleanup', environment=left)[0], COULDNT_RUN)
         self.assertEqual(self.judge(environment={**left, 'blocked': 'x'})[0], COULDNT_RUN)
         self.assertEqual(self.judge(environment={**left, 'unresolved_live_cleanup': True})[0], COULDNT_RUN)
+        self.assertEqual(self.judge(environment={**left, 'cleanup_doubts': ['put.gd did not end']}), (COULDNT_RUN, 'cleanup after it failed: put.gd did not end'))
         self.assertEqual(self.judge(environment=left, frames=[])[0], COULDNT_RUN)
 
     def test_a_failure_keeps_the_number_of_its_open_issue(self):

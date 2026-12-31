@@ -1120,9 +1120,11 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         A step records a message there when its failure is the guest being unreachable (or the resident
         refusing to quit), because retiring the guest resolves it. Failures about anything else
         (the host-side probe, VNC, a refused cleanup the guest answered) are errors only.
+        ``cleanup_doubts`` lists those that take a pass away as well: put.gd did not end, or the folder is not as the run left it.
         """
         errors=[]
         self.guest_local_cleanup=local=[]
+        self.cleanup_doubts=doubts=[]
         def record(message, guest_local):
             errors.append(message)
             if guest_local:
@@ -1155,10 +1157,12 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
                 if result['returncode']:
                     # The resident lives in the guest, so retiring the guest ends it.
                     record('resident quit was rejected; private session retained', True)
+                    doubts.append(errors[-1])
                 else:
                     self.started=False
             except RecipeBlocked as error:
                 record('resident quit transport unavailable; private session retained', only_unreachable(error))
+                doubts.append(errors[-1])
         if getattr(self, 'clipboard_pid', None) or getattr(self, '_clipboard_lease', None):
             try:
                 self.restore_clipboard()
@@ -1176,9 +1180,15 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             code='''import json,os,shutil,stat,time
 from pathlib import Path
 root=Path(ROOT);until=time.monotonic()+SECONDS
+mine,pid=set(),os.getpid()
+while pid:
+ mine.add(str(pid))
+ try:pid=int(Path('/proc/%d/stat'%pid).read_text().rpartition(')')[2].split()[1])
+ except OSError:break
 def running(name=''):
  found=[]
  for proc in Path('/proc').glob('[0-9]*'):
+  if proc.name in mine:continue
   try:
    env=(proc/'environ').read_bytes().split(b'\\0')
    comm=(proc/'comm').read_text().strip()
@@ -1186,17 +1196,21 @@ def running(name=''):
     found.append(comm)
   except OSError:pass
  return ', '.join(sorted(set(found)))
-def refused(why):
- print(json.dumps(why));raise SystemExit(4)
+def refused(why,code=4):
+ print(json.dumps(why));raise SystemExit(code)
+def inside(name):
+ # rmtree names a file by its whole path or by its last part alone. No other path is told.
+ path=Path(name or root)
+ return str(path.relative_to(root)) if path.is_absolute() and path.is_relative_to(root) else path.name
 def held():
  for line in Path('/proc/self/mountinfo').read_text().splitlines():
   mount=Path(line.split()[4].replace(chr(92)+'040',' '))
   if mount==root or mount.is_relative_to(root):return 'mounted in it: '+str(mount.relative_to(root))
 while (live:=running('putgd')):
- if time.monotonic()>until:refused('still running: '+live)
+ if time.monotonic()>until:refused('still running: '+live,5)
  time.sleep(.1)
 info=root.lstat()
-if not(root.resolve()==root and stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700):refused('it is not the folder this run made')
+if not(root.resolve()==root and stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700):refused('it is not the folder this run made',5)
 pending=sorted(p.name for p in root.glob('fx-*'))
 if pending:
  print(json.dumps(pending));raise SystemExit(3)
@@ -1206,10 +1220,10 @@ while True:
   try:
    shutil.rmtree(root);break
   except OSError as error:
-   why=type(error).__name__+' at '+os.path.relpath(error.filename or root,root)+'; its processes: '+(running() or 'none')
+   why=type(error).__name__+' at '+inside(error.filename)+'; its processes: '+(running() or 'none')
  if time.monotonic()>until:refused(why)
  time.sleep(.2)
-'''.replace('ROOT',repr(self.root)).replace('SECONDS',repr(self.CLEANUP_SECONDS))
+'''.replace('SECONDS',repr(self.CLEANUP_SECONDS)).replace('ROOT',repr(self.root))
             try:
                 result=self.execute("python3 - <<'SD_CLEANUP'\n"+code+'\nSD_CLEANUP\n',timeout=self.CLEANUP_SECONDS+10)
                 if result['returncode']==3:
@@ -1223,10 +1237,14 @@ while True:
                     local_roots=getattr(self,'guest_local_roots',None)
                     record('private session root cleanup refused: %d folders of its fixtures are left' % len(pending),
                            bool(pending) and isinstance(local_roots,set) and pending<=local_roots)
-                elif result['returncode']==4:
+                    doubts.append(errors[-1])
+                elif result['returncode'] in (4,5):
                     errors.append('private session root cleanup refused: '+json.loads(result['stdout']))
+                    if result['returncode']==5:
+                        doubts.append(errors[-1])
                 elif result['returncode']:
-                    errors.append('private session root cleanup refused: '+(result['stderr'].strip().splitlines() or ['no reason given'])[-1][:200])
+                    from .fixtures.base import kind_of_error
+                    errors.append('private session root cleanup refused'+kind_of_error(result['stderr']))
                 else:
                     self._created_root=False
                     self._owns_root=False
@@ -1237,4 +1255,5 @@ while True:
         # the guest, say) keeps the guest even when the root was never checked because the guest was lost.
         if getattr(self, 'kept_fixture_roots', None) and getattr(self, '_created_root', False):
             errors.append('fixture cleanup incomplete; private session retained')
+            doubts.append(errors[-1])
         return errors

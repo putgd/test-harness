@@ -104,13 +104,13 @@ class SuiteInventoryTests(unittest.TestCase):
         self.assertEqual(list(results.rows(run.folder)), [])
         self.assertFalse((run.folder / 'coverage.json').exists())
 
-    def driver_output(self, out, environment_pin, terminal_pin, status=0):
+    def driver_output(self, out, environment_pin, terminal_pin, status=0, **more):
         out.mkdir(parents=True, exist_ok=True)
         (out / 'coverage.json').write_text('{}')
         (out / 'frame').write_bytes(b'synthetic')
         environment = dict(inventorySha256=environment_pin, observed_build=self.files.build,
-                           coverage_export=dict(published=True, scanned_before_copy=True, copy_scan_passed=True))
-        row = dict(recipe=self.recipe.name, functional='failed' if status else 'passed',
+                           coverage_export=dict(published=True, scanned_before_copy=True, copy_scan_passed=True), **more)
+        row = dict(recipe=self.recipe.name, functional='failed' if status == 1 else 'passed',
                    cause='outcome', frames=[dict(path='frame')])
         suite.nightly.save(out / 'receipt.json', dict(environment=environment, interactions=[row],
                                                       secret_scan=dict(passed=True)))
@@ -134,6 +134,18 @@ class SuiteInventoryTests(unittest.TestCase):
             (out / 'coverage.json').write_text('changed')
             with self.assertRaises(suite.CouldntRun):
                 admission.verdict(*args)
+
+    def test_a_pass_with_a_failed_cleanup_has_its_own_exit(self):
+        pin, out = self.args.private_inventory, self.files.root / 'result'
+        args = (out, self.recipe.name, self.files.build['gitCommit'], pin)
+        self.driver_output(out, pin, pin, 2, cleanup_errors=['the private folder is still there'])
+        result, said = admission.verdict(*args, 2)
+        self.assertEqual(result, suite.PASSED)
+        self.assertIn('cleanup after it failed: the private folder', said)
+        for status, more in (2, {}), (0, dict(cleanup_errors=['x'])):
+            self.driver_output(out, pin, pin, status, **more)
+            with self.assertRaises(suite.CouldntRun):
+                admission.verdict(*args, status)
 
     def test_other_local_native_target_and_recipe(self):
         f = self.files

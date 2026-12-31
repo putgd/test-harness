@@ -1426,6 +1426,25 @@ class TheTestSound(unittest.TestCase):
                 Path(folder, 'pacat').unlink()
                 self.assertIsNone(virtual_mic.heard_peak('sink', 'sink.monitor'))
 
+    def test_it_plays_and_listens_as_long_as_asked(self):
+        from tools.lab import virtual_mic
+        with tempfile.TemporaryDirectory() as folder:
+            def tool(name, does):
+                Path(folder, name).write_text('#!/bin/sh\n' + does + '\n')
+                Path(folder, name).chmod(0o755)
+            for name in ('cat', 'sleep'):
+                os.symlink(shutil.which(name), Path(folder, name))
+            tool('pacat', 'exec cat > "$HEARD"')
+            tool('parec', 'sleep 1.5; exec cat "$HEARD"')       # the sound arrives late
+            with patch.dict(os.environ, PATH=folder, HEARD=folder + '/sound'):
+                self.assertEqual(virtual_mic.heard_peak('sink', 'sink.monitor', 1), 0)
+                self.assertEqual(virtual_mic.heard_peak('sink', 'sink.monitor', 3), 6553)
+                self.assertEqual(Path(folder, 'sound').stat().st_size, 4 * 48000 * 2)
+                tool('gst-launch-1.0', 'echo "$@" > "$HEARD.asked"; exec sleep 9')
+                virtual_mic.heard_peak('sink', 'sink.monitor', 1)
+                buffers = re.search(r'num-buffers=(\d+)', Path(folder, 'sound.asked').read_text())
+                self.assertGreaterEqual(int(buffers[1]) * 1024 / 44100, 2)
+
     def output(self, *peaks):
         """private_output with what is heard at each try, 0 from then on: (how long each try listened, its notes)."""
         from tools.lab.surface_driver.fixtures import recordings

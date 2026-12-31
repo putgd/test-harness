@@ -41,6 +41,8 @@ def verdict(out, recipe, commit):
         return (FAILED if row.get('cause') == 'outcome' else COULDNT_RUN), sentence(row.get('reason') or row.get('note'))
     if environment.get('unresolved_live_cleanup'):
         return COULDNT_RUN, 'cleanup after it failed: it left something on an account'
+    if environment.get('cleanup_doubts'):
+        return COULDNT_RUN, sentence('cleanup after it failed: ' + environment['cleanup_doubts'][0])
     try:
         require_terminal(out)
     except RuntimeError:
