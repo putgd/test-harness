@@ -60,6 +60,10 @@ def _register_controls(ctx):
     live = ctx.profile.get('live_controls')
     if live is not None:
         live.setdefault('versionCountFields', {'name': 'Daily for app.put.gd/versions*', 'role': 'label'})
+        if allow_missing_object_names(ctx):
+            live.setdefault('quickRedactTerms', {'name': 'Words and phrases', 'role': 'text'})
+            live.setdefault('quickRedactPatterns', {'name': 'Regular expressions', 'role': 'text'})
+            live.setdefault('annotationSize', {'name': 'Line width', 'role': 'spin button'})
 
 
 def _at_or_default(document, path, default):

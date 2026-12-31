@@ -1,0 +1,50 @@
+{
+  "settings_aliases": {
+    "capture_routes.default_destination": {
+      "defaultCaptureDestination": {"page": "Save & share", "role": "combo box", "under": "Capture output",
+         "label": "Destination", "names": ["Destination", "No destination", "The first one", "The second one"]}
+    },
+    "settings_pages.sensitive_kinds": {
+      "sensitiveTextKind_card": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Card numbers", "names": ["Card numbers", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_key": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Keys and tokens", "names": ["Keys and tokens", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_list": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "My redaction list", "names": ["My redaction list", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_email": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Email addresses", "names": ["Email addresses", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_phone": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "Phone numbers", "names": ["Phone numbers", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_ip": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "IP addresses", "names": ["IP addresses", "Off", "Warn", "Redact automatically"]},
+      "sensitiveTextKind_name": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
+         "label": "My username and name", "names": ["My username and name", "Off", "Warn", "Redact automatically"]}
+    },
+    "everyday.retry_local_copy": {
+      "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry local copy"]}
+    },
+    "error_log.unlock": {
+      "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry upload"]}
+    },
+    "settings_effects.capture_link_format": {
+      "linkFormat": {"page": "Save & share", "role": "combo box", "label": "Link format",
+                     "names": ["Link format", "Plain link", "Markdown", "HTML"]}
+    },
+    "pick_ruler.pick_color_format": {
+      "colorPickerFormat": {"page": "Capture", "role": "combo box", "label": "Color picker format",
+                            "names": ["Color picker format", "#RRGGBB", "rgb(r, g, b)", "hsl(h, s%, l%)"]}
+    },
+    "settings_more.annotation_defaults": {
+      "annotationSize": {"page": "Advanced", "role": "spin button",
+                         "names": ["Line width", "Size", "1 px", "2 px", "3 px", "4 px", "5 px", "6 px", "8 px", "10 px", "12 px", ""]}
+    },
+    "shortener_flows.add_and_test": {
+      "shortenerService": {"page": "Shorteners", "role": "combo box", "label": "Service",
+                           "names": ["Service", "is.gd", "v.gd", "Bitly", "TinyURL", "Short.io", "Shlink", "YOURLS", "Kutt"]}
+    },
+    "shortener_flows.edit_and_remove": {
+      "clipboardShortener": {"page": "Shorteners", "role": "combo box", "label": "Clipboard links",
+                             "names": ["Clipboard links", "None", "First Shlink", "Second YOURLS", "Renamed Shlink"]}
+    }
+  }
+}

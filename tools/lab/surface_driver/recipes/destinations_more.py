@@ -825,9 +825,52 @@ def _test_ended(ctx):
     ctx.wait(ready, 'the connection test ends', timeout=90)
 
 
+def _click_beside_label(ctx, label, role, *, name=None, dy=40):
+    """Scroll Destinations until the unique control with ROLE beside LABEL is inside the window, then click it."""
+    for attempt in range(16):
+        box = ctx.geometry('destinations')
+        base = {'owned': True, 'visible': True, 'showing': True, 'pid': box['pid']}
+        labels = [n for n in ctx.accessible({**base, 'role': 'label', 'name': label}) if n.get('rect') and min(n['rect'][2:]) > 0]
+        query = {**base, 'role': role}
+        if name is not None:
+            query['name'] = name
+        controls = [n for n in ctx.accessible(query) if n.get('rect') and min(n['rect'][2:]) > 0 and n.get('enabled') is not False]
+        matches = []
+        for lbl in labels:
+            lx, ly, _, lh = lbl['rect']
+            lcy = ly + lh / 2
+            for ctl in controls:
+                cx, cy, _, ch = ctl['rect']
+                if cx >= lx and abs((cy + ch / 2) - lcy) <= dy and box['y'] + 48 <= cy and cy + ch <= box['y'] + box['height'] - 16:
+                    matches.append(ctl)
+        if len(matches) == 1:
+            point = history._node_point(ctx, box, matches[0])
+            ctx.focus('destinations', raise_window=False)
+            ctx.click_at(*point, head=box.get('head', 0))
+            return
+        page._wheel(ctx, 40 if attempt == 0 else -4)
+    ctx.blocked('Destination control beside %r remains outside its live viewport' % label)
+
+
+def _click_test(ctx):
+    if allow_missing_object_names(ctx):
+        known = (ctx.profile.get('live_controls') or {}).get('testDestination') or {}
+        _click_beside_label(ctx, 'Connection test', 'push button', name=known.get('name') or 'Test upload and link')
+        return
+    _click(ctx, 'testDestination')
+
+
+def _choose_labeled(ctx, control, index, label):
+    if allow_missing_object_names(ctx):
+        _click_beside_label(ctx, label, 'combo box')
+        ctx.keys('Esc', 'Alt+Down', 'Home', *(['Down'] * index), 'Return', 'Tab')
+        return
+    _choose(ctx, control, index)
+
+
 def _connected(ctx, label):
     """Press Test connection / Test upload and link and wait until the test is over and the rail says Connected."""
-    _click(ctx, 'testDestination')
+    _click_test(ctx)
     time.sleep(1)       # the button goes grey as the test starts
     _test_ended(ctx)
     ctx.wait(lambda: len(ctx.accessible({'owned': True, 'role': 'list item', 'name': label + '\nConnected',
@@ -1191,7 +1234,7 @@ with os.fdopen(os.open(Path(PATH), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         def check_test_cleanup():
             before_files = set(server.state()['files'])
             before_events = len(server.state()['events'])
-            _click(ctx, 'testDestination')
+            _click_test(ctx)
             ctx.wait(lambda: any(e['method'] == 'POST' and e['token_ok'] for e in server.state()['events'][before_events:])
                      and any(e['method'] == 'GET' and e['path'].startswith('/files/') for e in server.state()['events'][before_events:]),
                      'Test upload and link uploads and fetches a synthetic test file', timeout=45)
@@ -1290,7 +1333,7 @@ def gcs(ctx):
         in_turn.setting(ctx, {'profiles': wrong_prefix}, check_public_upload, shows=public_shows)
 
         # Switch to V4 signed URLs lasting 3 days, requiring signed access on the loopback server.
-        _choose(ctx, 'b2LinkMode', 1)
+        _choose_labeled(ctx, 'b2LinkMode', 1, 'Who can open files')
         _saved(ctx, lambda doc: doc['profiles'][0]['settings']['linkMode'] == 'signed', 'GCS signed links saved')
         _edit(ctx, 'b2LinkDays', '3')
         _saved(ctx, lambda doc: doc['profiles'][0]['settings']['linkValidityDays'] == 3, 'GCS signed link validity 3 days saved')
@@ -1473,7 +1516,7 @@ def litterbox(ctx):
     with _controls(ctx, **aliases):
         _connected(ctx, label)
         for index, expiry, other in ((1, '12h', '24h'), (3, '72h', '12h')):
-            _choose(ctx, 'litterboxExpiry', index)
+            _choose_labeled(ctx, 'litterboxExpiry', index, 'Delete after')
             _saved(ctx, lambda doc, want=expiry: doc['profiles'][0]['settings']['expiry'] == want,
                    'Litterbox expiry saved as ' + expiry)
             shows = 'Litterbox upload sends time=' + expiry + ' with the exact file bytes and its link opens the file'
@@ -1591,7 +1634,7 @@ def other_uploads(ctx):
     }
 
     with _controls(ctx, **aliases):
-        _choose(ctx, 'otherUploads', 1)
+        _choose_labeled(ctx, 'otherUploads', 1, 'Go to')
         _saved(ctx, lambda doc: doc['profiles'][0].get('otherUploads') == 'surface-other-files',
                'Other uploads destination saved')
         _frame(ctx, 'linked')
@@ -1632,7 +1675,7 @@ def other_uploads(ctx):
         in_turn.setting(ctx, {'profiles': unlinked}, check_routed, shows=routed_shows)
 
         # Choosing None removes otherUploads and refuses non-image files again.
-        _choose(ctx, 'otherUploads', 0)
+        _choose_labeled(ctx, 'otherUploads', 0, 'Go to')
         _saved(ctx, lambda doc: 'otherUploads' not in doc['profiles'][0], 'Other uploads cleared to None')
         refused_shows = 'with Other uploads set to None, a non-image upload is refused and sent to neither server'
 
