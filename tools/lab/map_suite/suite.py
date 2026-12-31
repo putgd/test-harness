@@ -1216,6 +1216,9 @@ def attempt(run, recipe, place, job):
         result, reason = COULDNT_RUN, str(error)
     except (OSError, subprocess.SubprocessError) as error:
         result, reason = COULDNT_RUN, 'the runner failed: ' + type(error).__name__
+    # A pass stays one: the check saw what it was looking for.
+    if result != PASSED and (reset := guard.noted_reset()):
+        result, reason = COULDNT_RUN, f'{reset}; without that it would be {result}: {reason}'
     if 'inventorySha256' in plan:
         code['inventorySha256'] = plan['inventorySha256']
     issue = None

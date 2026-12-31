@@ -82,6 +82,9 @@ KWIN = re.compile(r'\.?kwin_(wayland|x11)(-w)?')
 # KWin's three messages, by whose drawing caused the reset, and the kernel's own report.
 RESET = (r'A graphics reset (not )?attributable to the current GL context|A graphics reset of an unknown cause'
          r'|GPU HANG: |context reset due to GPU hang')
+# In a container of the lab, whose kernel log it can't read: another container notes each reset there within two seconds, as
+# "seconds-since-1970 program". The file begins with the desktop and is there without a reset too.
+NOTED, NOTED_WITHIN = Path('/lab-graphics/resets'), 3
 QEMU = re.compile(r'\.?qemu-(system-|kvm)')
 
 
@@ -122,6 +125,19 @@ def graphics_reset():
         return None
     when = dt.datetime.fromtimestamp(float(found.stdout.split()[0]), dt.timezone.utc)
     return f'the graphics chip was reset at {when:%Y-%m-%d %H:%MZ}, and KWin has not been started again since'
+
+
+def noted_reset():
+    """The newest reset of the graphics chip since this container's desktop began, as the lab noted it, or None. What was drawing then may
+    be broken from then on, on every desktop: programs lost their pictures and their connection to it (lab #117)."""
+    if not NOTED.exists():
+        return None
+    time.sleep(NOTED_WITHIN)
+    noted = NOTED.read_text(errors='replace').split('\n')[:-1]     # the last line may be half written
+    if not noted:
+        return None
+    when, _, program = noted[-1].partition(' ')
+    return f'the graphics chip was reset at {dt.datetime.fromtimestamp(int(when), dt.timezone.utc):%Y-%m-%d %H:%MZ} (program: {program})'
 
 
 class CouldntRun(Exception):

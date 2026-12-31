@@ -617,6 +617,30 @@ class Batch(unittest.TestCase):
                 done = suite.attempt(run, recipe, suite.Here(run, lock, self.base), mock.Mock())
             self.assertEqual((done['result'], done['reason']), result)
 
+    def test_only_a_pass_counts_after_a_reset_that_the_lab_noted(self):
+        recipe = dict(name='editor.undo', interactions=['editor.undo'], checks=[], timeout=1)
+        noted = 'the graphics chip was reset at 2026-12-31 06:46Z (program: krfb)'
+        for red in (False, True):
+            for answer, wanted in (((PASSED, 'seen'), (PASSED, 'seen')),
+                                   ((FAILED, 'no window'), (COULDNT_RUN, noted + '; without that it would be failed: no window')),
+                                   ((COULDNT_RUN, 'no picture'), (COULDNT_RUN, noted + '; without that it would be couldnt-run: no picture'))):
+                place = mock.Mock()
+                place.session.return_value = contextlib.nullcontext(([], {}))
+                self.run_.plan.update(catalog='c')
+                with mock.patch.object(suite.guard, 'noted_reset', return_value=noted), mock.patch.object(suite.results, 'verdict', return_value=answer), \
+                        mock.patch.object(suite.results, 'known_issue', return_value=None):
+                    done = suite.attempt(self.run_, dict(recipe, red=red), place, mock.Mock())
+                self.assertEqual((done['result'], done['reason']), wanted)
+
+    def test_a_result_stays_as_it_is_without_a_reset(self):
+        place = mock.Mock()
+        place.session.return_value = contextlib.nullcontext(([], {}))
+        self.run_.plan.update(catalog='c')
+        with mock.patch.object(suite.guard, 'noted_reset', return_value=None), mock.patch.object(suite.results, 'verdict', return_value=(FAILED, 'no window')), \
+                mock.patch.object(suite.results, 'known_issue', return_value=None):
+            done = suite.attempt(self.run_, dict(name='editor.undo', interactions=[], checks=[], timeout=1), place, mock.Mock())
+        self.assertEqual((done['result'], done['reason']), (FAILED, 'no window'))
+
     def test_a_run_can_give_others_a_turn(self):
         good = (PASSED, 'x')
         self.assertEqual(self.execute({'a.one': good}, most=1), (75, ['a.one']))

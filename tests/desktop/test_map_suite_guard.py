@@ -88,6 +88,28 @@ class TheOnlyGuest(unittest.TestCase):
                                              'the virtual machine here has to stay the only one; started', 'started'])
 
 
+class AResetThatTheLabNoted(unittest.TestCase):
+    """Three desktops, 2026-12-31: their picture was gone after resets of lab69's graphics chip, and 37 results counted against put.gd (lab #117)."""
+    def said(self, text=None):
+        noted = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'resets'
+        if text is not None:
+            noted.write_text(text)
+        with mock.patch.object(guard, 'NOTED', noted), mock.patch.object(guard.time, 'sleep') as self.wait:
+            return guard.noted_reset()
+
+    def test_the_newest_one_is_named_with_its_time_and_program(self):
+        self.assertEqual(self.said('1798699586 labwc\n1798699591 krfb\n'), 'the graphics chip was reset at 2026-12-31 06:46Z (program: krfb)')
+        self.wait.assert_called_once_with(guard.NOTED_WITHIN)     # one from just now is not in the file yet
+
+    def test_without_a_reset_there_is_nothing_to_say(self):
+        self.assertIsNone(self.said(''))
+        self.assertIsNone(self.said('17986'))     # still being written
+
+    def test_where_nobody_notes_them_nothing_changes_and_nobody_waits(self):
+        self.assertIsNone(self.said())
+        self.wait.assert_not_called()
+
+
 class AfterAGraphicsReset(unittest.TestCase):
     """Debian, 2026-12-22: Plasma drew put.gd's window black after a reset of the graphics chip, until KWin was started again (#3475)."""
     LINE = '1798000000.125000 desktop kwin_wayland[7]: A graphics reset attributable to the current GL context occurred.\n'
