@@ -3800,7 +3800,15 @@ def uploading_icon(ctx):
     ctx.expect(levels[1] > levels[0], 'the green climbs')
     ctx.call('operation.cancel', {'id': ctx._tray_uploads[0]})
     box = _moved(ctx, box)
-    ctx.wait(lambda: _look(ctx, box).share('plain') > .95, 'the icon is plain again after the upload', timeout=15)
+    try:
+        ctx.wait(lambda: _look(ctx, box).share('plain') > .95, 'the icon is plain again after the upload', timeout=15)
+    except RecipeFailed as error:
+        if not isinstance(error, Stopped):
+            with beside_the_failure(ctx, 'what became of the upload'):
+                op = ctx.call('operation.inspect', {'id': ctx._tray_uploads[0]})
+                ctx.note('the cancelled upload is %s; its parts: %s; the icon: %s' % (op.get('state'), json.dumps(
+                    [[i.get('uploadStatus'), i.get('uploadProgress')] for i in op.get('items', [])]), json.dumps(_look(ctx, box).colours())))
+        raise
     _look(ctx, box, 'after')
     _frame(ctx, 'after')
 
