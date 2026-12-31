@@ -12,7 +12,7 @@ from . import in_turn, tray
 
 GONE = 'the shortcut for an area closes the menu first: the picture shows what lay behind it'
 KEPT = 'the shortcut for the desktop leaves the menu open: it is in the picture'
-# Cinnamon and Budgie own their popups (#3884, #3922, #4443).
+# The desktops of stays_open() own their popups (#3884, #3922, #4443).
 ASKS = "the menu stays open, and put.gd's message on the screen asks to close it and try again"
 AGAIN = 'with the menu closed, the same shortcut selects an area: the picture shows what lies there'
 MESSAGE = 'Close it, then try again.'
@@ -52,8 +52,8 @@ def needs_shortcut(ctx, action):
 
 
 def stays_open(ctx):
-    """No program can close the tray menu on this desktop."""
-    return 'cinnamon' in ctx.desktop or ctx.desktop in ('fedora-budgie-wayland', 'ubuntu-budgie-x11')
+    """This desktop draws the tray menu itself and keeps it open when the area shortcut is pressed. put.gd then asks to close it."""
+    return 'cinnamon' in ctx.desktop or ctx.desktop in ('fedora-budgie-wayland', 'ubuntu-budgie-x11', 'ubuntu-gnome-x11', 'kubuntu-kde-x11')
 
 
 def _begin(ctx):
@@ -98,7 +98,8 @@ def _press(ctx, action):
 @in_turn.check
 def closes_tray_menu(ctx):
     """Over the open menu the area shortcut starts a selection without it, and the desktop shortcut takes a picture with it.
-    Cinnamon and Budgie keep their menu open: there put.gd asks to close it, and the area shortcut works after that."""
+    Cinnamon, Budgie, and GNOME and Plasma on X11 keep their menu open: there put.gd asks to close it, and the area shortcut works
+    after that."""
     _begin(ctx)
     for action in ('region', 'desktop'):
         needs_shortcut(ctx, action)
