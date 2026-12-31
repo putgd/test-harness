@@ -223,7 +223,7 @@ class BudgieBuffers(unittest.TestCase):
             grim.assert_called_once_with('one')
 
     @staticmethod
-    def requests(app_id='putgd-ui', title='put.gd'):
+    def requests(app_id='putgd-ui', title='put.gd', pool=16000, buffer=(0, 80, 50, 320, 1)):
         from tools.lab.wayland_toplevels import message, encode_string
         from struct import pack
         def bind(name, obj):
@@ -232,7 +232,7 @@ class BudgieBuffers(unittest.TestCase):
             message(1, 1, pack('<I', 2)), bind('wl_compositor', 3), bind('xdg_wm_base', 4), bind('wl_shm', 5),
             message(3, 0, pack('<I', 6)), message(4, 2, pack('<II', 7, 6)), message(7, 1, pack('<I', 8)),
             message(8, 2, encode_string(title)), message(8, 3, encode_string(app_id)),
-            message(5, 0, pack('<II', 9, 80 * 50 * 4)), message(9, 0, pack('<6I', 10, 0, 80, 50, 320, 1)),
+            message(5, 0, pack('<II', 9, pool)), message(9, 0, pack('<6I', 10, *buffer)),
             message(9, 1), message(6, 1, pack('<3I', 10, 0, 0))))
 
     @staticmethod
@@ -261,6 +261,24 @@ class BudgieBuffers(unittest.TestCase):
             stream.feed(message(8, 0), [])
             self.assertEqual(list(stream.frames('put.gd')), [])
             stream.feed(message(10, 0), [])
+
+    def test_filled_rows_and_pages_are_no_part_of_the_picture(self):
+        """Qt on Fedora 44 fills each row up to 256 bytes and the whole buffer up to a memory page."""
+        from tools.lab.wayland_toplevels import message
+        from tools.lab.surface_driver.wayland_buffers import Submissions
+        def shown(pool, stride, offset=0):
+            stream = Submissions()
+            with self.image() as image:
+                image.write((b'x' * 320 + b'-' * (stride - 320)) * 50 + b'-' * (pool - stride * 50))
+                stream.feed(self.requests(pool=pool, buffer=(offset, 80, 50, stride, 1)) + message(6, 6), [image.fileno()])
+                return next(stream.frames('put.gd'))
+        for pool, stride in ((16000, 320), (16384, 320), (25600, 512), (28672, 512)):
+            with self.subTest(pool=pool, stride=stride):
+                self.assertEqual(shown(pool, stride), (80, 50, b'x' * 16000))
+        # Room for something else beside the picture: which part is shown is not known.
+        for wrong in ((20480, 320), (16100, 320), (32768, 512), (28800, 576), (16384, 320, 64)):
+            with self.subTest(wrong=wrong):
+                self.assertIsNone(shown(*wrong))
 
     def test_no_old_pixels_after_an_unsupported_commit(self):
         from struct import pack

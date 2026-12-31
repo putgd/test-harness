@@ -40,6 +40,41 @@ def annotated():
     return image
 
 
+class SettledPattern(unittest.TestCase):
+    RECT = (40, 30, 80, 40)
+
+    def screen(self, edge=191):
+        image = Image.new('RGB', (200, 100), (255, 0, 255))
+        for number, color in enumerate(((191, 191, 191), (191, 191, 0), (0, 191, 191), (0, 191, 0), (191, 0, 0), (0, 0, 191), (9, 9, 9), (99, 9, 9))):
+            image.paste(color, (40 + number * 10, 30, 50 + number * 10, 70))
+        image.paste((191, edge, 191), (40, 30, 41, 70))
+        return image
+
+    def settled(self, before, now):
+        ctx = SimpleNamespace(target=SimpleNamespace(capture_image=lambda: now), note=Mock())
+        return outcomes._settled(ctx, SimpleNamespace(rect=self.RECT), before)
+
+    def test_the_last_step_of_the_opening_gives_way_to_the_screen_of_now(self):
+        now = self.screen()
+        self.assertIs(self.settled(self.screen(edge=183), now), now)
+
+    def test_a_screen_that_shows_anything_else_is_no_reference(self):
+        left_over = self.screen()
+        left_over.paste((255, 255, 255), (60, 40, 62, 42))      # put.gd's own drawing, still on the screen
+        beside = self.screen()
+        beside.paste((0, 0, 0), (0, 0, 5, 5))
+        for name, now in (('inside', left_over), ('beside', beside), ('size', Image.new('RGB', (100, 100)))):
+            with self.subTest(name):
+                self.assertIsNone(self.settled(self.screen(), now))
+
+    def test_a_capture_must_be_the_screen_pixel_by_pixel(self):
+        rect, screen = (40, 30, 90, 60), self.screen()
+        ctx = SimpleNamespace(target=SimpleNamespace(capture_image=lambda: screen), note=Mock())
+        shows = lambda actual: outcomes.shows_pattern(ctx, actual, SimpleNamespace(rect=self.RECT), self.screen(edge=183), rect)
+        self.assertTrue(shows(screen.crop(rect)))
+        self.assertFalse(shows(self.screen(edge=190).crop(rect)))       # neither the first picture nor the screen of now
+
+
 class FileManagerUpload(unittest.TestCase):
     TSV = ('level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
            '5\t1\t1\t1\t{line}\t1\t40\t200\t100\t20\t96\tUpload\n'

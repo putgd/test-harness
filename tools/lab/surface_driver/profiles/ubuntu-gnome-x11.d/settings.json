@@ -29,6 +29,10 @@
     "settings_effects.capture_link_format": {
       "linkFormat": {"page": "Save & share", "role": "combo box", "label": "Link format",
                      "names": ["Link format", "Plain link", "Markdown", "HTML"]}
+    },
+    "pick_ruler.pick_color_format": {
+      "colorPickerFormat": {"page": "Capture", "role": "combo box", "label": "Color picker format",
+                            "names": ["Color picker format", "#RRGGBB", "rgb(r, g, b)", "hsl(h, s%, l%)"]}
     }
   }
 }

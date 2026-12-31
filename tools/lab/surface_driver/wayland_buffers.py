@@ -96,10 +96,11 @@ class Submissions:
         elif kind == 'wl_shm_pool' and op == 0:
             buf, offset, w, h, stride, fmt = struct.unpack('<6I', r.data)
             self.kinds[buf] = 'wl_buffer'
-            # wl_shm ARGB8888 / XRGB8888, one untransformed image. Fedora 44's Qt fills each row up to 256 bytes.
-            pixels = self.pools[obj]
+            # wl_shm ARGB8888 / XRGB8888, one untransformed image. Fedora 44's Qt fills each row up to 256 bytes
+            # and the whole pool up to a memory page.
+            pixels, used = self.pools[obj], stride * h
             if (pixels and offset == 0 and w * 4 <= stride < w * 4 + 256
-                    and fmt in (0, 1) and len(pixels) == stride * h):
+                    and fmt in (0, 1) and len(pixels) in (used, -(-used // mmap.PAGESIZE) * mmap.PAGESIZE)):
                 self.buffers[buf] = (pixels, w, h, stride)
         elif kind == 'wl_shm_pool' and op == 2 and self.pools[obj] is not None:
             raise ValueError('resized Qt pool')
@@ -144,7 +145,7 @@ class Submissions:
                 surface['frame'] = None
                 if pending and surface.get('app_id') == self.app_id:
                     pixels, w, h, stride = pending
-                    kept = pixels[:]
+                    kept = pixels[:stride * h]
                     if stride != w * 4:
                         kept = b''.join(kept[row:row + w * 4] for row in range(0, stride * h, stride))
                     surface['frame'] = (w, h, kept)
