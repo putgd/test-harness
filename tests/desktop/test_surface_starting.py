@@ -100,23 +100,25 @@ class Clicked(unittest.TestCase):
         self.run_it(('acquiring', 'queued'), same=lambda link: links.append(link) or True)
         self.assertEqual(links, ['http://127.0.0.1/new0'])
         self.start.clicked.assert_called_once_with()
-        self.start.let_go.assert_called_once_with(waits=True)
+        self.start.let_go.assert_called_once_with(True)
         self.assertTrue(self.found[0]['and_waited'])
 
     def test_a_forgotten_click_fails(self):
         with self.assertRaisesRegex(RecipeFailed, ARRIVES):
             self.run_it()
-        self.start.let_go.assert_called_once_with(waits=False)
+        self.start.let_go.assert_called_once_with(False)
         self.assertFalse(self.found[0]['taken_while_put_gd_started'])
 
     def test_an_upload_that_fails_at_once_is_a_failure_of_put_gd(self):
         with self.assertRaisesRegex(RecipeFailed, ARRIVES):
             self.run_it(('failed', 'failed'))
         self.assertLess(self.ctx.calls.count('operation.inspect'), 3)       # it doesn't wait for a failed upload
+        self.start.let_go.assert_called_once_with(False)
 
     def test_an_upload_that_does_not_wait_proves_nothing(self):
-        with self.assertRaisesRegex(RecipeBlocked, 'not starting any more'):
-            self.run_it(('uploading', 'uploading'))
+        for becomes in ('uploading', 'uploading'), ('completed', 'completed'):
+            with self.subTest(becomes), self.assertRaisesRegex(RecipeBlocked, 'not starting any more'):
+                self.run_it(becomes)
 
     def test_other_bytes_fail(self):
         with self.assertRaisesRegex(RecipeFailed, RIGHT):
@@ -219,7 +221,6 @@ class Holder(unittest.TestCase):
 
     def hold(self, seconds, start=None):
         start = start or Path('/proc/%d/stat' % self.service.pid).read_text().rsplit(') ', 1)[1].split()[19]
-        (self.folder / 'launched').touch()
         holder = subprocess.Popen([sys.executable, '-c', starting.HOLDER, str(self.service.pid), start, str(self.folder), str(seconds)],
                                   stderr=subprocess.DEVNULL)
         self.addCleanup(holder.wait)
@@ -264,10 +265,16 @@ class Holder(unittest.TestCase):
     def test_nothing_was_held(self):
         self.assertEqual(self.goes_on(), {'held': False})
 
+    def test_a_service_that_ended_leaves_nothing_to_wait_for(self):
+        self.service.kill()
+        self.service.wait()
+        self.assertNotEqual(self.hold(30, start='1').wait(10), 0)
+        self.assertEqual(self.goes_on(), {'held': False})
+
     def test_another_process_with_the_same_number_is_left_alone(self):
         self.assertNotEqual(self.hold(30, start='1').wait(10), 0)
         self.assertFalse((self.folder / 'held').exists())
-        self.assertEqual(self.state(), 'S')
+        self.assertEqual((self.state(), self.goes_on()), ('S', {'held': False}))
 
     def test_the_first_program_is_one(self):
         compile(starting.HOLD.replace('NAME', repr(':1.5')).replace('FOLDER', repr('/r/held')).replace('SECONDS', repr('40')), 'hold', 'exec')

@@ -18,9 +18,10 @@ from .settings_effects import _files, _script
 
 # put.gd's question to the keyring ends unanswered after 25 seconds (GLib's limit), and it asks about three seconds after its start.
 HELD, IN_TIME = 40, 22
-ENDED = ('completed', 'cancelled', 'failed', 'partial', 'interrupted')
+FAILED = ('cancelled', 'failed', 'partial', 'interrupted')
 
 # A program of its own holds the service and lets it go on, whatever happens to the check: when it is told to, or when its time is over.
+# It says that it runs before it looks whether it was told to end; GOES_ON does the reverse. So one of the two always knows of the other.
 HOLDER = '''import json,os,signal,sys,time
 from pathlib import Path
 pid,start,folder,seconds=int(sys.argv[1]),sys.argv[2],Path(sys.argv[3]),float(sys.argv[4])
@@ -29,21 +30,24 @@ def state():
  except OSError:return None
  return fields[0] if fields[19]==start else None
 signal.signal(signal.SIGTERM,lambda *_:sys.exit())
-fd,until,held=os.pidfd_open(pid),time.monotonic()+seconds,False
+fd,until,held,stops=os.pidfd_open(pid),time.monotonic()+seconds,False,False
 if state() is None:sys.exit('the keyring service has ended')
 try:
- signal.pidfd_send_signal(fd,signal.SIGSTOP)
+ (folder/'launched').touch()
+ if not (folder/'go').exists():
+  stops=True
+  signal.pidfd_send_signal(fd,signal.SIGSTOP)
  while not (folder/'go').exists() and time.monotonic()<until:
   if not held and state()=='T':
    held=True;(folder/'held').touch()
   time.sleep(.02)
  held=held and state()=='T' and time.monotonic()<until
 finally:
- try:signal.pidfd_send_signal(fd,signal.SIGCONT)
+ try:stops and signal.pidfd_send_signal(fd,signal.SIGCONT)
  except ProcessLookupError:pass
  (folder/'part').write_text(json.dumps(dict(held=held)));(folder/'part').rename(folder/'ended')
 '''
-# The service by the name that put.gd asks. Only a gnome-keyring-daemon of this user: the login was made with one.
+# The service by the name that put.gd asks. Only a keyring service of this user, by the names that lab_keyring.py knows.
 HOLD = '''import os,subprocess,sys,time
 from pathlib import Path
 from gi.repository import Gio,GLib
@@ -53,8 +57,7 @@ ask=lambda method,name,kind:bus.call_sync('org.freedesktop.DBus','/org/freedeskt
 pid=ask('GetConnectionUnixProcessID',ask('GetNameOwner',NAME,'(s)'),'(u)')
 proc,folder=Path('/proc/%d'%pid),Path(FOLDER)
 start=(proc/'stat').read_text().rsplit(') ',1)[1].split()[19]
-assert proc.stat().st_uid==os.getuid() and (proc/'comm').read_text().strip()=='gnome-keyring-d'
-(folder/'launched').touch()
+assert proc.stat().st_uid==os.getuid() and (proc/'comm').read_text().strip() in ('gnome-keyring-d','.gnome-keyring-','oo7-daemon')
 subprocess.Popen([sys.executable,str(folder/'holder.py'),str(pid),start,FOLDER,SECONDS],start_new_session=True,
  stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 until=time.monotonic()+5
@@ -132,7 +135,7 @@ def _taken(ctx, before):
     """The upload that put.gd made of what was clicked, and what it does with it; or nothing if it forgot it."""
     new, now = None, {}
     until = time.monotonic() + 6
-    while now.get('phase') != 'queued' and now.get('state') not in ENDED and time.monotonic() < until:
+    while now.get('phase') != 'queued' and now.get('state') not in ('completed', *FAILED) and time.monotonic() < until:
         time.sleep(.2)
         new = next(iter(_known(ctx) - before), None)
         now = history._result(ctx.call('operation.inspect', {'id': new})) if new else {}
@@ -147,7 +150,8 @@ def _then_uploaded(ctx, start, click, same, alter, what):
     start.clicked()
     operation, now = _taken(ctx, before)
     ctx.frame('still-starting')
-    if operation and now['state'] not in ENDED and now['phase'] != 'queued':
+    waits = now.get('phase') == 'queued'
+    if operation and not waits and now['state'] not in FAILED:
         ctx.blocked('put.gd took the upload and did not wait with it (%s), so it was not starting any more' % now['phase'])
     arrives, right = what + ' while put.gd starts is uploaded once it has started', what + ' while put.gd starts is what the server then has'
 
@@ -156,9 +160,9 @@ def _then_uploaded(ctx, start, click, same, alter, what):
                                       if row.get('operationId') == operation and albums.link_of(row)), None), 'the upload has a link')
 
     def arrived():
-        start.let_go(waits=bool(operation))
+        start.let_go(waits)
         ended = history._settle(ctx, operation)['state'] if operation else None
-        in_turn.found(ctx, taken_while_put_gd_started=bool(operation), and_waited=now.get('phase') == 'queued', the_upload=ended)
+        in_turn.found(ctx, taken_while_put_gd_started=bool(operation), and_waited=waits, the_upload=ended)
         ctx.expect(ended == 'completed', arrives)
 
     def cancelled():
