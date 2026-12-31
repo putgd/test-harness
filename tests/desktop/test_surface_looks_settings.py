@@ -211,7 +211,7 @@ class DeafWatcher(unittest.TestCase):
         return scope
 
     def test_the_clipboard_is_read_again_and_again_where_it_cannot_be_watched(self):
-        for desktop in ('fedora-gnome-wayland', 'kubuntu-kde-wayland'):
+        for desktop in ('fedora-gnome-wayland', 'kubuntu-kde-wayland', 'neon-kde-wayland', 'neon-unstable-kde-wayland'):
             scope = self.run_reader(desktop)
             self.assertEqual(scope.launch.call_args.kwargs, {'name': 'clipboard-read-3'})
             scope.stop.assert_called_once_with(scope.launch.return_value)

@@ -202,9 +202,9 @@ def _watch_clipboard(ctx):
 
 @contextlib.contextmanager
 def _read_again_and_again(ctx, turn):
-    """The digest of each text on the clipboard meanwhile, where wl-paste cannot watch it: GNOME, and Kubuntu 26.04 (2026-12-23: not even
-    the list that was on it was heard of). Reading takes the keyboard for a moment on GNOME, so it goes on only while nothing is typed."""
-    if ctx.profile['session'] != 'wayland' or not ('gnome' in ctx.desktop or ctx.desktop.startswith('kubuntu')):
+    """The digest of each text on the clipboard meanwhile, where wl-paste cannot watch it: GNOME, Kubuntu 26.04 (2026-12-23), and
+    KDE neon (2026-12-31: not even the list that was on it was heard of). Reading takes the keyboard for a moment on GNOME, so it goes on only while nothing is typed."""
+    if ctx.profile['session'] != 'wayland' or not ('gnome' in ctx.desktop or ctx.desktop.startswith(('kubuntu', 'neon'))):
         yield
         return
     scope, reader = ctx._fixture_manager.scope, shlex.join(ctx._clipboard_reader()[0])
