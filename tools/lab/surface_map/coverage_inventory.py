@@ -182,10 +182,15 @@ SOURCE_UI_FEATURES = [
 def load_desktops(lab_path: Path | None) -> tuple[list[str], dict[str, dict]]:
     """Return sorted check profile IDs and any unpublished lab desktop aliases.
 
-    If --lab is given, use its desktop list directly; otherwise read ../lab/lab.json
-    when present or fall back to suite_plan.desktops().
+    If --lab is given, require it to exist and use its desktop list; otherwise read
+    ../lab/lab.json when present or fall back to suite_plan.desktops().
     """
-    path = lab_path if (lab_path and lab_path.is_file()) else (suite_plan.LAB if suite_plan.LAB.is_file() else None)
+    if lab_path is not None:
+        if not lab_path.is_file():
+            raise FileNotFoundError(f'lab.json not found: {lab_path}')
+        path: Path | None = lab_path
+    else:
+        path = suite_plan.LAB if suite_plan.LAB.is_file() else None
     if path is not None:
         lab = json.loads(path.read_text(encoding='utf-8'))
         profiles = {}
@@ -207,8 +212,9 @@ def load_container_results(results_dir: Path) -> dict[tuple[str, str], list[dict
 
     Skips malformed files/rows with a warning, drops passes marked voided, skips unexplained facts
     that agreed.json attributes to our own harness (`ours`) or that match a confirmed failure, and
-    orders events by (build version, timestamp, failed-before-pass) so an older build rerun never
-    hides a newer build's failure.
+    orders events by (build version, confirmed-failure-last, timestamp) so an older build rerun
+    never hides a newer build's failure, a confirmed failure outweighs a pass on the same build,
+    and a later pass on the same build ends an unexplained failure.
     """
     fetched = json.loads((results_dir / 'source.json').read_text(encoding='utf-8'))
     agreements = proven.agreed()
@@ -269,8 +275,9 @@ def load_container_results(results_dir: Path) -> dict[tuple[str, str], list[dict
             'unexplained': True,
         })
     for key in events:
-        # Newer build wins; on the same build a failure outweighs a pass (matching automated.rank).
-        events[key].sort(key=lambda e: (automated.order(e['build']), e['result'] == 'failed', e['at']))
+        # Newer build wins; on the same build a confirmed failure outweighs a pass, while a later
+        # pass on the same build ends an unexplained failure (matching evidence_results.open_failures).
+        events[key].sort(key=lambda e: (automated.order(e['build']), e['result'] == 'failed' and not e['unexplained'], e['at']))
     return events
 
 
@@ -329,7 +336,9 @@ def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None 
     seen_actions: set[str] = set()
     recipes_txt = ''
     if recipes_dir and recipes_dir.is_dir():
-        recipes_txt = '\n'.join(p.read_text(encoding='utf-8', errors='ignore') for p in sorted(recipes_dir.glob('*.py')))
+        recipes_txt = '\n'.join(
+            p.read_text(encoding='utf-8', errors='ignore') for p in sorted(recipes_dir.rglob('*.py'))
+        )
 
     # 1. Config schema actions missing from model.json (counted once even if they also have a tray row)
     schema_path = app_dir / 'schemas/config.schema.json'
@@ -511,12 +520,15 @@ def build_inventory(results_dir: Path, app_dir: Path | None = None, lab_path: Pa
         if all(pair_summaries[(rec, d)]['status'] == 'never_run' for d in recipe_local_desktops[rec])
     ]
 
-    # Map model.json interactions -> checks
+    # Map model.json interactions -> checks (using automated.claims() so single-recipe release
+    # check keys like capture.all-then-edit expand to their declared `on` interactions).
+    model_ids = {i['id'] for i in model['interactions']}
     by_action_local: dict[str, list[str]] = defaultdict(list)
     by_action_nonlocal: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
     for r in recipes:
         loc_d = recipe_local_desktops.get(r.name, [])
-        for iid in r.interactions:
+        claimed_iids = sorted((set(r.interactions) | claims.get(r.name, set())) & model_ids)
+        for iid in claimed_iids:
             if loc_d:
                 by_action_local[iid].append(r.name)
             else:
@@ -563,9 +575,9 @@ def build_inventory(results_dir: Path, app_dir: Path | None = None, lab_path: Pa
             'reason': reason,
         })
 
-    # Unmodelled features from put.gd-desktop source
-    recipes_dir = ROOT / 'tools/lab/surface_driver/recipes'
-    unmodelled = scan_unmodelled_source(app_dir, model, recipes_dir) if app_dir else {}
+    # Unmodelled features from put.gd-desktop source (scan all surface_driver Python modules)
+    driver_dir = ROOT / 'tools/lab/surface_driver'
+    unmodelled = scan_unmodelled_source(app_dir, model, driver_dir) if app_dir else {}
     unmodelled_counts = {k: len(v) for k, v in unmodelled.items()}
     unmodelled_feasible = sum(1 for grp in unmodelled.values() for f in grp if f['container_feasible'])
     unmodelled_infeasible = sum(1 for grp in unmodelled.values() for f in grp if not f['container_feasible'])

@@ -58,6 +58,9 @@ class CoverageInventoryTests(unittest.TestCase):
                     # Voided pass must be dropped
                     {'recipe': 'a.voided', 'desktop': 'mint-cinnamon-x11', 'placement': 'container',
                      'result': 'passed', 'build': 'v26.1230.100-nightly', 'at': '2026-12-30T03:00:00Z'},
+                    # Unexplained failure on build 100 at 02:00, ended by a later pass on build 100 at 03:00
+                    {'recipe': 'a.recovered', 'desktop': 'mint-cinnamon-x11', 'placement': 'container',
+                     'result': 'passed', 'build': 'v26.1230.100-nightly', 'at': '2026-12-30T03:00:00Z'},
                 ],
                 'unexplained': [
                     # Fact without a desktop is ignored
@@ -65,6 +68,8 @@ class CoverageInventoryTests(unittest.TestCase):
                      'build': 'v26.1230.100-nightly', 'at': '2026-12-30T02:00:00Z'},
                     # Genuine unexplained failure
                     {'recipe': 'a.two', 'desktop': 'mint-cinnamon-x11', 'placement': 'container',
+                     'build': 'v26.1230.100-nightly', 'at': '2026-12-30T02:00:00Z'},
+                    {'recipe': 'a.recovered', 'desktop': 'mint-cinnamon-x11', 'placement': 'container',
                      'build': 'v26.1230.100-nightly', 'at': '2026-12-30T02:00:00Z'},
                     # Fact agreed as our harness fault (`ours`) must not override earlier pass
                     {'recipe': 'a.one', 'desktop': 'mint-cinnamon-x11', 'placement': 'container',
@@ -105,6 +110,8 @@ class CoverageInventoryTests(unittest.TestCase):
             bisect_summary = ci.summarize_pair(events[('a.bisect', 'mint-cinnamon-x11')])
             self.assertEqual(bisect_summary['status'], 'failed_confirmed')
             self.assertEqual(bisect_summary['last_real']['issue'], 999)
+            # a.recovered: later pass on same build ends an unexplained failure
+            self.assertEqual(ci.summarize_pair(events[('a.recovered', 'mint-cinnamon-x11')])['status'], 'passed')
             # voided pass dropped
             self.assertEqual(events.get(('a.voided', 'mint-cinnamon-x11'), []), [])
 
@@ -201,6 +208,14 @@ class CoverageInventoryTests(unittest.TestCase):
             self.assertIn('# put.gd Coverage Inventory', md)
             self.assertIn('## Per-desktop breakdown', md)
             self.assertIn('## Unified table', md)
+            # Single-recipe release check keys (capture.all-then-edit -> tray.capture_then_edit)
+            # credit their `on` interactions as locally covered.
+            missing_ids = {r['feature'] for r in inv['model_features_without_local_check']}
+            self.assertNotIn('dialog.editor-save-copy', missing_ids)
+            self.assertNotIn('dialog.portal', missing_ids)
+            # Missing --lab path fails loudly instead of falling back silently.
+            with self.assertRaises(FileNotFoundError):
+                ci.load_desktops(Path(tmp) / 'does-not-exist.json')
 
 
 if __name__ == '__main__':
