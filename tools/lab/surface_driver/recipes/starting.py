@@ -77,19 +77,20 @@ def _starts(ctx, scope, service):
         yield let_go
 
 
+def _known(ctx):
+    """Every upload that put.gd knows. History lists one only when there is something to show of it."""
+    return {operation['id'] for operation in ctx.call('operation.recent')['operations']}
+
+
 def _taken(ctx, before):
-    """The upload that put.gd made of what was clicked and what it does with it; or nothing if it forgot it."""
-    row = phase = None
+    """The upload that put.gd made of what was clicked, and what it does with it; or nothing if it forgot it."""
+    new = phase = None
     until = time.monotonic() + 6
     while phase != 'queued' and time.monotonic() < until:
-        row = next((r for r in ctx.call('history.list', {'limit': 50})['records'] if r.get('operationId') not in before), None)
-        phase = row and history._result(ctx.call('operation.inspect', {'id': row['operationId']})).get('phase')
         time.sleep(.2)
-    return row and row['operationId'], phase
-
-
-def _known(ctx):
-    return {row.get('operationId') for row in ctx.call('history.list', {'limit': 50})['records']}
+        new = next(iter(_known(ctx) - before), None)
+        phase = new and history._result(ctx.call('operation.inspect', {'id': new})).get('phase')
+    return new, phase
 
 
 def _then_uploaded(ctx, before, let_go, same, shows):
