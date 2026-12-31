@@ -9,6 +9,7 @@ Commands arrive as JSON lines on a FIFO; reports leave as JSON lines on standard
 import json
 import os
 import sys
+import time
 
 LABWC = __name__ == '__main__' and sys.argv[4:] == ['labwc']
 if LABWC:
@@ -45,6 +46,10 @@ def stays_behind():
     return any(name in desktop for name in ('GNOME', 'Budgie', 'KDE')) and 'Wayland' in type(Gdk.Display.get_default()).__name__
 
 
+def hyprland():
+    return 'Hyprland' in os.environ.get('XDG_CURRENT_DESKTOP', '')
+
+
 def bring_up(window):
     if stays_behind():
         window.hide()
@@ -69,7 +74,7 @@ class Page:
         self.content, self.serial = {'lines': []}, 0
         display = Gdk.Display.get_default()
         self.monitor = display.get_monitor(0)
-        self.beside = False
+        self.beside, self.goal, self.draws = False, None, 0
         self.window.fullscreen_on_monitor(display.get_default_screen(), 0)
         self.window.show_all()
         self.window.present()
@@ -82,7 +87,9 @@ class Page:
                 self.beside = False
                 self.window.fullscreen_on_monitor(Gdk.Display.get_default().get_default_screen(), 0)
             self.area.queue_draw()
+            self.reach(command['ask'], front=False)
         elif command['do'] == 'beside panel':
+            self.goal = None
             self.beside, self.serial = True, self.serial + 1
             # GNOME doesn't maximize a window that is still full screen: it kept its full height and slid down below the panel
             # (Fedora and Ubuntu, 2026-12-23, runs 5786 and fc21). Shown anew, it is maximized from its first moment.
@@ -93,22 +100,62 @@ class Page:
             self.window.present()
             self.area.queue_draw()
         elif command['do'] == 'raise':
-            bring_up(self.window)
-            if 'Hyprland' in os.environ.get('XDG_CURRENT_DESKTOP', ''):
-                GLib.timeout_add(1500, self.still_behind)
-
-    def still_behind(self):
-        """Omarchy gives the whole screen to a window that is new, and a page behind it doesn't come back by asking: then it comes as a new one.
-        So does a page that is in front but no longer full screen, which it isn't after put.gd's window opened beside it."""
-        box = self.monitor.get_geometry()
-        if not self.window.is_active() or (self.area.get_allocated_width(), self.area.get_allocated_height()) != (box.width, box.height):
-            self.window.hide()
-            self.window.show()
-            self.window.fullscreen_on_monitor(Gdk.Display.get_default().get_default_screen(), 0)
+            drawn = self.anew() if stays_behind() else None
             self.window.present()
-        return False
+            # Only Hyprland is known to leave a page behind that asked to come to the front.
+            self.reach(command['ask'], front=hyprland(), drawn=drawn)
+
+    def wide(self):
+        if self.beside:
+            self.window.maximize()
+        else:
+            self.window.fullscreen_on_monitor(Gdk.Display.get_default().get_default_screen(), 0)
+
+    def anew(self):
+        """Take the window off the screen and show it as a new one. Until it is drawn again GTK tells the size that the old one had:
+        this is how often the page was drawn before."""
+        self.window.hide()
+        self.wide()
+        self.window.show()
+        return self.draws
+
+    PATIENCE = .6, 1.5      # seconds: before the page asks for the whole screen for the first time, and between two times
+    GIVES_UP = 10
+
+    def reach(self, ask, front, drawn=None):
+        """Look ten times a second whether the page has the whole monitor, and with FRONT whether it is also the active window. It asks again
+        until it has: another window that opens beside it takes the whole screen from it, at any moment (Omarchy, 2026-12-31). Then it tells
+        the driver, which goes on only now, and asks no more: the next window beside it is one that the check opens."""
+        now = time.monotonic()
+        self.goal = goal = dict(ask=ask, front=front, drawn=drawn, good=0, asked=now, patience=self.PATIENCE[0], until=now + self.GIVES_UP)
+        GLib.timeout_add(100, self.reached, goal)
+
+    def reached(self, goal):
+        """True as long as GTK has to call this again."""
+        if goal is not self.goal:
+            return False        # a newer command has taken its place
+        box, now = self.monitor.get_geometry(), time.monotonic()
+        there = self.window.get_mapped() and (goal['drawn'] is None or self.draws > goal['drawn'])
+        # Beside the panel it is maximized, and that is all it wants.
+        full = bool(there) and (self.beside or (self.area.get_allocated_width(), self.area.get_allocated_height()) == (box.width, box.height))
+        active = bool(self.window.is_active())
+        goal['good'] = goal['good'] + 1 if full and (active or not goal['front']) else 0
+        if goal['good'] == 2 or now > goal['until']:
+            self.goal = None
+            say(state='there', ask=goal['ask'], active=active, full=full)
+            return False
+        if not goal['good'] and now - goal['asked'] >= goal['patience']:
+            goal.update(asked=now, patience=self.PATIENCE[1])
+            if hyprland():
+                # Omarchy gives the whole screen to a window that is new, and a page behind it doesn't come back by asking.
+                goal['drawn'] = self.anew()
+            else:
+                self.wide()
+            self.window.present()
+        return True
 
     def draw(self, area, cr):
+        self.draws += 1
         box, scale = self.monitor.get_geometry(), area.get_scale_factor()
         width, height = area.get_allocated_width(), area.get_allocated_height()
         cr.set_source_rgb(1, 1, 1)

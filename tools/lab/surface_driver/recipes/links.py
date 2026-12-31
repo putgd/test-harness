@@ -66,6 +66,7 @@ def _desktop_forward(ctx):
     """Firefox fills the screen, and GNOME holds an ordinary banner back until nothing does.
 
     The key goes to the desktop itself: no put.gd window is in front that ctx.keys could ask for."""
+    ctx._app_started()
     with input_release(ctx.review, label='a key chord'):
         # Fedora's GNOME has no key for the desktop itself; this one puts the window in front away.
         ctx.target.key(qcodes('Meta+H' if ctx.desktop.startswith('fedora-gnome') else 'Meta+D'))
@@ -107,6 +108,7 @@ def _paste(ctx, behind=False):
     """Paste into Firefox's address line. BEHIND: put.gd's window has the keyboard or lies over Firefox, so Firefox comes to the front first."""
     # From the desktop clipboard: no URL appears in type_text/logs. The keys go to the desktop itself, because Firefox is no
     # window of put.gd that ctx.keys could ask for. Sent through History they stayed in History, and Firefox's page stayed blank.
+    ctx._app_started()
     if behind:
         _firefox_forward(ctx)
     for chord in ('Ctrl+L', 'Ctrl+V', 'Return'):

@@ -77,7 +77,7 @@ class SlowReading(unittest.TestCase):
         ctx.__dict__.update(placement='guest', profile={'session': 'wayland'}, red=False, notes=[], proved=[], _deadline=clock[0] + 720, _recipe_ends=None, note=lambda text: ctx.notes.append(text),
                             target=SimpleNamespace(capture_image=capture, key=lambda codes: None), fixture=mock.Mock(), clear_screen=mock.Mock(), break_here=mock.Mock(),
                             evidence=SimpleNamespace(redactor=SimpleNamespace(text=str)), shell=mock.Mock(),
-                            call=lambda *_: {'shortenerStatus': {shorteners.SHORT: 'available' if state['typed'] else 'locked'}}, state=state, clock=clock)
+                            call=lambda *_: {'shortenerStatus': {shorteners.SHORT: 'available' if state['typed'] else 'locked'}}, state=state, clock=clock, while_starting=contextlib.nullcontext)
         begin = lambda *_: state.update(began=clock[0])
         scope = mock.Mock(root='/r', close=lambda: [], restart=begin)
         patches = [mock.patch('time.monotonic', lambda: clock[0]), mock.patch('time.sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds)),
@@ -214,7 +214,7 @@ class PasswordWindow(unittest.TestCase):
         # Kubuntu, 2026-12-24: a window that asked for the password for Synaptic was open before the check began.
         def blocked(why):
             raise RecipeBlocked(why)
-        ctx = SimpleNamespace(placement='guest', blocked=blocked)      # it has nothing else, so nothing was set up either
+        ctx = SimpleNamespace(placement='guest', blocked=blocked, while_starting=contextlib.nullcontext)      # it has nothing else, so nothing was set up either
         with mock.patch.object(keyring, '_field', return_value=self.BOX), self.assertRaisesRegex(RecipeBlocked, 'another window'):
             keyring.asked_at_startup(ctx)
 
@@ -663,7 +663,7 @@ class ChecksJob(unittest.TestCase):
 
     def test_shared_lock_helpers_and_password_prompt_remain_guest_only(self):
         self.run.blocked = mock.Mock(side_effect=RecipeBlocked('guest only'))
-        self.run.fixture = mock.Mock()
+        self.run.fixture, self.run.while_starting = mock.Mock(), contextlib.nullcontext
         for function in (keyring.lock, keyring.unlock):
             self.assertRaises(RecipeBlocked, function, self.run, None)
         self.assertRaises(RecipeBlocked, keyring.asked_at_startup, self.run)

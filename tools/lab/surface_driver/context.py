@@ -9,9 +9,9 @@ import shlex
 import sys
 import time
 from tools.lab import lab
-from .api import Context, DriverFailed, Frame, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
+from .api import Context, DriverFailed, Frame, GuestUnreachable, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
 from .catalog import Catalog, compare, image_modules
-from .critical import armed, critical, entry
+from .critical import armed, critical, entry, inside as critical_inside
 from .profiles import merge, settings_alias
 from .target import input_release, probe_limits, qcodes
 from .receipts import Evidence
@@ -23,6 +23,11 @@ CLEANUP_TIMEOUT_CAP = 600
 DOUBLE_CLICK_SECONDS = .4
 # How long a check of the map suite asks again while put.gd is still starting, and what is worth a remark.
 STARTING_SECONDS, STARTING_LONG = 60, 20
+# How long a window may take to come to rest before it is read or clicked, the time between two looks at it, and how old the
+# earlier one of the two may be.
+SETTLE_SECONDS, SETTLE_INTERVAL, SETTLE_FRESH = 5, .1, 1
+# The place of a window and the size that its program gives it don't fit together, as while it opens or moves over for another one.
+MISMATCH = re.compile(r'compositor window for .* \(0 matches\); compositor has for pid \d+: ')
 DISPLAY_READ_FAILED = 'the display could not be read'
 RECORDING_CLEANUP_METHODS = frozenset(('recording.capabilities', 'recording.cancel'))
 
@@ -48,6 +53,8 @@ class DriverContext(Context):
 
     def __init__(self, target, environment, profile, catalog, out):
         self.target, self.environment, self.profile = target, environment, profile
+        if target is not None:
+            target.before_key = self._app_started   # some checks press put.gd's hotkeys without a window to guard
         for key in ('desktop','host','placement','package','destination'):
             setattr(self,key,environment[key])
         # Live destinations are admitted here, before any evidence can exist,
@@ -108,6 +115,8 @@ class DriverContext(Context):
             self.__dict__.pop(kept, None)   # and what else it noted about its own run
         self.profile.update(self._tier1_policy if recipe is None or recipe.name.startswith('outcomes') else self._map_policy)
         self._current_window, self._popup, self._input_head = None, None, 0
+        # What each check asks for itself, before its first input. Setting up the run waits for nothing.
+        self._app_ready, self._while_starting, self._places = recipe is None, False, {}
         self._recording_bar_before = None
         self._history_display_pid = None
         self.frames, self.notes, self.reviews = [], [], []
@@ -216,6 +225,70 @@ class DriverContext(Context):
             if code=='history_io' and not cleanup:
                 self.note('SQLite reported (time, code): '+self._database_codes())
             raise DriverFailed('resident '+method+': '+code)
+
+    @contextlib.contextmanager
+    def while_starting(self):
+        """For a check that acts on purpose while put.gd still starts: the desktop asks for a keyring's password then, and a person can
+        click in put.gd's own windows. No input waits in here."""
+        previous, self._while_starting = getattr(self, '_while_starting', False), True
+        try:
+            yield
+        finally:
+            self._while_starting = previous
+
+    def app_restarts(self):
+        """put.gd ends or starts anew: the next input asks again whether it has finished starting."""
+        self._app_ready = False
+
+    def _app_started(self):
+        """Before the first real input after each start of put.gd: wait until it takes work. For three seconds and longer it refuses
+        every upload with "initializing", also one that is clicked, while it has windows and answers all else. What was clicked then
+        is lost, and the check then waits for nothing (albums.shared_each_way, Ubuntu Budgie, 2026-12-31).
+
+        The question is an upload of a file that isn't there to a destination that isn't there: put.gd looks at its start first and
+        refuses it either way. The refusal gets a line in its Error log, which is taken out again."""
+        if (getattr(self, '_app_ready', True) or getattr(self, '_while_starting', False) or getattr(self, '_press_open', False)
+                or getattr(self, '_held_codes', None) or critical_inside()):
+            return      # a button or key is down, or the deadline is held back (also in all cleaning up): no time to wait
+        socket = getattr(self.target, 'socket', None)
+        if not socket or self.shell('test -S '+shlex.quote(socket))['returncode']:
+            return      # no put.gd runs: nothing to wait for, and asked again at the next input
+        asked = time.monotonic()
+        question = json.dumps({'paths': [self.target.root+'/lab-asks-whether-you-started'], 'profileId': 'lab-asks-whether-you-started'})
+        while True:
+            try:
+                answer = self.cli('upload.files', question, timeout=10)
+            except GuestUnreachable:
+                raise
+            except RecipeBlocked as error:
+                # A check can hold put.gd still on purpose. That is no start, and what the check looks for tells the rest.
+                self._app_ready = True
+                self.note('put.gd did not say whether it has started: '+error.reason[:160])
+                return
+            try:
+                error = json.loads(answer['stdout']).get('error') or {}
+            except (ValueError, AttributeError):
+                self._app_ready = True      # it doesn't answer as put.gd does; what comes next says so better
+                self.note('put.gd gave no readable answer to whether it has started')
+                return
+            if error.get('code') != 'initializing':
+                break
+            if time.monotonic() >= min(self._deadline, asked+STARTING_SECONDS):
+                self._stop_if_over('the wait for put.gd to start')
+                raise RecipeBlocked('put.gd had not finished starting %.0f s after the check wanted to click or type: it still says "initializing"'
+                                    % (time.monotonic()-asked))
+            time.sleep(.2)
+        self._app_ready = True
+        took = time.monotonic()-asked
+        if entry := (error.get('details') or {}).get('errorLogId'):
+            try:
+                self.cli('errors.clear', json.dumps({'ids': [entry]}), timeout=10)
+            except GuestUnreachable:
+                raise
+            except RecipeBlocked as error:      # a put.gd whose database didn't open keeps no Error log and gives no answer
+                self.note('the line of this question stays in the Error log: '+error.reason[:160])
+        if took > 1:
+            self.note('put.gd was still starting: the first input waited %.1f s for it%s' % (took, ', which is unusually long' if took > STARTING_LONG else ''))
 
     def _database_codes(self):
         """For a note only: the failure being reported stays the failure, whatever happens here."""
@@ -458,6 +531,35 @@ class DriverContext(Context):
         return result
 
     def geometry(self, window):
+        """Where WINDOW is, once it stays there: two looks in a row have to agree. One that a step took less than a second ago
+        counts too. While a window opens, or another one opens beside it, its place and size change for a moment (Omarchy, 2026-12-31)."""
+        if window == 'editor.canvas' or getattr(self, '_press_open', False):
+            return self._geometry(window)       # the canvas follows its window; a drag moves what it holds
+        places, until, found, last = self.__dict__.setdefault('_places', {}), time.monotonic()+SETTLE_SECONDS, None, None
+        while True:
+            first = found is None
+            try:
+                found = self._geometry(window)
+            except RecipeBlocked as error:
+                last = places.pop(window, (last,))[0]
+                # A selector's cover has its own wait below.
+                if window in ('region', 'recsel') or not MISMATCH.search(str(error)) or time.monotonic() >= until:
+                    raise
+                time.sleep(SETTLE_INTERVAL)
+                continue
+            now, place = time.monotonic(), [found.get(k) for k in ('pid', 'window_id', 'x', 'y', 'width', 'height')]
+            before, at = places.get(window, (None, 0))
+            last = before or last
+            places[window] = place, now
+            if before == place and (not first or now-at <= SETTLE_FRESH):
+                return found
+            if first:
+                until = now+SETTLE_SECONDS      # the first look can itself have waited for the window
+            elif now >= until:
+                raise RecipeBlocked('the window %r did not come to rest within %d s; it was at %s, then at %s' % (window, SETTLE_SECONDS, last, place))
+            time.sleep(SETTLE_INTERVAL)
+
+    def _geometry(self, window):
         """Live geometry; absent/ambiguous roles raise RecipeBlocked, never {}.
 
         editor.canvas is a live accessible child, not a scaled catalog estimate.
@@ -543,6 +645,8 @@ class DriverContext(Context):
         the check then brought the review window to the front itself and found it there (Fedora, 2026-12-23)."""
         if raise_window and looks_only:
             raise ValueError('a look raises no window')
+        if not looks_only:
+            self._app_started()
         owner = self.profile.get('windows',{}).get(window,{}).get('owner',window)
         if not looks_only:
             self._current_window, self._popup = owner, None
@@ -626,6 +730,8 @@ class DriverContext(Context):
 
     def _guard(self, window=None, point=None, geometry=None, popup=None, raise_window=False, holding=False, looks_only=False):
         self._check_time()
+        if not looks_only and not holding:
+            self._app_started()
         if self._input_poisoned or (self._press_open and not holding):
             raise RecipeBlocked('input release was not confirmed; further input is withheld for this run')
         failure = self.shell_failure(full=False)
@@ -863,6 +969,7 @@ class DriverContext(Context):
         return pid, wid, row['a11y_bus'], row['a11y_path'], row['role'], tuple(row['rect'])
 
     def click(self, control, window, button='left', offset=None, *, expected=None):
+        self._app_started()
         buttons = self.profile.get('windows', {}).get('editor', {}).get('verify_buttons', ())
         editor_button = (window == 'editor' and control in buttons and self.host == 'container'
                          and self.placement == 'native' and self.destination == 'local'
@@ -1068,6 +1175,7 @@ class DriverContext(Context):
         HELD is called at the end of the way, with the button still down."""
         if steps < 1:
             raise ValueError('drag steps must be positive')
+        self._app_started()     # before a window is looked for: its place could be old after the wait
         source = self.geometry(self._current_window) if leaves else None
         head = self._input_head if head is None else head
         w,h = self._dimensions(head)
@@ -1339,6 +1447,8 @@ class DriverContext(Context):
         if not cleanup:
             self._check_time()
         self.evidence.redactor.remember(list(args))
+        if args and args[0] in ('ui.quit', 'update.restart'):
+            self.app_restarts()
         if cleanup:
             with input_release(self.review, label='a resident cleanup command'):
                 if not self.target.physical:
@@ -1550,6 +1660,7 @@ asyncio.run(main())
     def _hover_own(self, query):
         """An entry of a menu that put.gd's own current window has open: the window's guard answers for the point, as it
         does for a click there. The desktop shell's hit-test knows nothing of it."""
+        self._app_started()
         nodes = [n for n in self.accessible(dict(query, visible=True, showing=True)) if n.get('rect') and min(n['rect'][2:]) > 0]
         if len(nodes) != 1:
             raise RecipeBlocked('desktop input control is missing or ambiguous')
@@ -1570,6 +1681,7 @@ asyncio.run(main())
         return node
 
     def _desktop_guard(self, node, point, *, keep_banners=False, gnome_tray=None):
+        self._app_started()
         failure = self.shell_failure(full=False)
         if failure:
             raise RecipeBlocked(failure, issue=814)
@@ -1610,6 +1722,7 @@ asyncio.run(main())
         A node already resolved by an owned query skips the second tree walk:
         the compositor pick below proves that exact node is drawn at the point.
         """
+        self._app_started()     # before the control is looked for: it can move or go meanwhile
         if self._input_poisoned or self._press_open:
             raise RecipeBlocked('input release was not confirmed; further input is withheld for this run')
         # Resolved banner and panel targets must survive the guard without screen clearing.
@@ -1666,6 +1779,7 @@ asyncio.run(main())
         """
         if self.profile.get('notifications',{}).get('actions_available') is False:
             raise RecipeBlocked(self.profile['notifications'].get('reason','notification input unavailable'),issue=670)
+        self._app_started()
         rows = [n for n in self.notifications() if n['id'] == identity and not n.get('closed')]
         if len(rows) != 1:
             raise RecipeBlocked('notification identity is missing, replaced, closed or ambiguous')
@@ -1770,6 +1884,7 @@ asyncio.run(main())
         still drawn there, uncovered; otherwise nothing is sent and the run is blocked. BUTTON
         None only moves the pointer there; WHEEL turns the wheel that many clicks (up when positive).
         """
+        self._app_started()
         if self._input_poisoned or self._press_open:
             raise RecipeBlocked('input release was not confirmed; further input is withheld for this run')
         failure = self.shell_failure(full=False)
@@ -1810,6 +1925,7 @@ asyncio.run(main())
         START and END are pixels of HEAD. END may lie past its edge, on a neighbouring monitor.
         AFTER_KEY is a chord pressed with the pointer already at START, about 0.1 s before the button.
         """
+        self._app_started()
         if self._input_poisoned or self._press_open:
             raise RecipeBlocked('input release was not confirmed; further input is withheld for this run')
         failure = self.shell_failure(full=False)
@@ -1852,6 +1968,7 @@ asyncio.run(main())
         STILL_DRAWN must confirm, on a capture taken just before, that the popup is still showing.
         """
         codes = qcodes(chord)
+        self._app_started()
         if self._input_poisoned or self._press_open or set(codes) & set(self._held_codes):
             raise RecipeBlocked('input release was not confirmed; further input is withheld for this run')
         failure = self.shell_failure(full=False)

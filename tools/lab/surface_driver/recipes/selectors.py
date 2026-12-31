@@ -2220,6 +2220,7 @@ def bar_escape(ctx):
     def escape():
         if ctx.profile.get("session") == "x11":
             # The controls stand outside the window manager there and may not have the keyboard. A person presses the key all the same.
+            ctx._app_started()
             with input_release(ctx.review, label="a key chord"):
                 ctx.target.key(qcodes("Esc"))
             return

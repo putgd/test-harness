@@ -446,6 +446,23 @@ def _leaves_full_screen(ctx, role):
     return True
 
 
+def _borders_rest(ctx, address):
+    """Wait until Hyprland has made this window the active one and the screen is the same in two pictures. It fades the colours of both borders for
+    a while (Omarchy, 2026-12-31), and in a picture from the middle of that both windows would later look like a new tray menu."""
+    last = [None]
+
+    def rests():
+        active = json.loads(ctx.shell('hyprctl -i 0 -j activewindow')['stdout'] or '{}').get('address') == address
+        before, last[0] = last[0], ctx.target.capture_image(0).convert('RGB').tobytes() if active else None
+        return active and before == last[0]
+    try:
+        ctx.wait(rests, 'the window under the pointer is active and the screen stands still', timeout=5, interval=.2)
+    except DriverFailed:
+        raise       # the check is over, or the desktop is gone
+    except RecipeFailed:
+        ctx.note('the window under the pointer did not become the active one, or the screen kept changing')
+
+
 def tray_reachable(ctx, page_rect, paste):
     """The page is full screen, so the panel shows only behind a smaller window that leaves the content alone. The content's place then."""
     if (ctx.profile.get('compositor') or {}).get('kind') == 'gnome-lab-witness':
@@ -469,9 +486,13 @@ def tray_reachable(ctx, page_rect, paste):
             ctx.blocked('the content of the page is not to be seen beside the other window')
         # Hyprland makes the window under the pointer the active one and colours both borders anew. While the tray menu is open the pointer
         # rests beside it, over the right one of the two: active only then, it had the borders taken for the menu (Omarchy, 2026-12-23).
-        right = max((ctx.geometry(role) for role in (paste.role, ctx.text.page.role)), key=lambda box: box['x'])
+        # The pointer alone is not enough: it lay over the right window for five seconds, and the left one stayed active (Omarchy, 2026-12-31).
+        places = {role: ctx.geometry(role) for role in (paste.role, ctx.text.page.role)}
+        role = max(places, key=lambda role: places[role]['x'])
+        right = places[role]
+        ctx.focus(role, raise_window=True)
         ctx.click_drawn(right['x'] + right['width'] // 2, right['y'] + right['height'] - 60, 0, lambda image: True, button=None)
-        time.sleep(.3)
+        _borders_rest(ctx, right['window_id'])
         return place
     if getattr(paste, 'witness', None):
         paste.witness.prepare()

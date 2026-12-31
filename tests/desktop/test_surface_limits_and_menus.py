@@ -170,8 +170,11 @@ class Desktop(Context):
         self.menu, self.stays, self.always, self.saved, self.operations = False, stays, always, None, []
         self.review, self.banner = None, 1      # put.gd's own, from before the check
         self.pointed, self.rested = False, 0    # the pointer is on the tray icon, and for how many looks without a menu
-        self.target, self.asked = SimpleNamespace(key=self.key), []
+        self.target, self.asked, self.waited = SimpleNamespace(key=self.key), [], False
         self.desktop = 'fedora-gnome-wayland'
+
+    def _app_started(self):
+        self.waited = True
 
     def notifications(self):
         return []
@@ -199,6 +202,7 @@ class Desktop(Context):
         self.pointed, self.rested = False, 0
 
     def key(self, codes):
+        assert self.waited, 'nothing can wait for put.gd inside input_release'
         action = 'region' if codes[-1] == '1' else 'desktop'
         self.pointed = self.pointed and action == 'desktop'     # a selector covers the icon
         self.menu = self.menu and (self.stays or not self.always and action == 'desktop')

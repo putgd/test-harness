@@ -105,6 +105,11 @@ def pending():
     return bool(_state.pending) or bool(set(_signal.sigpending()) & set(SIGNALS))
 
 
+def inside():
+    """Whether a section holds the deadline and the signals back now. Nothing in it may wait for long."""
+    return bool(_state.depth)
+
+
 def _record(review, text, error):
     if review is not None:
         try:
@@ -311,6 +316,6 @@ for _value in list(globals().values()):
     for _function in ([_value] if callable(_value) and hasattr(_value, '__code__') else
                       vars(_value).values() if isinstance(_value, type) else ()):
         if (getattr(_function, '__module__', None) == __name__ and hasattr(_function, '__code__')
-                and _function.__name__ not in ('entry', 'pending', 'replaced', '_codes')):
+                and _function.__name__ not in ('entry', 'pending', 'inside', 'replaced', '_codes')):
             _ENTRY.update(_codes(_function.__code__))
 del _value, _function

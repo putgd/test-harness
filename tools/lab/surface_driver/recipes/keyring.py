@@ -769,8 +769,11 @@ def _pod_startup(ctx):
 def asked_at_startup(ctx):
     """put.gd starts while the keyring is locked, as after an automatic login: the desktop's own window asks for the password by itself,
     and once it is typed there, put.gd has the key that it had saved in that keyring."""
-    if getattr(ctx, 'host', None) == 'container':
-        return _pod_startup(ctx)
+    with ctx.while_starting():      # put.gd has finished starting only when the question is answered
+        (_pod_startup if getattr(ctx, 'host', None) == 'container' else _guest_startup)(ctx)
+
+
+def _guest_startup(ctx):
     if ctx.placement != 'guest' or getattr(getattr(ctx, 'target', None), 'physical', None):
         ctx.blocked("only a disposable guest's own keyring is locked")
     from . import shorteners

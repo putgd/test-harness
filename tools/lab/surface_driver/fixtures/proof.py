@@ -5,7 +5,7 @@ import re
 import shlex
 import time
 
-from ..api import RecipeBlocked, RecipeFailed
+from ..api import DriverFailed, RecipeBlocked, RecipeFailed
 from . import labwc_proof
 from .base import Fixture, require_owned_session
 
@@ -63,7 +63,22 @@ def _window(scope, mode):
 def page(scope):
     """``show(lines=...)`` or ``show(png=...)`` returns the content's place on screen once it is drawn."""
     folder, rows, send, witness = _window(scope, 'page')
-    shown = [0]
+    shown, asked = [0], [0]
+
+    def there(**command):
+        """Send COMMAND and wait until the page says that it has the whole monitor: the next step comes only then. It is the lab's own
+        window, so without it the check can't run, and that says nothing about put.gd."""
+        asked[0] += 1
+        send(**command, ask=asked[0])
+        try:
+            said = scope.ctx.wait(lambda: next((r for r in rows('there') if r['ask'] == asked[0]), None), "the lab's page is there", timeout=14)
+        except DriverFailed:
+            raise
+        except RecipeFailed:
+            raise RecipeBlocked("the lab's page did not answer") from None
+        if not said['full']:
+            raise RecipeBlocked("the lab's page did not get the whole first monitor")
+        return said
 
     def show(*, lines=None, png=None, font=None, top=False):
         shown[0] += 1
@@ -73,10 +88,15 @@ def page(scope):
         if png is not None:
             command['image'] = folder + '/shown-%d.png' % shown[0]
             scope.write(command['image'], png)
-        send(**command)
-        drawn = scope.ctx.wait(lambda: next((r for r in rows('drawn') if r['serial'] == shown[0]
-                                             and r['window'] == r['monitor'][2:]), None),
-                               'the page to be drawn over the whole first monitor', timeout=10)
+        there(**command)
+        try:
+            drawn = scope.ctx.wait(lambda: next((r for r in rows('drawn') if r['serial'] == shown[0]
+                                                 and r['window'] == r['monitor'][2:]), None),
+                                   'the page to be drawn over the whole first monitor', timeout=10)
+        except DriverFailed:
+            raise
+        except RecipeFailed:
+            raise RecipeBlocked("the lab's page was not drawn over the whole first monitor") from None
         x, y, w, h = drawn['rect']
         left, top, width, height = drawn['monitor']
         if witness and (left or top or drawn['scale'] != 1 or (width, height) != scope.ctx.target.capture_image(0).size):
@@ -120,7 +140,12 @@ def page(scope):
             raise RecipeBlocked('the page is too small for its content since another window opened')
         return [left + x, top + y, w, h]
 
-    return Fixture(show=show, beside_panel=beside_panel, now=now, up=lambda: send(do='raise'), quit=lambda: send(do='quit'),
+    def up():
+        """The page in front."""
+        if not there(do='raise')['active']:
+            scope.ctx.note("the lab's page has the whole monitor but is not the active window")
+
+    return Fixture(show=show, beside_panel=beside_panel, now=now, up=up, quit=lambda: send(do='quit'),
                    role=ROLES['page'], witness=witness)
 
 
