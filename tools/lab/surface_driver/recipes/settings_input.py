@@ -5,7 +5,7 @@ import shlex
 import time
 
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
-from tools.lab.surface_driver.profiles import settings_alias
+from tools.lab.surface_driver.profiles import settings_alias, settings_input
 from .breaks import write_clipboard
 
 
@@ -36,9 +36,9 @@ def live_geometry(ctx):
         ctx.blocked('Owned Settings window geometry did not become ready; input withheld.', issue=699)
 
 
-def observe(ctx, geometry, *, foreground=False):
+def observe(ctx, geometry, *, foreground=False, options=None):
     key = 'foreground_script' if foreground else 'input_state_script'
-    script = ctx.profile.get('settings', {}).get(key)
+    script = (ctx.profile.get('settings', {}) if options is None else options).get(key)
     if not script:
         ctx.blocked('Settings input requires the profile ' + key + ' witness.')
     reply = ctx.shell('settings_window=' + shlex.quote(str(geometry['window_id'])) + '\n' + script)
@@ -170,7 +170,7 @@ def native_wheel(ctx, geometry, direction, control=''):
 
 def click(ctx, control, *, after_window=None):
     """Resolve each click anew, including scroll/status/disclosure layout changes."""
-    options = ctx.profile.get('settings', {})
+    options = settings_input(ctx, control)
     if not options.get('foreground_script') or control not in options.get('live_controls', {}):
         ctx.note('Resolving native Settings control: ' + control)
         # Qt omits fully clipped controls and the native guard refuses partly
@@ -222,7 +222,7 @@ def click(ctx, control, *, after_window=None):
     if not query:
         ctx.blocked('Settings live control query missing: ' + control)
     geometry = live_geometry(ctx)
-    owner = observe(ctx, geometry, foreground=True)
+    owner = observe(ctx, geometry, foreground=True, options=options)
     ctx.focus('settings')       # a question or a file window that has closed since is still the target of the input otherwise
     top, bottom = options['viewport_insets']
     last = None
@@ -279,7 +279,7 @@ def click(ctx, control, *, after_window=None):
                                                    'rect': [x, y, width, height],
                                                    'viewport': matches[0].get('viewport'),
                                                    'point': point, 'geometry': geometry}, sort_keys=True))
-    observe(ctx, geometry)
+    observe(ctx, geometry, options=options)
     ctx.click_at(*point)
     if after_window:
         def ready():
@@ -290,7 +290,7 @@ def click(ctx, control, *, after_window=None):
         geometry = ctx.wait(ready, 'owned dialog opened by ' + control)
     # The remote pointer can arrive a moment after the click was sent.
     for _ in range(10):
-        witness = observe(ctx, geometry)
+        witness = observe(ctx, geometry, options=options)
         if abs(witness['x'] - point[0]) <= 1 and abs(witness['y'] - point[1]) <= 1:
             break
         time.sleep(.2)

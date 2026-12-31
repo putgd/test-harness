@@ -494,6 +494,37 @@ class SettingsWithoutIds(unittest.TestCase):
         with patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04'):
             self.assertFalse(uses_alias())
 
+    def test_a_drop_down_without_an_entry_of_its_own_is_found_by_the_words_beside_it(self):
+        from tools.lab.surface_driver.profiles import settings_input
+        ctx = self.ctx
+        sharing = {'name': '*', 'role': 'combo box', 'label': 'Sharing', 'under': 'Capture output'}
+
+        def words(control='defaultCaptureSharing'):
+            return settings_input(ctx, control).get('live_controls', {}).get(control)
+
+        self.assertEqual(words(), sharing)
+        self.assertIsNone(words('archiveRoot'))             # a field has a name of its own
+        self.assertIsNone(words('errorLogStep_retry'))      # this recipe has its own entry
+        for change in (patch.object(ctx, 'package', 'appimage'), patch.dict(ctx.profile, desktop='kubuntu-kde-x11'),
+                       patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04')):
+            with change:
+                self.assertIsNone(words())
+
+    def test_both_ways_into_settings_find_such_a_drop_down(self):
+        from tools.lab.surface_driver.recipes import destinations, settings_input
+        ctx = self.ctx
+        ctx.click_at, ctx.scroll, ctx.frame, ctx.focus = Mock(), Mock(), Mock(), Mock()
+        row = {'pid': 7, 'name': 'Automatic', 'role': 'combo box', 'enabled': True, 'rect': [300, 200, 90, 30]}
+        geometry = {'x': 0, 'y': 0, 'width': 800, 'height': 600, 'pid': 7, 'window_id': 9}
+        witness = {'pid': 7, 'active': 9, 'x': 330, 'y': 215}
+        ctx.shell = Mock(return_value={'returncode': 0, 'stdout': json.dumps(witness)})
+        for click in (settings_input.click, destinations._click):
+            with patch.object(settings_input, 'live_geometry', return_value=geometry), patch.object(settings_input.time, 'sleep'), \
+                    patch.object(settings_input, 'controls', return_value=[row]) as controls:
+                click(ctx, 'r2Jurisdiction')
+            self.assertEqual(controls.call_args.args[1]['label'], 'Jurisdiction')
+        self.assertEqual([call.args for call in ctx.click_at.call_args_list], [(330, 215)] * 2)
+
     def test_missing_owner_stops_before_the_walk(self):
         self.ctx._probe = Mock()
         for change in (dict(pid=None), dict(pid=0), dict(window_id=None)):

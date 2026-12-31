@@ -16,6 +16,7 @@ from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from tools.lab.surface_driver.api import RecipeBlocked, recipe
+from tools.lab.surface_driver.profiles import settings_input
 from . import in_turn
 from .breaks import python, settings_not_saved
 from .settings_input import enter_text
@@ -173,7 +174,7 @@ def _wheel(ctx, clicks):
 
 
 def _click(ctx, control, *, window='destinations'):
-    options = ctx.profile.get('settings', {})
+    options = settings_input(ctx, control)
     fixed = control in ('destinationList', 'addS3Destination', 'destinationActions',
                         'makeDefaultDestination', 'reloadDestinationConflict', 'text:Retry saving')
     if window == 'destinations' and ((ctx.profile.get('session') == 'wayland' and not fixed) or
