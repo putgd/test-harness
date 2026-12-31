@@ -1234,14 +1234,33 @@ class Driver(unittest.TestCase):
     def test_a_local_command_can_be_told_to_stop(self):
         """The driver blocks SIGTERM in critical steps; the app it starts must not inherit that."""
         from tools.lab.physical_host import PhysicalHost
-        host = PhysicalHost({'transport': 'local', 'host': '127.0.0.1', 'user': 'x', 'run': '/nonexistent'})
-        previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
-        try:
-            shown = subprocess.run(host.ssh_arguments + [host.endpoint, 'grep SigBlk /proc/self/status'],
-                                   capture_output=True, text=True, check=True).stdout
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
-        self.assertEqual(int(shown.split()[1], 16), 0)
+        look = 'grep -E "Sig(Blk|Ign)" /proc/self/status'
+        commands = ((['exec ' + look], ''), (['exec sh -s'], 'exec ' + look + '\n'),
+                    (['exec sh -s'], 'nohup ' + look + ' < /dev/null 2>/dev/null &\nwait\n'))
+        # Ubuntu 26.04's env. Not a shell script, and exec above: dash itself lifts the block for what it forks.
+        keeps = '#!%s\nimport os, sys\nos.execvp(sys.argv[2], sys.argv[2:])\n' % sys.executable
+        works = '#!%s\nimport os, sys\nos.execv(%r, sys.argv)\n' % (sys.executable, shutil.which('env'))
+        # (env, gnuenv) as they are on this machine, on Ubuntu 26.04, and where neither lifts the block
+        for programs, used in (({}, 'env'), ({'env': keeps, 'gnuenv': works}, 'gnuenv'),
+                               ({'env': keeps, 'gnuenv': keeps}, sys.executable)):
+            with self.subTest(used=used), tempfile.TemporaryDirectory() as folder:
+                for name, text in programs.items():
+                    (Path(folder) / name).write_text(text)
+                    (Path(folder) / name).chmod(0o755)
+                previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM, signal.SIGHUP, signal.SIGALRM])
+                try:
+                    with mock.patch.dict(os.environ, PATH=folder + ':' + os.environ['PATH']):
+                        host = PhysicalHost({'transport': 'local', 'host': '127.0.0.1', 'user': 'x', 'run': '/nonexistent'})
+                        self.assertIn(signal.SIGHUP, signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+                        self.assertEqual(host.ssh_arguments[0], used)
+                        for command, given in commands:
+                            shown = subprocess.run(host.ssh_arguments + [host.endpoint, *command], input=given,
+                                                   capture_output=True, text=True, check=True).stdout
+                            blocked, ignored = (int(line.split()[1], 16) for line in shown.splitlines())
+                            self.assertEqual(blocked, 0, given or look)
+                            self.assertFalse(ignored & (1 << signal.SIGTERM - 1), given or look)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
     def test_a_second_stop_signal_does_not_interrupt_the_clean_up(self):
         script = '''

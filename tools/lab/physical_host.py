@@ -4,11 +4,44 @@ A config with ``"transport": "local"`` is for a runner on the desktop's own mach
 commands run there without SSH, and only if the config's host address is this machine's.
 """
 from pathlib import Path
+import signal
 import socket
+import subprocess
+import sys
 try:
     from . import lab, rfb
 except ImportError:
     import lab, rfb
+
+# What `env --default-signal` does, where it doesn't. Slower: it starts Python for every command.
+_WITHOUT_ENV = """import os, signal, sys
+for number in signal.valid_signals() - {signal.SIGKILL, signal.SIGSTOP}:
+    signal.signal(number, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_SETMASK, ())
+os.execvp('sh', ['sh', '-c', sys.argv[2]])
+"""
+
+
+def local_shell():
+    """What to put before "local" and one command line, to run it here as ssh would: with no signal blocked.
+
+    The driver blocks SIGTERM during critical steps; an app that inherited that could never be asked to stop.
+    Ubuntu 26.04's env takes --default-signal but leaves blocked signals blocked. GNU's is gnuenv there.
+    """
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+    try:
+        for name in ('env', 'gnuenv'):  # Judged with exec: dash itself lifts the block for what it forks.
+            arguments = [name, '--default-signal', 'sh', '-c', 'exec sh -c "$1"']
+            try:
+                shown = subprocess.run([*arguments, 'local', 'exec grep SigBlk /proc/self/status'],
+                                       capture_output=True, text=True, timeout=10).stdout.split()
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if len(shown) == 2 and int(shown[1], 16) == 0:
+                return arguments
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    return [sys.executable, '-I', '-S', '-c', _WITHOUT_ENV]
 
 
 class PhysicalHost:
@@ -18,9 +51,8 @@ class PhysicalHost:
         if config.get('transport') == 'local':
             with socket.socket() as probe:
                 probe.bind((config['host'], 0))  # OSError unless this machine has that address
-            # Called as ssh is: these arguments, the endpoint, then one command line. The driver blocks SIGTERM
-            # during critical steps; an app that inherited that could never be asked to stop.
-            self.ssh_arguments, self.endpoint = ['env', '--default-signal', 'sh', '-c', 'exec sh -c "$1"'], 'local'
+            # Called as ssh is: these arguments, the endpoint, then one command line.
+            self.ssh_arguments, self.endpoint = local_shell(), 'local'
             self.scp_arguments = None
             return
         self.ssh_arguments = ['ssh', '-i', str(Path(config['identity']).expanduser()), '-o', 'IdentitiesOnly=yes',
