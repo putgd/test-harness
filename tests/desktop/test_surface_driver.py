@@ -481,7 +481,7 @@ class StartedBeforeInput(unittest.TestCase):
 
     def test_it_is_asked_again_after_each_start(self):
         self.answers=['files_rejected']
-        for again in (lambda:None,lambda:self.ctx.call('ui.quit'),lambda:self.ctx.app_restarts(),self.begin):
+        for again in (lambda:None,lambda:self.ctx.call('ui.quit'),lambda:self.ctx.call('update.restart'),lambda:self.ctx.app_restarts(),self.begin):
             again();self.asked.clear();self.sent.clear()
             self.ctx.keys('Tab')
             self.assertEqual(self.asked,['upload.files','errors.clear'])

@@ -223,7 +223,7 @@ def portal_x11(tmp_path, monkeypatch):
 
     def context(desktop='ubuntu-budgie-x11', recipe='dialogs.editor_save_copy_portal'):
         env = dict(desktop=desktop, host='container', placement='native', destination='local', package='deb')
-        ctx = DriverContext(Mock(physical=None), env, load_profile(desktop), tmp_path, tmp_path)
+        ctx = DriverContext(Mock(physical=None, socket=None), env, load_profile(desktop), tmp_path, tmp_path)
         ctx.begin(SimpleNamespace(name=recipe, timeout=60))
         ctx.frame, ctx.click_drawn = Mock(), Mock()
         ctx._probe = lambda name, query: getattr(probe, name)(query)

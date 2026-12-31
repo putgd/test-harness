@@ -53,7 +53,8 @@ class DriverContext(Context):
 
     def __init__(self, target, environment, profile, catalog, out):
         self.target, self.environment, self.profile = target, environment, profile
-        target.before_key = self._app_started       # some checks press put.gd's hotkeys without a window to guard
+        if target is not None:
+            target.before_key = self._app_started   # some checks press put.gd's hotkeys without a window to guard
         for key in ('desktop','host','placement','package','destination'):
             setattr(self,key,environment[key])
         # Live destinations are admitted here, before any evidence can exist,
@@ -1446,7 +1447,7 @@ class DriverContext(Context):
         if not cleanup:
             self._check_time()
         self.evidence.redactor.remember(list(args))
-        if args and args[0] == 'ui.quit':
+        if args and args[0] in ('ui.quit', 'update.restart'):
             self.app_restarts()
         if cleanup:
             with input_release(self.review, label='a resident cleanup command'):

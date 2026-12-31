@@ -516,6 +516,13 @@ class Context:
         An ordinary run does nothing here.
         """
 
+    def app_restarts(self) -> None:
+        """Say that put.gd ends or starts anew by another way than ui.quit: the next input waits until it has finished starting."""
+
+    def while_starting(self):
+        """``with ctx.while_starting():`` for a check that acts on purpose while put.gd still starts. No input waits in it."""
+        return contextlib.nullcontext()
+
     def note(self, text: str) -> None:
         raise NotImplementedError
 
