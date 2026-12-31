@@ -100,6 +100,7 @@ def _ready(ctx, inspect, backend, mode):
         spec = {'title': '^' + re.escape(state['title']) + '$', 'owned': False}
         if ctx.profile.get('session') == 'x11' and ctx.host == 'container':
             service = {('kubuntu-kde-x11', 'dialogs.portal_portal'): 'kde',
+                       ('kubuntu-kde-x11', 'dialogs.diagnostics_folder_portal'): 'kde',
                        ('ubuntu-budgie-x11', 'dialogs.editor_save_copy_portal'): 'gtk'}.get((ctx.desktop, ctx.recipe.name))
             if service:
                 parent = re.fullmatch(r'x11:([0-9a-fA-F]+)', state.get('parentWindow') or '')
@@ -362,13 +363,16 @@ def _input(ctx, backend, path, mode, inspect, *, paste=True):
     if accept_keys and inspect()['open']:
         try:
             ctx.keys(*accept_keys)
-        except RecipeBlocked as error:
+        except Stopped:
+            raise
+        except (RecipeBlocked, DriverFailed) as error:
             # Return can accept an already completed folder path. If the
             # chooser closes between inspect and the next guarded key, no
             # second key is needed. Reconcile only the exact completed choice.
             state = inspect()
             last = state.get('last') or {}
-            if not (error.reason.startswith('geometry:') and not state['open'] and
+            gone = str(error).startswith(('geometry:', "input target 'portalFileDialog' is obscured by"))     # by the window behind it
+            if not (gone and not state['open'] and
                     last.get('status') == 'chosen' and last.get('backend') == backend and
                     _same_path(last.get('path'), path, mode)):
                 raise
