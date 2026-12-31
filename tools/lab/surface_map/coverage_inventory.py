@@ -9,13 +9,15 @@
 
 Reads only local files (or fetches public put.gd-evidence records with --fetch).
 Starts no desktop, driver or build. Counts only container results (never retired
-physical or guest results) when computing last real results per desktop.
+physical or guest results) when computing last real results per desktop, grouped
+by (check, desktop) across package and scale.
 """
 from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
 import datetime as dt
+import fnmatch
 import json
 from pathlib import Path
 import re
@@ -29,7 +31,8 @@ if str(ROOT) not in sys.path:
 import suite_plan  # noqa: E402
 from tools.lab.surface_map import automated, evidence_results, proven, surface_map  # noqa: E402
 
-# Active TrayMenu.cpp command actions already represented in model.json under tray.*
+# Active TrayMenu.cpp command actions -> their model.json interaction IDs.
+# Coverage is only granted when the mapped ID actually exists in model.json.
 TRAY_ACTION_TO_MODEL = {
     'region': 'tray.menu-capture-region',
     'window': 'tray.menu-capture-window',
@@ -58,7 +61,8 @@ TRAY_ACTION_TO_MODEL = {
     'album-images': 'tray.menu-album-images',
 }
 
-# EditorCanvas.h Tool enum names already represented in model.json under editor.*
+# EditorCanvas.h Tool enum names -> their model.json interaction IDs.
+# Coverage is only granted when the mapped ID actually exists in model.json.
 EDITOR_TOOL_TO_MODEL = {
     'Select': 'editor.tool-select',
     'Redact': 'editor.tool-redact',
@@ -73,110 +77,117 @@ EDITOR_TOOL_TO_MODEL = {
     'Ellipse': 'editor.tool-ellipse',
     'Line': 'editor.tool-line',
     'CopyText': 'editor.copy-all-text',
-    'Style': 'editor.style-tool',
+    'Style': 'editor.tool-style',
 }
 
-# Source-verified user-facing features not yet represented in model.json (outside the
-# automatically scanned schema actions, tray rows, editor tools, LocalServer methods and MCP tools).
-# Each tuple: (id, surface, label, source_file, source_pattern, container_feasible, reason_if_not)
+# Source-verified user-facing features outside schema actions, tray rows, editor tools,
+# LocalServer methods and MCP tools.
+# Tuple: (id, surface, label, source_file, source_symbol, model_patterns, container_feasible, reason_if_not)
+# Whenever any interaction ID in model.json matches any pattern in model_patterns, the
+# feature automatically drops out of the unmodelled list.
 SOURCE_UI_FEATURES = [
     # Brand-new features added after the #2982 audit
     ('source.editor-insert-image', 'editor', 'Editor: paste or insert an image file as a movable layer',
-     'src/ui/EditorInsert.cpp', 'insertImage', True, None),
+     'src/ui/EditorInsert.cpp', 'insertImage', ('editor.insert-image*', 'editor.paste-image*'), True, None),
     ('source.pin-window', 'pin-window', 'Pin to screen: floating pinned region window (move, resize, opacity, copy, close)',
-     'src/ui/PinWindow.cpp', 'runPin', True, None),
+     'src/ui/PinWindow.cpp', 'runPin', ('pin.*', 'pin-window.*'), True, None),
     ('source.settings-recording-naming', 'settings-save-share', 'Settings: recording filename template, animation limits and log retention',
-     'schemas/config.schema.json', 'recordingTemplate', True, None),
+     'schemas/config.schema.json', 'recordingTemplate', ('settings.recording-naming*', 'capture.recording-naming*', 'save-share.recording-naming*'), True, None),
     ('source.history-details-closed-persist', 'history', 'History: remember details pane closed across restarts',
-     'src/ui/HistoryWindow.cpp', 'details', True, None),
+     'src/ui/HistoryWindow.cpp', 'startWithDetails', ('history.details-closed*', 'history.remember-details*'), True, None),
     ('source.bar-drag-wayland', 'bar', 'Recording control bar: drag by background on Wayland',
-     'src/record/Overlays.cpp', 'startSystemMove', True, None),
-    # Remaining UI features from #2982 not yet in model.json
+     'src/record/Overlays.cpp', 'startSystemMove', ('bar.drag-wayland*',), True, None),
+    # Remaining UI features not yet in model.json
     ('source.shell-region-encrypted', 'shell', 'Main window: Capture region (encrypted) menu entry',
-     'src/ui/MainWindow.cpp', 'region_encrypted', True, None),
+     'src/ui/MainWindow.cpp', 'captureRegionEncrypted', ('shell.region-encrypted*',), True, None),
     ('source.shell-upload-encrypted', 'shell', 'Main window: Upload encrypted files menu entry',
-     'src/ui/MainWindow.cpp', 'upload_encrypted', True, None),
+     'src/ui/MainWindow.cpp', 'uploadEncryptedFiles', ('shell.upload-encrypted*', 'shell.upload-menu-encrypted*'), True, None),
     ('source.shell-command-failed-notice', 'shell', 'Main window: notice when a command fails',
-     'src/ui/MainWindow.cpp', 'showActionFailure', True, None),
+     'src/ui/MainWindow.cpp', 'showActionFailure', ('shell.action-failure*', 'shell.command-failed*'), True, None),
     ('source.shortcut-album', 'shortcuts', 'Hotkey: Make an album / Make an album from images',
-     'src/core/Settings.cpp', 'album', True, None),
+     'src/core/Settings.cpp', 'albumImagesActionName', ('shortcut.album*',), True, None),
     ('source.shortcut-restore-previous', 'settings-shortcuts', 'Hotkeys page: restore previous hotkey after desktop changed it',
-     'src/ui/ShortcutEditor.cpp', 'restore', True, None),
+     'src/ui/ShortcutEditor.cpp', 'restore_', ('shortcuts-page.restore*',), True, None),
     ('source.history-shortened-links', 'history', 'History: Shortened links details and deleting a shortened link',
-     'src/ui/HistoryWindow.cpp', 'Shortened', True, None),
+     'src/ui/HistoryWindow.cpp', 'deleteShortLink', ('history.shortened-link*',), True, None),
     ('source.history-failed-button', 'history', 'History: Failed uploads filter button beside search',
-     'src/ui/HistoryWindow.cpp', 'failed', True, None),
+     'src/ui/HistoryWindow.cpp', 'failedShortcut_', ('history.failed-filter*', 'history.failed-button*'), True, None),
     ('source.history-forget-key-menu', 'history', 'History: Forget key entry in menus',
-     'src/ui/HistoryWindow.cpp', 'forget', True, None),
+     'src/ui/HistoryWindow.cpp', 'forgetKey', ('history.forget-key-menu*',), True, None),
     ('source.history-choose-what-happens', 'history', 'History: Choose what happens link to Other uploads',
-     'src/ui/HistoryWindow.cpp', 'OtherUploads', True, None),
+     'src/ui/HistoryWindow.cpp', 'otherUploads', ('history.choose-what-happens*',), True, None),
     ('source.history-error-notice', 'history', 'History: error notice with Open error log',
-     'src/ui/HistoryWindow.cpp', 'error', True, None),
+     'src/ui/HistoryWindow.cpp', 'openErrorLog', ('history.error-notice*',), True, None),
     ('source.general-local-bin', 'settings-general', 'Settings General: Add putgd and putgd-cli to ~/.local/bin',
-     'src/ui/SettingsWindow.cpp', 'local/bin', True, None),
+     'src/ui/SettingsWindow.cpp', 'commandLineTools_', ('general.command-line-tools*', 'settings.command-line-tools*'), True, None),
     ('source.general-version-count', 'settings-general', 'Settings General: anonymous version count toggle and explanation',
-     'src/ui/SettingsWindow.cpp', 'sendVersionCount', True, None),
+     'src/ui/SettingsWindow.cpp', 'sendVersionCount_', ('general.version-count*', 'settings.version-count*'), True, None),
     ('source.capture-delay-hotkeys', 'settings-capture', 'Settings Capture: Also delay captures started by a hotkey',
-     'src/ui/SettingsWindow.cpp', 'captureDelayShortcuts', True, None),
+     'src/ui/SettingsWindow.cpp', 'captureDelayShortcuts_', ('capture.delay-hotkeys*', 'capture.delay-shortcuts*'), True, None),
     ('source.capture-preview-quality', 'settings-capture', 'Settings Capture: History previews quality, keep thumbnails and Manage preview storage',
-     'src/ui/SettingsWindow.cpp', 'historyPreviewQuality', True, None),
+     'src/ui/SettingsWindow.cpp', 'historyPreviewQuality', ('capture.preview-quality*', 'capture.history-previews*'), True, None),
     ('source.capture-scroll-top-first', 'settings-capture', 'Settings Capture: Auto-scroll goes to the top first',
-     'src/ui/SettingsWindow.cpp', 'scrollCaptureFromTop', True, None),
+     'src/ui/SettingsWindow.cpp', 'scrollCaptureFromTop', ('capture.scroll-from-top*', 'capture.scroll-top-first*'), True, None),
     ('source.text-redaction-list', 'settings-text-redaction', 'Settings Text & redaction: My redaction list (words/phrases and regular expressions)',
-     'src/ui/SettingsWindow.cpp', 'redact', True, None),
+     'src/ui/SettingsWindow.cpp', 'quickRedactTerms_', ('settings.redaction-list*', 'text-redaction.list*'), True, None),
     ('source.shorteners-page', 'settings-shorteners', 'Settings Shorteners: saved shorteners, Add/Edit/Test and clipboard shortener choice',
-     'src/ui/SettingsWindow.cpp', 'shortener', True, None),
+     'src/ui/SettingsWindow.cpp', 'ShortenersPanel', ('shorteners.*', 'settings.shorteners*'), True, None),
     ('source.advanced-annotation-defaults', 'settings-advanced', 'Settings Advanced: annotation defaults for photos and videos (Mirror and Reset)',
-     'src/ui/SettingsWindow.cpp', 'AnnotationPreferences', True, None),
+     'src/ui/SettingsWindow.cpp', 'AnnotationPreferences', ('advanced.annotation-defaults*',), True, None),
     ('source.advanced-preview-storage', 'settings-advanced', 'Settings Advanced: preview cache limit, No storage limit, regenerate/download/clear previews',
-     'src/ui/SettingsWindow.cpp', 'previewCacheBytes', True, None),
+     'src/ui/SettingsWindow.cpp', 'previewCacheBytes', ('advanced.preview-storage*',), True, None),
     ('source.advanced-unhinged-mode', 'settings-advanced', 'Settings Advanced: Unhinged mode',
-     'src/ui/SettingsWindow.cpp', 'unhingedMode', True, None),
+     'src/ui/SettingsWindow.cpp', 'unhingedMode', ('advanced.unhinged*',), True, None),
     ('source.error-log-pages-details', 'settings-error-log', 'Settings Error log: Newer/Older pages, Technical details and Copy details',
-     'src/ui/ErrorLogPage.cpp', 'Technical', True, None),
+     'src/ui/ErrorLogPage.cpp', 'errorLogNewer', ('error-log.paging*', 'error-log.technical-details*'), True, None),
     ('source.dest-catbox-litterbox', 'destinations', 'Destinations: Catbox and Litterbox card (userhash, Delete after)',
-     'src/ui/CatboxPanel.cpp', 'CatboxPanel', True, None),
+     'src/ui/CatboxPanel.cpp', 'CatboxPanel', ('destinations.catbox*', 'destinations.litterbox*'), True, None),
     ('source.dest-uguu', 'destinations', 'Destinations: Uguu card (Server address)',
-     'src/ui/UguuPanel.cpp', 'UguuPanel', True, None),
+     'src/ui/UguuPanel.cpp', 'UguuPanel', ('destinations.uguu*',), True, None),
     ('source.dest-gcs', 'destinations', 'Destinations: Google Cloud Storage card (service account key, Import key file)',
-     'src/ui/GcsPanel.cpp', 'GcsPanel', True, None),
+     'src/ui/GcsPanel.cpp', 'GcsPanel', ('destinations.gcs*',), True, None),
     ('source.dest-custom-uploader', 'destinations', 'Destinations: Custom uploader form and importing a .sxcu file',
-     'src/ui/CustomUploaderPanel.cpp', 'CustomUploaderPanel', True, None),
+     'src/ui/CustomUploaderPanel.cpp', 'CustomUploaderPanel', ('destinations.custom-uploader*',), True, None),
     ('source.dest-shorten-links', 'destinations', 'Destinations: Shorten links toggle for public links',
-     'src/ui/SettingsWindow.cpp', 'shortener', True, None),
+     'src/ui/SettingsWindow.cpp', 'destinationShortenerHint', ('destinations.shorten-links*',), True, None),
     ('source.dest-other-uploads', 'destinations', 'Destinations: Other uploads go to card',
-     'src/ui/OtherUploadsCard.cpp', 'OtherUploadsCard', True, None),
+     'src/ui/OtherUploadsCard.cpp', 'OtherUploadsCard', ('destinations.other-uploads*',), True, None),
     ('source.dest-gdrive-live', 'destinations', 'Destinations: Google Drive sign in, sign out and live upload',
-     'src/ui/GDrivePanel.cpp', 'GDrivePanel', False, 'Needs a live Google Drive account; excluded from local container tests.'),
+     'src/ui/GDrivePanel.cpp', 'GDrivePanel', ('destinations.gdrive*',), False, 'Needs a live Google Drive account; excluded from local container tests.'),
     ('source.dest-dropbox-live', 'destinations', 'Destinations: Dropbox sign in, sign out and live upload',
-     'src/ui/DropboxPanel.cpp', 'DropboxPanel', False, 'Needs a live Dropbox account; excluded from local container tests.'),
+     'src/ui/DropboxPanel.cpp', 'DropboxPanel', ('destinations.dropbox*',), False, 'Needs a live Dropbox account; excluded from local container tests.'),
     ('source.dest-imgur-signed-in', 'destinations', 'Destinations: Imgur signed-in account upload',
-     'src/ui/ImgurPanel.cpp', 'ImgurPanel', False, 'Needs a live Imgur account; excluded from local container tests.'),
+     'src/ui/ImgurPanel.cpp', 'ImgurPanel', ('destinations.imgur-signed-in*',), False, 'Needs a live Imgur account; excluded from local container tests.'),
     ('source.editor-codes-found', 'editor', 'Image editor: Codes found in the image (Copy, Open link)',
-     'src/ui/EditorWindow.cpp', 'code', True, None),
+     'src/ui/EditorWindow.cpp', 'editorCodesTitle', ('editor.codes-found*', 'editor.qr-codes*'), True, None),
     ('source.editor-remove-suggestions', 'editor', 'Image editor: Remove suggestions button',
-     'src/ui/EditorWindow.cpp', 'remove', True, None),
+     'src/ui/EditorWindow.cpp', 'removeSuggested', ('editor.remove-suggestions*',), True, None),
     ('source.editor-upload-instead', 'editor', 'Image editor: Upload to <destination> instead',
-     'src/ui/EditorWindow.cpp', 'destination', True, None),
+     'src/ui/EditorWindow.cpp', 'uploadInstead', ('editor.upload-instead*', 'editor.destination-switch*'), True, None),
     ('source.notif-file-manager-restart', 'notifications', 'Notifications: File manager menu notice with restart buttons',
-     'src/ui/TrayController.cpp', 'fileManager', True, None),
+     'src/ui/TrayController.cpp', 'file_manager_menu', ('notification.file-manager-menu*',), True, None),
     ('source.notif-scroll-incomplete', 'notifications', 'Notifications: Scrolling capture incomplete / stopped / may have gaps',
-     'src/ui/TrayController.cpp', 'scroll', True, None),
+     'src/ui/TrayController.cpp', 'scrollnotice::forWarning', ('notification.scroll-incomplete*',), True, None),
     ('source.notif-shortener', 'notifications', 'Notifications: Link shortener results',
-     'src/ui/TrayController.cpp', 'shorten', True, None),
+     'src/ui/TrayController.cpp', 'strings::tray::shorteners::', ('notification.shortener*',), True, None),
     ('source.notif-history-not-saved', 'notifications', 'Notifications: History not saved',
-     'src/ui/TrayController.cpp', 'history', True, None),
+     'src/ui/TrayController.cpp', 'history_not_saved', ('notification.history-not-saved*',), True, None),
     ('source.cli-remove-gnome-extension', 'cli', 'CLI: putgd --remove-gnome-extension',
-     'src/main.cpp', 'remove-gnome-extension', True, None),
+     'src/main.cpp', 'remove-gnome-extension', ('cli.remove-gnome-extension*',), True, None),
     ('source.cli-check-update', 'cli', 'CLI: putgd-cli --check-update CHANNEL',
-     'src/cli/UpdateCheck.cpp', 'check-update', True, None),
+     'src/cli/UpdateCheck.cpp', 'check-update', ('cli.check-update*',), True, None),
 ]
 
 
 def load_desktops(lab_path: Path | None) -> tuple[list[str], dict[str, dict]]:
-    """Return sorted check profile IDs and metadata, plus any unpublished lab desktop aliases."""
-    if lab_path and lab_path.is_file():
-        lab = json.loads(lab_path.read_text(encoding='utf-8'))
+    """Return sorted check profile IDs and any unpublished lab desktop aliases.
+
+    If --lab is given, use its desktop list directly; otherwise read ../lab/lab.json
+    when present or fall back to suite_plan.desktops().
+    """
+    path = lab_path if (lab_path and lab_path.is_file()) else (suite_plan.LAB if suite_plan.LAB.is_file() else None)
+    if path is not None:
+        lab = json.loads(path.read_text(encoding='utf-8'))
         profiles = {}
         aliases = {}
         for name, d in lab['desktops'].items():
@@ -192,40 +203,74 @@ def load_desktops(lab_path: Path | None) -> tuple[list[str], dict[str, dict]]:
 
 
 def load_container_results(results_dir: Path) -> dict[tuple[str, str], list[dict]]:
-    """Load all non-red container events per (recipe, desktop) from fetched put.gd-evidence files."""
+    """Load non-red, non-voided container events per (recipe, desktop) from fetched put.gd-evidence files.
+
+    Skips malformed files/rows with a warning, drops passes marked voided, skips unexplained facts
+    that agreed.json attributes to our own harness (`ours`) or that match a confirmed failure, and
+    orders events by (build version, timestamp, failed-before-pass) so an older build rerun never
+    hides a newer build's failure.
+    """
     fetched = json.loads((results_dir / 'source.json').read_text(encoding='utf-8'))
     agreements = proven.agreed()
-    events: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for fn in fetched['files']:
-        doc = json.loads((results_dir / fn).read_text(encoding='utf-8'))
+    raw_checks: list[dict] = []
+    raw_facts: list[dict] = []
+
+    for fn in fetched.get('files', []):
+        path = results_dir / fn
+        try:
+            doc = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(doc, dict) or not isinstance(doc.get('checks'), list):
+                raise ValueError('expected schema 2 results object')
+        except (OSError, ValueError) as error:
+            evidence_results.warn(f'coverage_inventory skipped {fn}: {error}')
+            continue
         for r in doc.get('checks', []):
-            if r.get('red') or r.get('placement') != 'container':
+            if not isinstance(r, dict) or r.get('red') or r.get('placement') != 'container':
                 continue
-            rec, desk = r.get('recipe'), r.get('desktop')
-            if rec and desk:
-                events[(rec, desk)].append({
-                    'at': r['at'],
-                    'build': r['build'],
-                    'result': r['result'],
-                    'issue': r.get('issue'),
-                    'sentence': r.get('sentence', ''),
-                    'unexplained': False,
-                })
+            if not all(isinstance(r.get(k), str) and r[k] for k in ('recipe', 'desktop', 'at', 'build', 'result')):
+                continue
+            if r['result'] == 'passed' and proven.void(r):
+                continue
+            raw_checks.append(r)
         for u in doc.get('unexplained', []):
-            if u.get('placement') != 'container':
+            if not isinstance(u, dict) or u.get('placement') != 'container':
                 continue
-            rec, desk = u.get('recipe'), u.get('desktop')
-            if rec and desk:
-                events[(rec, desk)].append({
-                    'at': u['at'],
-                    'build': u['build'],
-                    'result': 'failed',
-                    'issue': None,
-                    'sentence': 'unexplained failure',
-                    'unexplained': proven.unexplained(u, agreements),
-                })
+            if not all(isinstance(u.get(k), str) and u[k] for k in ('recipe', 'desktop', 'at', 'build')):
+                continue
+            # Facts agreed as harness faults (`ours`) bring earlier passes back and are not real failures.
+            if not proven.unexplained(u, agreements):
+                continue
+            raw_facts.append(u)
+
+    confirmed_keys = {
+        (r['recipe'], r['desktop'], r['build'], r['at'])
+        for r in raw_checks if r['result'] == 'failed'
+    }
+
+    events: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for r in raw_checks:
+        events[(r['recipe'], r['desktop'])].append({
+            'at': r['at'],
+            'build': r['build'],
+            'result': r['result'],
+            'issue': r.get('issue'),
+            'sentence': r.get('sentence', ''),
+            'unexplained': False,
+        })
+    for u in raw_facts:
+        if (u['recipe'], u['desktop'], u['build'], u['at']) in confirmed_keys:
+            continue
+        events[(u['recipe'], u['desktop'])].append({
+            'at': u['at'],
+            'build': u['build'],
+            'result': 'failed',
+            'issue': None,
+            'sentence': 'unexplained failure',
+            'unexplained': True,
+        })
     for key in events:
-        events[key].sort(key=lambda e: (e['at'], automated.order(e['build'])))
+        # Newer build wins; on the same build a failure outweighs a pass (matching automated.rank).
+        events[key].sort(key=lambda e: (automated.order(e['build']), e['result'] == 'failed', e['at']))
     return events
 
 
@@ -233,7 +278,7 @@ def summarize_pair(evs: list[dict]) -> dict:
     """Summarize the container history for one (recipe, desktop) pair."""
     if not evs:
         return {'status': 'never_run', 'last_real': None, 'latest': None}
-    latest = evs[-1]
+    latest = max(evs, key=lambda e: (automated.order(e['build']), e['at']))
     real = [e for e in evs if e['result'] != 'couldnt-run']
     if not real:
         return {'status': 'only_couldnt_run', 'last_real': None, 'latest': latest}
@@ -245,18 +290,42 @@ def summarize_pair(evs: list[dict]) -> dict:
     return {'status': status, 'last_real': last_real, 'latest': latest}
 
 
-def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None = None) -> dict:
-    """Detect features in put.gd-desktop source that are not yet covered by model.json or product tests.
+def _model_has_any(model_ids: set[str], patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatchcase(mid, pat) for mid in model_ids for pat in patterns)
 
-    Each user-facing feature is counted once (for example an action that also has a tray row
-    is not double-counted). MCP tools and LocalServer RPC methods covered by put.gd-desktop's
-    own daily test_mcp.py / tests/ suite or by test-harness recipes are excluded so only
-    genuinely uncovered tools and methods are listed.
+
+def _mcp_tool_names_in_model(model: dict) -> set[str]:
+    """Extract tool identifiers declared in model.json's mcp surface labels (before ':' descriptions)."""
+    names: set[str] = set()
+    for item in model['interactions']:
+        if item.get('surface') != 'mcp':
+            continue
+        head = item.get('label', '').split(':', 1)[0]
+        # Strip parenthetical notes like "(open, inspect, cancel)" except "(s)" plural marker.
+        head = re.sub(r'\(s\)', ' __PLURAL__', head)
+        head = re.sub(r'\([^)]*\)', ' ', head)
+        for token in re.findall(r'\b[a-z][a-z0-9_]+\b', head):
+            names.add(token)
+        if '__PLURAL__' in head:
+            for m in re.finditer(r'\b([a-z][a-z0-9_]+)\s+__PLURAL__', head):
+                names.add(m.group(1) + 's')
+    return names
+
+
+def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None = None) -> dict:
+    """Detect features in put.gd-desktop source not yet covered by model.json or product tests.
+
+    Each user-facing feature is counted once (an action that also has a tray row or main-window
+    menu entry is not double-counted). Mapped tray rows, editor tools and UI features only count
+    as modelled when their model.json ID actually exists in `model`, so newly added model entries
+    drop out automatically. MCP tools and LocalServer RPC methods covered by put.gd-desktop's own
+    daily test_mcp.py / tests/ suite or by test-harness recipes are excluded.
     """
     out = {'user_features': [], 'local_server_methods': [], 'mcp_tools': []}
     if not app_dir or not app_dir.is_dir():
         return out
 
+    model_ids = {i['id'] for i in model['interactions']}
     seen_actions: set[str] = set()
     recipes_txt = ''
     if recipes_dir and recipes_dir.is_dir():
@@ -273,7 +342,7 @@ def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None 
                 'source': 'schemas/config.schema.json', 'container_feasible': True, 'reason': None,
             })
 
-    # 2. TrayMenu.cpp active command rows missing from model.json (skip aliases of schema actions already counted)
+    # 2. TrayMenu.cpp active command rows missing from model.json
     tray_action_aliases = {
         'region-encrypted': 'regionencrypted',
         'upload-files-encrypted': 'uploadencrypted',
@@ -286,12 +355,14 @@ def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None 
             if parent == 'retired' or kind != 'Command' or not action:
                 continue
             canonical = tray_action_aliases.get(action, action)
-            if action not in TRAY_ACTION_TO_MODEL and canonical not in seen_actions:
-                out['user_features'].append({
-                    'id': f'tray-row.{action}', 'surface': 'tray',
-                    'label': f'Tray menu row #{rid}: {action} ({name})',
-                    'source': 'src/ui/TrayMenu.cpp', 'container_feasible': True, 'reason': None,
-                })
+            mapped = TRAY_ACTION_TO_MODEL.get(action)
+            if (mapped and mapped in model_ids) or f'tray.menu-{action}' in model_ids or canonical in seen_actions:
+                continue
+            out['user_features'].append({
+                'id': f'tray-row.{action}', 'surface': 'tray',
+                'label': f'Tray menu row #{rid}: {action} ({name})',
+                'source': 'src/ui/TrayMenu.cpp', 'container_feasible': True, 'reason': None,
+            })
 
     # 3. EditorCanvas.h tools missing from model.json
     canvas_path = app_dir / 'src/editor/EditorCanvas.h'
@@ -299,23 +370,25 @@ def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None 
         m = re.search(r'enum class Tool\s*\{([^}]+)\}', canvas_path.read_text(encoding='utf-8', errors='ignore'))
         if m:
             for tool in [t.strip() for t in m.group(1).split(',') if t.strip()]:
-                if tool not in EDITOR_TOOL_TO_MODEL:
-                    out['user_features'].append({
-                        'id': f'editor-tool.{tool.lower()}', 'surface': 'editor',
-                        'label': f'Image editor tool: {tool}',
-                        'source': 'src/editor/EditorCanvas.h', 'container_feasible': True, 'reason': None,
-                    })
+                mapped = EDITOR_TOOL_TO_MODEL.get(tool)
+                if (mapped and mapped in model_ids) or f'editor.tool-{tool.lower()}' in model_ids:
+                    continue
+                out['user_features'].append({
+                    'id': f'editor-tool.{tool.lower()}', 'surface': 'editor',
+                    'label': f'Image editor tool: {tool}',
+                    'source': 'src/editor/EditorCanvas.h', 'container_feasible': True, 'reason': None,
+                })
 
-    # 4. Verified source-anchored UI features (skipping main-window duplicates of schema actions already counted)
+    # 4. Verified source-anchored UI features (dropped automatically when modelled in model.json)
     skip_ui_if_action = {
         'source.shell-region-encrypted': 'regionencrypted',
         'source.shell-upload-encrypted': 'uploadencrypted',
     }
-    for fid, surf, label, relpath, pattern, feasible, reason in SOURCE_UI_FEATURES:
-        if skip_ui_if_action.get(fid) in seen_actions:
+    for fid, surf, label, relpath, symbol, patterns, feasible, reason in SOURCE_UI_FEATURES:
+        if skip_ui_if_action.get(fid) in seen_actions or _model_has_any(model_ids, patterns):
             continue
         p = app_dir / relpath
-        if p.is_file() and pattern.lower() in p.read_text(encoding='utf-8', errors='ignore').lower():
+        if p.is_file() and symbol in p.read_text(encoding='utf-8', errors='ignore'):
             out['user_features'].append({
                 'id': fid, 'surface': surf, 'label': label,
                 'source': relpath, 'container_feasible': feasible, 'reason': reason,
@@ -332,7 +405,8 @@ def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None 
         for mname in ls_methods:
             if mname == 'app.handover':
                 continue
-            if mname not in all_app_tests and mname not in recipes_txt:
+            pat = re.compile(r'(?<![A-Za-z0-9_.])' + re.escape(mname) + r'(?![A-Za-z0-9_.])')
+            if not pat.search(all_app_tests) and not pat.search(recipes_txt):
                 out['local_server_methods'].append({
                     'id': f'rpc.{mname}', 'surface': 'cli',
                     'label': f'Session method (uncovered by app tests and harness): {mname}',
@@ -346,13 +420,13 @@ def scan_unmodelled_source(app_dir: Path, model: dict, recipes_dir: Path | None 
         mcp_tools = re.findall(r'@\w+\.tool\b[^\n]*\n\s*(?:async\s+)?def\s+([a-zA-Z0-9_]+)', mcp_src)
         test_mcp_path = app_dir / 'tests/integration/test_mcp.py'
         test_mcp = test_mcp_path.read_text(encoding='utf-8', errors='ignore') if test_mcp_path.is_file() else ''
-        mcp_labels = ' '.join(i['label'] for i in model['interactions'] if i['surface'] == 'mcp')
-        mcp_named = set(re.findall(r'\b[a-z][a-z0-9_]+\b', mcp_labels))
-        if 'copy_history_link' in mcp_labels:
-            mcp_named.update(['copy_history_link', 'copy_history_links'])
+        mcp_named = _mcp_tool_names_in_model(model)
         for t in mcp_tools:
-            pat = r'\b' + re.escape(t) + r'\b'
-            if t in mcp_named or re.search(pat, test_mcp) or re.search(pat, recipes_txt):
+            if t in mcp_named:
+                continue
+            # Require call or quoted tool-name usage so common English words never false-match.
+            quoted_or_call = re.compile(r'["\']' + re.escape(t) + r'["\']|\b' + re.escape(t) + r'\s*\(')
+            if quoted_or_call.search(test_mcp) or quoted_or_call.search(recipes_txt):
                 continue
             out['mcp_tools'].append({
                 'id': f'mcp-tool.{t}', 'surface': 'mcp',
@@ -393,16 +467,18 @@ def build_inventory(results_dir: Path, app_dir: Path | None = None, lab_path: Pa
     events = load_container_results(results_dir)
     fetched = json.loads((results_dir / 'source.json').read_text(encoding='utf-8'))
 
-    # Classify every recipe on every desktop
+    # Classify every recipe on every desktop directly via suite_plan.classify so --lab works
+    # even when ../lab/lab.json is absent or on a different revision.
     recipe_local_desktops: dict[str, list[str]] = defaultdict(list)
     recipe_nonlocal: dict[str, dict[str, tuple[str, str]]] = defaultdict(dict)
     for d in desktop_ids:
-        cls = suite_plan._classified(d)
-        for rname, (kind, reason) in cls.items():
+        suite_plan.profiles.load_profile(d)
+        for r in recipes:
+            kind, reason = suite_plan.classify(r, d)
             if kind == 'local':
-                recipe_local_desktops[rname].append(d)
+                recipe_local_desktops[r.name].append(d)
             else:
-                recipe_nonlocal[rname][d] = (kind, reason)
+                recipe_nonlocal[r.name][d] = (kind, reason)
 
     # Evaluate every local (recipe, desktop) pair
     pair_summaries: dict[tuple[str, str], dict] = {}
@@ -444,14 +520,14 @@ def build_inventory(results_dir: Path, app_dir: Path | None = None, lab_path: Pa
             if loc_d:
                 by_action_local[iid].append(r.name)
             else:
-                sample_kind, sample_reason = next(iter(recipe_nonlocal[r.name].values()))
-                by_action_nonlocal[iid].append((r.name, sample_kind, sample_reason))
+                for kind, reason in sorted(set(recipe_nonlocal[r.name].values())):
+                    by_action_nonlocal[iid].append((r.name, kind, reason))
 
-    guest_claims: dict[str, list[str]] = defaultdict(list)
+    external_claims: dict[str, list[str]] = defaultdict(list)
     for rname, cset in claims.items():
         if rname not in recipes_by_name:
             for iid in cset:
-                guest_claims[iid].append(rname)
+                external_claims[iid].append(rname)
 
     model_features_status = Counter()
     nonlocal_feature_buckets = Counter()
@@ -469,10 +545,10 @@ def build_inventory(results_dir: Path, app_dir: Path | None = None, lab_path: Pa
             bucket = primary_nonlocal_bucket(reasons)
             nonlocal_feature_buckets[bucket] += 1
             reason = f'{bucket}: {sorted(reasons)[0]}'
-        elif guest_claims[iid]:
-            model_features_status['only_legacy_guest_claim'] += 1
-            checks = sorted(guest_claims[iid])
-            reason = 'Legacy guest/release claim only; no container recipe.'
+        elif external_claims[iid]:
+            model_features_status['only_legacy_or_external_claim'] += 1
+            checks = sorted(external_claims[iid])
+            reason = 'Legacy guest or external feed claim only; no container recipe.'
         else:
             model_features_status['no_check_at_all'] += 1
             checks = []
@@ -500,10 +576,7 @@ def build_inventory(results_dir: Path, app_dir: Path | None = None, lab_path: Pa
         r = recipes_by_name[rec]
         feats = sorted(r.interactions) or sorted(r.checks) or ['(no declared feature id)']
         applies = recipe_local_desktops[rec]
-        desk_map = {}
-        for d in applies:
-            s = pair_summaries[(rec, d)]
-            desk_map[d] = s
+        desk_map = {d: pair_summaries[(rec, d)] for d in applies}
         check_rows.append({
             'check': rec,
             'features': feats,
@@ -575,7 +648,8 @@ def fmt_result(summary: dict) -> str:
         lat = summary['latest']
         return f"passed ({tag}); later couldn't run ({lat['at'][:10]} {lat['build']})"
     if st == 'failed_confirmed':
-        return f"FAILED #{lr['issue']} ({tag})"
+        issue = f" #{lr['issue']}" if lr.get('issue') else ''
+        return f"FAILED{issue} ({tag})"
     return f"FAILED unexplained ({tag})"
 
 
@@ -585,7 +659,7 @@ def render_markdown(inv: dict, include_passed: bool = False) -> str:
     lines = [
         f"# put.gd Coverage Inventory ({inv['generated_at_utc']})",
         '',
-        f"- Evidence: `put.gd-evidence@{inv['evidence_commit'][:12]}` ({inv['evidence_files']} files, container results only)",
+        f"- Evidence: `put.gd-evidence@{inv['evidence_commit'][:12]}` ({inv['evidence_files']} files; container results only, grouped by `(check, desktop)` across package and scale)",
         f"- Published container desktop profiles: **{len(inv['desktops'])}**"
         + (f" (+ {len(inv['unpublished_desktop_aliases'])} unpublished alias: {', '.join(sorted(inv['unpublished_desktop_aliases']))})"
            if inv['unpublished_desktop_aliases'] else ''),
@@ -595,7 +669,7 @@ def render_markdown(inv: dict, include_passed: bool = False) -> str:
         '### 1a. Features without a local container check',
         f"- In `model.json` ({c['model_interactions_total']} total): "
         f"**{c['model_interactions_by_coverage'].get('no_check_at_all', 0)}** with no check at all, "
-        f"**{c['model_interactions_by_coverage'].get('only_legacy_guest_claim', 0)}** with legacy guest/release claims only, "
+        f"**{c['model_interactions_by_coverage'].get('only_legacy_or_external_claim', 0)}** with legacy/external claims only, "
         f"**{c['model_interactions_by_coverage'].get('only_nonlocal_check', 0)}** with only non-local recipes "
         f"(of which **{c['model_nonlocal_by_reason'].get('timeout_over_600s', 0)}** are excluded only for `timeout > 600s`).",
     ]
@@ -614,7 +688,8 @@ def render_markdown(inv: dict, include_passed: bool = False) -> str:
         '### 1b. Local checks never run on an applicable desktop',
         f"- Applicable `(check, desktop)` pairs: **{c['local_pairs_total']}** across **{c['recipes_local']}** local checks and **{len(inv['desktops'])}** desktops.",
         f"- Never run at all: **{pc.get('never_run', 0)}** pairs across **{c['local_recipes_never_run_on_some_desktop']}** checks "
-        f"(**{c['local_recipes_never_run_on_any_desktop']}** never run on any desktop: `{', '.join(c['never_run_anywhere_names'])}`).",
+        f"(**{c['local_recipes_never_run_on_any_desktop']}** never run on any desktop"
+        + (f": `{', '.join(c['never_run_anywhere_names'])}`" if c['never_run_anywhere_names'] else '') + ').',
         f"- No real pass/fail yet (`never_run + only_couldnt_run`): **{pc.get('never_run', 0) + pc.get('only_couldnt_run', 0)}** pairs.",
         '',
         '### 2. Checks whose last real result is a failure',
@@ -649,7 +724,7 @@ def render_markdown(inv: dict, include_passed: bool = False) -> str:
         '| --- | --- | --- | --- |',
     ]
     # Part A: unmodelled source features
-    for grp_name, items in inv.get('source_unmodelled', {}).items():
+    for items in inv.get('source_unmodelled', {}).values():
         for f in items:
             note = 'no check' if f['container_feasible'] else f"not in container: {f['reason']}"
             lines.append(f"| `{f['id']}` — {f['label']} | — (none) | all applicable | {note} |")
@@ -685,7 +760,7 @@ def main(argv=None):
     parser.add_argument('--results', type=Path, help='Directory populated by evidence_results.py fetch')
     parser.add_argument('--fetch', action='store_true', help='Fetch fresh put.gd-evidence records to a temp dir')
     parser.add_argument('--app', type=Path, help='Path to a put.gd-desktop checkout for source feature scan')
-    parser.add_argument('--lab', type=Path, help='Path to lab.json (optional; defaults to suite_plan.desktops())')
+    parser.add_argument('--lab', type=Path, help='Path to lab.json (optional; defaults to ../lab/lab.json or suite_plan.desktops())')
     parser.add_argument('--nightly', type=Path, help='Path to a nightly.json summary (optional)')
     parser.add_argument('--out-json', type=Path, help='Write structured JSON inventory here')
     parser.add_argument('--out-md', type=Path, help='Write Markdown summary and table here')
@@ -710,7 +785,6 @@ def main(argv=None):
         args.out_md.parent.mkdir(parents=True, exist_ok=True)
         args.out_md.write_text(md, encoding='utf-8')
 
-    # Print concise summary to stdout
     print('\n'.join(md.splitlines()[:48]))
     return 0
 
