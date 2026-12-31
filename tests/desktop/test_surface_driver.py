@@ -1042,11 +1042,12 @@ class EndpointSafety(unittest.TestCase):
 
 class ProbeInterpreter(unittest.TestCase):
     """Each reading is a process of its own, split off from a starter that has never looked at the desktop."""
-    SOURCE = 'import os, sys\nWALK_SECONDS = 7.5\ndef accessible(query):\n    return [os.getpid(), sys.argv, WALK_SECONDS]\n'
+    SOURCE = 'import os, sys\nWALK_SECONDS = 7.5\ndef load_libraries(): pass\ndef accessible(query):\n    return [os.getpid(), sys.argv, WALK_SECONDS]\n'
     # Reads who serves a socket, and does its best to be answered from before: it keeps its connection, as probe.py does.
     KEEPING = """
 import os, socket
 kept = {}
+def load_libraries(): pass
 def who(query):
     os.environ['SD_TEST_SEEN'] = os.environ.get('SD_TEST_SEEN', '') + 'x'
     if 'line' not in kept:
@@ -1107,7 +1108,7 @@ accessible = tray = who
             self.assertEqual(ask('tray', path=path)[0], 'first')
 
     def test_a_starter_that_holds_a_connection_or_a_thread_splits_nothing_off(self):
-        # Only the starter imports by this name, so this is a library that opens something as it is loaded.
+        # A library that opens something as it is loaded.
         with tempfile.TemporaryDirectory() as folder:
             for name in ('libffi.so.8', 'other'):
                 Path(folder, name).touch()
@@ -1115,8 +1116,7 @@ accessible = tray = who
                                 ('threading.Thread(target=time.sleep, args=(60,), daemon=True).start()', '-'),
                                 ('held.append(open("%s/libffi.so.8"))' % folder, '-c'), ('import ctypes', '-c')):     # ctypes' own library is neither
                 with self.subTest(opens=opens):
-                    ask, _ = self.server(self.SOURCE + 'import importlib, socket, threading, time\nheld = []\n'
-                                         'def load(name):\n    ' + opens + '\nimportlib.import_module = load\n')
+                    ask, _ = self.server(self.SOURCE + 'import socket, threading, time\nheld = []\ndef load_libraries():\n    ' + opens + '\n')
                     self.assertEqual([ask()[1], ask()[1]], [[each], [each]])      # '-': an interpreter each
 
     def test_a_lost_starter_fails_one_reading_and_is_not_missed(self):
@@ -1127,7 +1127,7 @@ accessible = tray = who
         self.assertEqual(ask()[1], ['-'])
 
     def test_a_reading_that_hangs_or_dies_ends_alone(self):
-        ask, children = self.server('import os, time\ndef accessible(query):\n    if query.get("die"): os._exit(3)\n'
+        ask, children = self.server('import os, time\ndef load_libraries(): pass\ndef accessible(query):\n    if query.get("die"): os._exit(3)\n'
                                     '    if query.get("hang"): time.sleep(60)\n    return os.getpid()\n', dump=.3, kill=1)
         began = time.monotonic()
         self.assertRegex(ask(fails=True, hang=True), r'timed out in accessible:\d+')

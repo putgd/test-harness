@@ -111,7 +111,7 @@ app.exec()
 
 
 PROBE_SERVER = r'''
-import importlib, json, os, re, select, signal, socket, subprocess, sys
+import json, os, re, select, signal, socket, subprocess, sys
 def stalled(stderr):
     # The fresh child's faulthandler dump (LIMITS['dump']): innermost frames first.
     if isinstance(stderr, bytes):
@@ -193,17 +193,7 @@ def be_the_starter(channel):
     with open(os.devnull, 'r+b', buffering=0) as nothing:
         os.dup2(nothing.fileno(), 0)    # the requests and the replies are the server's alone
         os.dup2(nothing.fileno(), 1)
-    try:
-        import gi
-        gi.require_version('Atspi', '2.0')
-    except (ImportError, ValueError):
-        pass
-    # Not pyatspi: it starts libatspi as it is loaded, and that belongs to each reading. The library itself opens nothing.
-    for module in ('dbus', 'dbus.bus', 'dbus.service', 'dbus.mainloop.glib', 'gi.repository.GLib', 'gi.repository.Atspi'):
-        try:
-            importlib.import_module(module)
-        except (ImportError, ValueError):
-            pass    # the reading that needs it says so
+    namespace['load_libraries']()
     while True:
         size = channel.recv(8, socket.MSG_WAITALL)
         if len(size) < 8:
