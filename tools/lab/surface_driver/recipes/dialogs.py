@@ -106,7 +106,12 @@ def _take_the_keyboard(ctx, spec):
     def listed():
         windows = ctx.windows(spec)
         return windows[0] if len(windows) == 1 else None
-    ctx.wait(listed, "the desktop's file window opens")
+    try:
+        ctx.wait(listed, "the desktop's file window opens")
+    except Stopped:
+        raise
+    except RecipeFailed:
+        return      # the look that follows says what is missing
     time.sleep(2)
     window = listed()
     if window and not window['states']['active']:

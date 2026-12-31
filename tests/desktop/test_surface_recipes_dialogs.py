@@ -185,7 +185,7 @@ def test_kubuntu_resolves_the_controls_that_open_the_two_choosers():
 def portal_x11(tmp_path, monkeypatch):
     """A desktop chooser above the private editor. The first poll still sees the parent active."""
     x = SimpleNamespace(active='10', focus='20', stack='0xa, 0x14', pid=8, parent='0xa', owner=7,
-                        ids='20', cover=False, drawn=1, mapped=True, service='gtk')
+                        ids='20', cover=False, drawn=1, mapped=True, service='gtk', beside=())
     state = dict(open=True, backend='portal', title='Save a copy — put.gd', mode='save', parentWindow='x11:a')
 
     def search(args, **kwargs):
@@ -207,7 +207,7 @@ def portal_x11(tmp_path, monkeypatch):
     def accessible(query, *, toplevel, detail):
         assert toplevel and not detail
         assert query == dict(owned=False, pid=8, name=state['title'], visible=True, showing=True)
-        return [dict(role='dialog', rect=[0, 0, 0, 0])] + [dict(role='dialog', rect=[5, 5, 90, 90])] * x.drawn
+        return [dict(role='dialog', rect=[0, 0, 0, 0])] + [dict(role='dialog', rect=[5, 5, 90, 90])] * x.drawn + [dict(role='dialog', rect=r) for r in x.beside]
 
     monkeypatch.setenv('XDG_SESSION_TYPE', 'x11')
     monkeypatch.setattr(probe.subprocess, 'run', search)
@@ -218,12 +218,13 @@ def portal_x11(tmp_path, monkeypatch):
     monkeypatch.setattr(probe, 'xwininfo', lambda wid: dict(x=5, y=5, width=90, height=90, viewable=x.mapped, override_redirect=False))
     monkeypatch.setattr(probe, 'x11_focus_owner', lambda: x.focus)
     monkeypatch.setattr(probe, 'x11_ancestors', lambda wid: [wid])
+    monkeypatch.setattr(dialogs.time, 'sleep', lambda seconds: None)
 
     def context(desktop='ubuntu-budgie-x11', recipe='dialogs.editor_save_copy_portal'):
         env = dict(desktop=desktop, host='container', placement='native', destination='local', package='deb')
         ctx = DriverContext(Mock(physical=None), env, load_profile(desktop), tmp_path, tmp_path)
         ctx.begin(SimpleNamespace(name=recipe, timeout=60))
-        ctx.frame = Mock()
+        ctx.frame, ctx.click_drawn = Mock(), Mock()
         ctx._probe = lambda name, query: getattr(probe, name)(query)
         ctx._try_clear_screen = Mock(side_effect=AssertionError('must leave other windows alone'))
         return ctx
@@ -241,13 +242,17 @@ def test_wait_for_the_native_chooser_and_guard_the_same_window_on_every_key(port
         ctx = context()
 
     def wait(look, what, **kwargs):
-        if what == 'chooser prepared':
+        if what in ('chooser prepared', "the desktop's file window opens"):
             return look()
         assert not look()
         x.active = '20'
         return look()
     ctx.wait = wait
     dialogs._ready(ctx, lambda: state, 'portal', state['mode'])
+    if service == 'gtk':        # Budgie leaves the keyboard with the program: a click on the title bar, as a person does
+        assert ctx.click_drawn.call_args.args[:3] == (50, 25, 0)
+    else:
+        ctx.click_drawn.assert_not_called()
     assert ctx.profile['windows']['portalFileDialog']['x11_portal']['pin'] == [8, '20']
     ctx.keys('Ctrl+A')
     ctx.target.key.assert_called_once()
@@ -263,6 +268,33 @@ def test_wait_for_the_native_chooser_and_guard_the_same_window_on_every_key(port
         ctx.keys('Return')
     ctx.target.key.assert_not_called()
     ctx.target.pointer.assert_not_called()
+
+
+def test_the_file_window_that_has_the_keyboard_gets_no_click(portal_x11):
+    x, state, context = portal_x11
+    x.active = '20'
+    ctx = context()
+    dialogs._ready(ctx, lambda: state, 'portal', 'save')
+    ctx.click_drawn.assert_not_called()
+
+
+def test_kde_lists_an_empty_window_beside_its_folder_window(portal_x11):
+    x, state, context = portal_x11
+    x.active, x.service, x.beside = '20', 'kde', ([0, 0, 640, 480],)
+    state.update(title='Choose output folder — put.gd', mode='folder')
+    ctx = context('kubuntu-kde-x11', 'dialogs.portal_portal')
+    dialogs._ready(ctx, lambda: state, 'portal', 'folder')
+    assert ctx.profile['windows']['portalFileDialog']['x11_portal']['pin'] == [8, '20']
+
+
+def test_asked_for_the_reason_the_probe_says_what_the_file_window_lacks(portal_x11):
+    x, state, _ = portal_x11
+    x.active, x.drawn = '20', 0
+    query = dict(title='.', owned=False, x11_portal=dict(service='gtk', parent='10', title=state['title']))
+    assert probe.windows(query) == []
+    query['x11_portal']['why'] = True
+    with pytest.raises(RuntimeError, match='screen readers get .* in front: None; the keyboard is with window 20'):
+        probe.windows(query)
 
 
 @pytest.mark.parametrize('change', [dict(drawn=0), dict(drawn=2), dict(mapped=False), dict(stack='0xa'), dict(ids='20 21'),
