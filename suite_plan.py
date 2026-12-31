@@ -122,6 +122,8 @@ def classify(recipe, desktop):
         return 'unported', 'The stand-in chooser currently refuses container sessions.'
     if name == 'tray.shortcut_suffix' and desktop in {'nixos-hyprland-wayland', 'mint-cinnamon-x11'}:
         return 'gated', 'This tray does not display the keyboard shortcut labels.'
+    if name == 'tray.click_opens_putgd' and not desktop.startswith('omarchy'):
+        return 'gated', 'Only Omarchy opens a website for a click that put.gd offers nothing for.'
     if name in {'outcomes.idle_memory', 'outcomes.copy_text', 'outcomes.survives_exit'}:
         return 'unported', 'The measured outcome does not prove the entire mapped action.'
     if recipe.destinations != ('local',):

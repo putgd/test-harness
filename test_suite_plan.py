@@ -126,6 +126,17 @@ class SuitePlanTests(unittest.TestCase):
             self.assertEqual(planner.classify(suffix, desktop)[0], 'gated')
         self.assertEqual(planner.classify(suffix, 'kubuntu-kde-wayland')[0], 'local')
 
+    def test_the_click_that_opens_putgd_is_only_for_omarchy_and_says_why(self):
+        recipe, = run.discover('tray.click_opens_putgd')
+        self.assertEqual('local', planner.classify(recipe, 'omarchy-hyprland-wayland')[0])
+        for desktop in (MINT, 'ubuntu-gnome-wayland', 'nixos-hyprland-wayland'):
+            category, reason = planner.classify(recipe, desktop)
+            self.assertEqual('gated', category)
+            self.assertIn('Only Omarchy', reason)
+        told = {entry['desktop'] for entry in proven.agreed() if entry['recipe'] == recipe.name and 'notHere' in entry}
+        every = {d['id'] for d in json.loads((automated.HERE / 'model.json').read_text(encoding='utf-8'))['desktops']}
+        self.assertEqual(every - {'omarchy-hyprland-wayland'}, told)
+
     def test_new_or_unbounded_checks_fail_closed(self):
         ordinary = run.discover('editor.undo')[0]
         for timeout in (0, -1, None, math.inf, math.nan, planner.MAX_SECONDS + 1):
