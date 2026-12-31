@@ -512,7 +512,8 @@ def _drag_mark(ctx, op, kind, words=None):
     if words:
         x, y, w, h = words[0] - 12, words[1] - 6, words[2] + 24, words[3] + 12
     ctx.drag(_point(ctx, op, x, y), _point(ctx, op, x + w, y + h))
-    state = ctx.wait(lambda: (lambda s: s if len(s['shapes']) == 1 else None)(_inspect(ctx, op)), 'one mouse-drawn mark')
+    state = ctx.wait(lambda: (lambda s: s if s['canUndo'] else None)(_inspect(ctx, op)), 'drawing adds undo history')
+    ctx.expect(len(state['shapes']) == 1, 'one mouse-drawn mark')
     shape = state['shapes'][0]
     ctx.expect(shape['kind'] == kind, 'drag creates the chosen kind')
     slack = math.ceil(100 / state['view']['zoomPercent']) + 1
@@ -524,7 +525,6 @@ def _drag_mark(ctx, op, kind, words=None):
                    'the mark covers the words and little else')
     else:
         ctx.expect(all(abs(a-b) <= slack for a,b in zip(shape['rect'], [x, y, w, h])), 'mouse mark image geometry')
-    ctx.expect(state['canUndo'], 'drawing adds undo history')
     return shape
 
 

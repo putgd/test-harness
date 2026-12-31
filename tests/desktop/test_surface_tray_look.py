@@ -126,6 +126,36 @@ class Filled(unittest.TestCase):
             self.assertEqual(look(*[row.replace("G", other).replace("B", other) for row in rows]).tinted(), 0)
         self.assertLess(look(*[row.replace("G", "o") for row in rows]).tinted(), .85)
 
+    def test_dark_outline_on_light_panel_does_not_fail_filled_icon_but_wrong_fill_still_fails(self):
+        # On a light Plasma bar ([218, 225, 234]), Theme::trayOutline() adds dark plain border pixels around the filled icon.
+        rows = (
+            "..pppp..",
+            ".pBBBBp.",
+            ".pBBBBp.",
+            ".pBBBBp.",
+            ".pGGGGp.",
+            ".pGGGGp.",
+            "..pppp..",
+        )
+        light_colours = {"B": BLUE, "G": GREEN, "p": (50, 50, 52), "y": (230, 200, 60), ".": (218, 225, 234)}
+        dark_colours = {"B": BLUE, "G": GREEN, "p": (210, 210, 212), ".": (29, 43, 51)}
+
+        def make(palette, *grid):
+            image = Image.new("RGB", (16, len(grid) + 8), palette["."])
+            for y, row in enumerate(grid):
+                for x, name in enumerate(row):
+                    image.putpixel((x + 4, y + 4), palette[name])
+            return Look(image, (0, 0, *image.size))
+
+        self.assertEqual(make(light_colours, *rows).tinted(), 1)
+        self.assertLess(make(light_colours, *rows).share("green") + make(light_colours, *rows).share("blue"), .85)
+        # Plain or wrong-colour interior still fails on a light panel.
+        self.assertLess(make(light_colours, *[r.replace("BBBB", "BppB") for r in rows]).tinted(), .85)
+        self.assertLess(make(light_colours, *[r.replace("BBBB", "ByyB") for r in rows]).tinted(), .85)
+        self.assertEqual(make(light_colours, *[r.replace("B", "p").replace("G", "p") for r in rows]).tinted(), 0)
+        # Dark panels never discount plain border pixels.
+        self.assertLess(make(dark_colours, *rows).tinted(), .85)
+
 
 class TheBadgeOfAFailure(unittest.TestCase):
     """A failed icon, drawn from the shapes of IconArt::liftTrayAtSize: the mark and the disc over it have one colour."""

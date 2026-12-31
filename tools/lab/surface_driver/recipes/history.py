@@ -1521,7 +1521,15 @@ def _copied_row_details(ctx, row):
     ctx.break_here()
     def copied():
         try:
-            value = json.loads(ctx.clipboard_text())
+            text = ctx.clipboard_text()
+        except RecipeBlocked as error:
+            # Native clipboard writers acquire text ownership asynchronously
+            # (for example while replacing an earlier image capture on Wayland).
+            if not error.reason.startswith('clipboard text unavailable'):
+                raise
+            return None
+        try:
+            value = json.loads(text)
         except (ValueError, TypeError):
             return None
         return value if isinstance(value, dict) and any(r.get('id') == row['id'] for r in value.get('records', [])) else None
