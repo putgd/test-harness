@@ -714,6 +714,65 @@ class FileManagers(unittest.TestCase):
                 with self.assertRaises(settings_folders.RecipeFailed):
                     manager.holds(window, folder, file='config.json', only_one=only_one)
 
+    def test_nemo_path_entry_proves_the_whole_folder_when_path_bar_has_no_buttons(self):
+        # Fedora 45 Nemo shows a location entry rather than breadcrumb buttons.
+        folder = '/home/someone/s/bf8c6eab/config/putgd'
+        window = {'wm_class': 'nemo', 'pid': 9}
+        for entry, right in ((folder, True), (folder + '/', True), ('/home/someone/other/putgd', False), ('', False)):
+            def wait(ready, words, timeout=10):
+                if not ready():
+                    raise settings_folders.RecipeFailed(words)
+                return True
+
+            def accessible(query):
+                if query.get('states') == {'editable': True}:
+                    return [{'name': '', 'text': entry}]
+                if fnmatch.fnmatchcase('"config.json" selected (2.4 kB)', query.get('name', '*')):
+                    return [{'name': '"config.json" selected (2.4 kB)'}]
+                return []
+
+            ctx = SimpleNamespace(wait=wait, note=lambda words: None, accessible=accessible)
+            manager = settings_folders.Folder.__new__(settings_folders.Folder)
+            manager.ctx, manager.pid = ctx, '9'
+            if right:
+                self.assertTrue(manager.holds(window, folder, file='config.json', only_one=False))
+            else:
+                with self.assertRaises(settings_folders.RecipeFailed):
+                    manager.holds(window, folder, file='config.json', only_one=False)
+
+    def test_shows_frames_open_folder_before_closing_on_failure(self):
+        events = []
+
+        class FakeFolder:
+            def __init__(self, ctx):
+                self.pid = None
+
+            def shown(self, name):
+                self.pid = '9'
+                return {'pid': 9, 'title': name, 'wm_class': 'nemo'}
+
+            def holds(self, window, folder, file=None, only_one=True):
+                raise settings_folders.RecipeFailed('its path bar shows a / b / c')
+
+            def open(self):
+                return self.pid is not None
+
+            def close(self):
+                events.append('close')
+
+        ctx = SimpleNamespace(
+            wait=lambda ready, words, timeout=10: ready(),
+            frame=lambda label: events.append(('frame', label)),
+            expect=lambda ok, words: None,
+        )
+        with (mock.patch.object(settings_folders, 'Folder', FakeFolder),
+              mock.patch.object(settings_folders, '_windows', return_value=[{'pid': 9, 'title': 'putgd'}]),
+              mock.patch.object(settings_folders.in_turn, 'act', lambda c, press, seen, **kw: (press(), seen())),
+              mock.patch.object(settings_folders.in_turn, 'found')):
+            with self.assertRaises(settings_folders.RecipeFailed):
+                settings_folders._shows(ctx, lambda: events.append('press'), '/home/someone/a/b/putgd/config.json')
+        self.assertEqual(events, ['press', ('frame', 'folder'), 'close'])
+
     def test_what_the_desktop_answers_about_the_open_folder_is_kept(self):
         """2026-12-23: "the file manager does not say which folder it has open", and the reason was thrown away."""
         folder, uri = '/home/someone/a b', 'file:///home/someone/a%20b'
