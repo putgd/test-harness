@@ -11,6 +11,7 @@ import time
 
 from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
+from tools.lab.surface_driver.catalog import image_modules
 from tools.lab.surface_driver.fixtures import album_truth
 from tools.lab.surface_driver.fixtures.geometry import framebuffer
 from . import albums, history, in_turn, selectors, settings, shell_menus, text, tray
@@ -37,6 +38,25 @@ def _banner_places(ctx, image):
     return (top, bottom) if ctx.profile.get('notification_server') == 'cinnamon' else (top,)
 
 
+def _banner_alone(part):
+    """The banner alone, where it is a box of one colour in PART of the screen, or None. The lines of a wallpaper beside it cost the reader
+    its words (Hyprland on NixOS, 2026-12-31). A bar is lower than a banner, and a wallpaper or a window doesn't end within PART."""
+    _, ImageChops, _ = image_modules()
+    from PIL import Image, ImageFilter
+    part = part.convert('RGB')
+    for count, colour in sorted(part.getcolors(part.width * part.height), reverse=True)[:6]:
+        red, green, blue = ImageChops.difference(part, Image.new('RGB', part.size, colour)).split()
+        mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 0 if v else 255)
+        box = mask.filter(ImageFilter.MinFilter(5)).getbbox()       # single dots of the colour lie in the bar's words too
+        if not box:
+            continue
+        box = max(0, box[0] - 2), max(0, box[1] - 2), min(part.width, box[2] + 2), min(part.height, box[3] + 2)
+        width, height = box[2] - box[0], box[3] - box[1]
+        if width >= 200 and 40 <= height <= part.height * .7 and count >= width * height * .6:
+            return part.crop(box)
+    return None
+
+
 def _drawn(ctx, words):
     """What the pattern WORDS finds in the banner, as it stood on the screen within seven seconds, or None. All pictures are taken
     first: Plasma shows the banner for some seconds only, and reading one can take as long (Debian, 2026-12-24)."""
@@ -49,13 +69,31 @@ def _drawn(ctx, words):
                 parts.append(part)
         time.sleep(.5)
     ctx.note('%d different pictures of the place of the banners' % len(parts))
+    # One way of reading can take a 0 for a 6, and does so in every picture of the same banner (Hyprland on NixOS, 2026-12-31).
+    # So the numbers count once two ways read the same; what only one way ever read is the answer when nothing else is.
+    # The banner alone comes first: there 34 of 36 readings on NixOS were right, and with the wallpaper around it 6 of 72.
+    ways = (lambda part: (alone := _banner_alone(part)) and tray._ocr(ctx, alone, layout=6) or [],
+            lambda part: (alone := _banner_alone(part)) and tray._ocr(ctx, tray._dark_on_light(alone), layout=6) or [],
+            lambda part: tray._ocr(ctx, part, layout=6), lambda part: tray._ocr(ctx, part, layout=11, uneven=True),
+            lambda part: tray._ocr(ctx, tray._dark_on_light(part), layout=6))
+    read_by, instead = {}, ''
     # The last ones first would be those from after the banner; in the middle it is drawn in full.
     for part in sorted(parts[:14], key=lambda part: abs(parts.index(part) - len(parts) // 2)):
-        for layout, uneven in ((6, False), (11, True)):
-            read = ' '.join(line['text'] for line in tray._ocr(ctx, part, layout=layout, uneven=uneven))
+        for number, way in enumerate(ways):
+            read = ' '.join(line['text'] for line in way(part))
+            instead = instead or read
             if found := words.search(read):
-                in_turn.picture(ctx, 'the-banner', part)
-                return [int(number) for number in found.groups()]
+                by, _ = read_by.setdefault(tuple(int(number) for number in found.groups()), (set(), part))
+                by.add(number)
+                if len(by) > 1:
+                    in_turn.picture(ctx, 'the-banner', part)
+                    return [int(number) for number in found.groups()]
+    if read_by:
+        numbers, (_, part) = next(iter(read_by.items()))
+        ctx.note('only one way of reading found numbers in the banner: ' + json.dumps([list(n) for n in read_by]))
+        in_turn.picture(ctx, 'the-banner', part)
+        return list(numbers)
+    ctx.note('read there instead: ' + instead[:200])
     for part in parts[:3]:
         in_turn.picture(ctx, 'no-banner-read', part)
     return None

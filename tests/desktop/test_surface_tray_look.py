@@ -732,7 +732,7 @@ class RecordingStoppedBanner(unittest.TestCase):
                 self.scene.command.reset_mock()
                 tray.recording_stopped(self.ctx)
                 drawn.assert_called_once()
-                self.assertEqual(self.scene.command.call_args_list, [call('raise')] + ([call('small')] if kind == 'hyprctl' else []))
+                self.assertEqual(self.scene.command.call_args_list, [call('raise')] + ([call('small')] if server != 'cinnamon' else []))
         self.ctx.windows.assert_not_called()
         self.working.assert_not_called()
 

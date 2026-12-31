@@ -1011,7 +1011,12 @@ def hyprland_foreground(target, point, attempts=3):
     for attempt in range(attempts):
         if attempt:
             time.sleep(.2)
-        own, screen = grim(str(mine['stable_id'])), grim()
+        try:
+            own = grim(str(mine['stable_id']))
+        except RuntimeError as error:
+            # Nothing tells here whether the layer is see-through. A banner is not (NixOS, 2026-12-31): named, it is cleared away.
+            return dict(result, ok=False, unverified=True, obscuring_window='%s (%s)' % (window['wm_class'], error))
+        screen = grim()
         if pixels_at(own, screen, mine['content'], point, cursor=True):
             return dict(result, ok=True, obscuring_window=None, backend='hyprctl-pick-pixels')
     # A see-through window (Omarchy draws Nautilus over the wallpaper) never shows its own
@@ -1184,7 +1189,8 @@ def grim(identifier=None):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise RuntimeError('grim capture unavailable: ' + type(error).__name__) from None
     if reply.returncode:
-        raise RuntimeError('grim could not capture ' + ('the toplevel' if identifier else 'the outputs'))
+        said = (reply.stderr or b'').decode(errors='replace').strip().splitlines()
+        raise RuntimeError('grim could not capture ' + ('the toplevel' if identifier else 'the outputs') + (': ' + said[0][:160] if said else ''))
     return parse_ppm(reply.stdout)
 
 
@@ -2806,7 +2812,8 @@ def x11_windows(query):
 
 
 def x11_portal_windows(found, request):
-    """Wait for the desktop to focus its own chooser. Never activate it over another client."""
+    """Wait for the desktop to focus its own chooser. Never activate it over another client.
+    UNFOCUSED: the chooser that lies in full view in front of its program while that still has the keyboard, and where to CLICK on it."""
     if len(found) != 1:
         return []
     window, parent = found[0], request['parent']
@@ -2814,7 +2821,7 @@ def x11_portal_windows(found, request):
     if 'pin' in request and request['pin'] != [pid, wid]:
         raise RuntimeError('The X11 portal window changed before input')
     if (not _real_pid(pid) or window['name'] != request['title'] or window['override_redirect']
-            or window['states']['minimized'] or not window['states']['active']):
+            or window['states']['minimized'] or window['states']['active'] == bool(request.get('unfocused'))):
         return []
     transient = run('xprop', '-id', wid, 'WM_TRANSIENT_FOR')
     link = re.fullmatch(r'WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)', transient)
@@ -2830,7 +2837,21 @@ def x11_portal_windows(found, request):
                             'visible': True, 'showing': True}, toplevel=True, detail=False)
         top = [n for n in nodes if n['role'] in ('dialog', 'file chooser', 'frame')
                and n.get('rect') and min(n['rect'][2:]) > 0]
-        if len(top) != 1 or not x11_foreground({'geometry': window})['ok']:
+        if len(top) > 1:
+            # KDE lists its folder window twice: the one on the screen, and Qt's own empty one, 640 by 480, that no X11 window belongs to.
+            box = [window[k] for k in ('x', 'y', 'width', 'height')]
+            top = [n for n in top if all(abs(a - b) <= 2 for a, b in zip(n['rect'], box))]
+        front = x11_foreground({'geometry': window}) if len(top) == 1 else None
+        if request.get('why'):      # asked once the check has given up
+            raise RuntimeError('screen readers get %s and X11 %s; in front: %s; the keyboard is with window %s' % (
+                [(n['role'], n.get('rect')) for n in nodes], [window[k] for k in ('x', 'y', 'width', 'height')], front, x11_focus_owner()))
+        if front and request.get('unfocused'):
+            stack, click = front['stacking'], [window['x'] + window['width'] // 2, window['y'] + window['height'] - 50]
+            # Nothing above it touches it: what is named otherwise is the window with the keyboard.
+            clear = (front['active'] == parent and parent in stack and wid in stack and stack.index(parent) < stack.index(wid)
+                     and front['obscuring_window_id'] in (None, parent) and wid in x11_hit(click)['path'])
+            return [dict(window, click=click)] if clear else []
+        if not (front and front['ok']):
             return []
     return [window]
 
@@ -2864,7 +2885,10 @@ def geometry(query):
                 raise RuntimeError('native selector output geometry is unavailable')
         found = x11_windows(query)
         if query.get('accessible'):
-            nodes = accessible({'owned':True, 'visible':True, **query['accessible']})
+            wanted = {'owned':True, 'visible':True, **query['accessible']}
+            nodes = accessible(wanted)
+            if not nodes and wanted.get('role') == 'dialog':
+                nodes = accessible({**wanted, 'role': 'alert'})     # what newer Qt calls a message box
             if query.get('no_buttons'):
                 # Nor is the choice of a list on a page of Settings, "Default action: Capture region" (Mint, 2026-12-23).
                 nodes = [n for n in nodes if n.get('role') not in ('push button', 'button', 'combo box', 'list item', 'menu item',

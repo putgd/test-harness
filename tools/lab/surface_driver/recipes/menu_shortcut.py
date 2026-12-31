@@ -12,7 +12,7 @@ from . import in_turn, tray
 
 GONE = 'the shortcut for an area closes the menu first: the picture shows what lay behind it'
 KEPT = 'the shortcut for the desktop leaves the menu open: it is in the picture'
-# Cinnamon gives no program a way to close its open tray menu (#3884): there put.gd says what to do, and that has to work.
+# Cinnamon and Budgie own their popups (#3884, #3922, #4443).
 ASKS = "the menu stays open, and put.gd's message on the screen asks to close it and try again"
 AGAIN = 'with the menu closed, the same shortcut selects an area: the picture shows what lies there'
 MESSAGE = 'Close it, then try again.'
@@ -53,7 +53,7 @@ def needs_shortcut(ctx, action):
 
 def stays_open(ctx):
     """No program can close the tray menu on this desktop."""
-    return 'cinnamon' in ctx.desktop
+    return 'cinnamon' in ctx.desktop or ctx.desktop in ('fedora-budgie-wayland', 'ubuntu-budgie-x11')
 
 
 def _begin(ctx):
@@ -97,7 +97,7 @@ def _press(ctx, action):
 @in_turn.check
 def closes_tray_menu(ctx):
     """Over the open menu the area shortcut starts a selection without it, and the desktop shortcut takes a picture with it.
-    Cinnamon keeps its menu open: there put.gd asks to close it, and the area shortcut works after that."""
+    Cinnamon and Budgie keep their menu open: there put.gd asks to close it, and the area shortcut works after that."""
     _begin(ctx)
     for action in ('region', 'desktop'):
         needs_shortcut(ctx, action)
@@ -154,13 +154,15 @@ def closes_tray_menu(ctx):
             tray._dismiss_menu(ctx, keys=False)
             time.sleep(1)
 
-    def picture(action, menu=True, says=None):
+    def picture(action, menu=True, says=None, closed_scene=None):
         """What the shortcut for ACTION saved of the place of the menu, that place without the menu, and with it. SAYS are the words
         for a selection that doesn't start."""
-        before, opened, box = opened_menu()
+        before, opened, box = closed_scene if closed_scene is not None else opened_menu()
         behind, over = before.crop(box), opened.crop(box)
         with tidy(before, box):
-            if not menu:
+            if closed_scene is not None:
+                ctx.expect(not is_open(before, box), 'the menu is closed before retry')
+            elif not menu:
                 close(before, box)
             else:
                 tray._menu_frame(ctx, 'menu-open')
@@ -194,26 +196,41 @@ def closes_tray_menu(ctx):
         in_turn.found(ctx, shortcut=pressed['action'], like_the_screen_without_the_menu=round(alike, 3))
         ctx.expect(alike >= seen.SHARE, GONE)
 
+    retry_scene = None
+
     def asked():
-        before, _, box = opened_menu()
+        nonlocal retry_scene
+        before, opened, box = opened_menu()
         with tidy(before, box):
             if not pressed['menu']:
                 close(before, box)
             known = [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
             previous = {o['id'] for o in tray._recent(ctx)}
             _press(ctx, 'region')
-            ctx._operation = tray._new_operation(ctx, previous, 'region')['id']
+            operation = tray._new_operation(ctx, previous, 'region')
+            ctx._operation = operation['id']
+            words = tray.BUDGIE_MENU_GUIDANCE if ctx.desktop == 'fedora-budgie-wayland' else MESSAGE
 
             def message():
-                return next((n for n in ctx.notifications() if n.get('id') not in known and MESSAGE in n.get('body', '')), None)
+                return next((n for n in ctx.notifications() if n.get('id') not in known and words in n.get('body', '')), None)
             notice = ctx.wait(message, ASKS, timeout=10)
             tray._drawn_notice(ctx, notice)
+            if ctx.desktop == 'fedora-budgie-wayland':
+                tray._budgie_menu_guidance_drawn(ctx)
             in_turn.picture(ctx, 'put-gd-asks', seen.screen(ctx))
             in_turn.found(ctx, message=notice['body'], menu_open=is_open(before, box))
             ctx.expect(is_open(before, box), ASKS)
+            if ctx.desktop == 'fedora-budgie-wayland':
+                failed = tray._settled(ctx, operation)
+                ctx.expect(failed['state'] == 'failed' and failed['error']['code'] == 'region_input_held',
+                           'the blocked selection ended with its input-focus error')
+                retry_scene = before, opened, box
 
     def works_again():
-        saved, behind, _ = picture('region', menu=not pressed['closed'], says=AGAIN)
+        closed_scene = retry_scene if pressed['closed'] else None
+        if closed_scene is not None:
+            quiet_screen(ctx)
+        saved, behind, _ = picture('region', menu=not pressed['closed'], says=AGAIN, closed_scene=closed_scene)
         in_turn.picture(ctx, 'after-the-menu-is-closed', saved)
         alike = seen.alike(*shared(saved, behind))
         in_turn.found(ctx, shortcut='region', menu_closed_by_hand=pressed['closed'], like_the_screen_without_the_menu=round(alike, 3))

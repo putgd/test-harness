@@ -30,7 +30,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import quote
 
 from tools.lab.map_suite.proof import proves
-from tools.lab.surface_driver import seen
+from tools.lab.surface_driver import seen, typed
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, Stopped, beside_the_failure, recipe
 from tools.lab.surface_driver.probe import WINDOW_ROLES, normalize_role
 from tools.lab.surface_driver.profiles import allow_missing_object_names
@@ -126,14 +126,14 @@ def _distinct_text(ctx, row):
 
 def _search(ctx, text):
     ctx.click('historySearch', window='history')
-    ctx.keys('Ctrl+A')
+    applied = 'search is applied by real input'
     if text:
-        ctx.type_text(text)
+        typed.replace(ctx, text, lambda: _state(ctx)['query']['search'], 'Return', what=applied)
     else:
+        ctx.keys('Ctrl+A')
         ctx.keys('Backspace')
-    ctx.keys('Return')
-    ctx.wait(lambda: not _state(ctx)['busy'] and _state(ctx)['query']['search'] == text,
-             'search is applied by real input')
+        ctx.keys('Return')
+    ctx.wait(lambda: not _state(ctx)['busy'] and _state(ctx)['query']['search'] == text, applied)
 
 
 def _focus_items(ctx):
@@ -348,8 +348,8 @@ def _cli(ctx, *args):
 
 
 def _page_says(ctx, said):
-    """The words beside Previous and Next are SAID. Mint's Qt 6.4 passes no ids on: there it is the one label that says so (#3184)."""
-    if ctx.profile.get('at_spi', {}).get('object_names') is False:
+    """The words beside Previous and Next are SAID. Some X11 desktops' Qt passes no ids on: there it is the one label that says so (#3184)."""
+    if ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx):
         return len(_nodes(ctx, name=said)) == 1
     return any(said in (node.get('name') or node.get('text') or '') for node in _nodes(ctx, objectName='historyPagePosition'))
 

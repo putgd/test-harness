@@ -12,6 +12,7 @@ OWN_WINDOWS_AS = {'aurora-kde-wayland': 'kubuntu-kde-wayland', 'debian-kde-wayla
 OWN_WINDOWS = ('editor.json', 'history.json', 'settings.json')
 # Share Settings list items and History menus without replacing the desktop's other windows or input policy.
 SETTINGS_AS = {'omarchy-hyprland-wayland': 'kubuntu-kde-wayland', 'neon-kde-wayland': 'kubuntu-kde-wayland'}
+EDITOR_AS = {'neon-kde-wayland': 'kubuntu-kde-wayland'}     # the same for the editor's colour, menu and discard windows
 
 # These container images share shell and widget selectors. Each profile supplies
 # its own identity, session, browser and file manager. Never copy a guest's paths.
@@ -87,9 +88,9 @@ def load_profile(desktop, directory=None):
         if name in OWN_WINDOWS and shared != fragments[name] and shared.exists():
             fragment = merge(json.loads(shared.read_text()), fragment)
         value = merge(value, fragment)
-    for name in ('settings.json', 'history.json') if desktop in SETTINGS_AS else ():
-        shared = directory / (SETTINGS_AS[desktop] + '.d') / name
-        if shared.exists():
+    for name, others in (('settings.json', SETTINGS_AS), ('history.json', SETTINGS_AS), ('editor.json', EDITOR_AS)):
+        shared = directory / (others.get(desktop, '') + '.d') / name
+        if desktop in others and shared.exists():
             theirs = json.loads(shared.read_text())
             for key in ('mcp_python', 'mcp_helper'):    # where Kubuntu's guest has them
                 theirs.pop(key, None)
