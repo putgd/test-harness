@@ -763,6 +763,22 @@ class PlasmasBannerIsReadOffTheScreen(unittest.TestCase):
                 tray._drawn_notice(ctx, notice)
             self.assertEqual((len(read), seen_by[-1]), (2, 3))
 
+    def test_a_banner_inside_something_that_does_not_say_it_is_visible_is_found(self):
+        """Neon Unstable, 2026-12-30: Plasma 6.9 Dev showed the banner, and a query for visible nodes gave nothing."""
+        banner = {'name': 'Recording stopped', 'role': 'notification', 'visible': True, 'showing': True, 'rect': [1556, 839, 324, 139]}
+
+        def waits(ready, words, timeout):
+            if not ready():
+                raise AssertionError(words)
+        ctx = SimpleNamespace(recipe=SimpleNamespace(name='tray.recording_stopped', red=None), profile={'notifications': {'accessible': {'application': 'plasmashell*'}}},
+                              accessible=lambda query: [] if 'visible' in query or 'showing' in query else [banner], expect=self.assertTrue, wait=waits,
+                              target=SimpleNamespace(capture_image=lambda head: Image.new('RGB', (1920, 1080))))
+        with patch.object(tray, '_ocr_frame', return_value=False):
+            tray._drawn_notice(ctx, {'summary': 'Recording stopped', 'body': ''})
+            for gone in ({'visible': False}, {'showing': False}, {'rect': None}):
+                with self.subTest(gone=gone), patch.dict(banner, gone), self.assertRaises(AssertionError):
+                    tray._drawn_notice(ctx, {'summary': 'Recording stopped', 'body': ''})
+
     def test_it_is_read_in_the_same_three_ways_as_before_a_click(self):
         """Debian, 2026-12-23: the whole banner lay on its wallpaper, and the corner was read as one block only: "Jpload complete"."""
         block, scattered, by_place = '--psm 6 2', '--psm 11 2', '--psm 11 -c thresholding_method=1 2'

@@ -3295,9 +3295,8 @@ def recording_stopped(ctx):
         recording = recordings.started(scope, scene, watched=_windowed_stop_pattern(ctx, scene))
     else:
         recording = recordings.started(scope, scene)
-    if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl' or ctx.desktop == 'neon-unstable-kde-wayland':
+    if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl':
         # Hyprland gives the review the place of a full-screen window that it covers, and a full-screen window covers the banners.
-        # Plasma 6.9 Dev keeps the banners back while a window is full screen, and only its bell in the panel says so.
         scene.command('small')
     ctx.wait(lambda: ctx.call('recording.inspect', {'id': recording})['state'] == 'reviewing', 'the recording stops at the limit', timeout=75)
     notice = _notice(ctx, 'Recording stopped', body='Largest file')
@@ -4400,8 +4399,10 @@ def _drawn_notice(ctx, notice, *, by_body=False):
             if _ocr_frame(ctx, notice, (width - 480, height // 2, 480, height // 2), by_body):
                 return True
         for field in ('text', 'name') if by_body else ('name',):
-            nodes = ctx.accessible({**policy, field: name, 'visible': True, 'showing': True})
-            if any(on_screen(n) for n in nodes):
+            # In Plasma 6.9 Dev something around the banner doesn't say that it is visible, and a query for visible nodes stops there.
+            around = {} if str(policy.get('application', '')).startswith('plasmashell') and not tier1 else {'visible': True, 'showing': True}
+            nodes = ctx.accessible({**policy, field: name, **around})
+            if any(n.get('visible', True) and n.get('showing', True) and on_screen(n) for n in nodes):
                 return True
         return False
     # On a slow guest one look at the screen readers' tree takes longer than three seconds.
