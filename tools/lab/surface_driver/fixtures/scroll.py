@@ -1144,6 +1144,27 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         row = self.layout().row
         return self.spec["rows"] * row + (self.spec["header"] + self.spec["footer"]) * self.state()["dpr"]
 
+    def screen_behind(self, most=120):
+        """How many px the screen stands behind the page now, read from the X server by a program of its own; 0 where that can't be told.
+
+        On Budgie X11 the screen can stay where it was for seconds after the page has moved on, with no capture running
+        (putgd/put.gd-desktop#4473). A capture then ends where the screen ended. MOST: a wheel notch, so a real loss still counts.
+        """
+        now = self.state()
+        if self.ctx.profile["session"] != "x11" or now["dpr"] != 1:
+            return 0
+        shot, (x, y, width, height) = self.scope.root + "/screen.png", self.rect
+        if self.ctx.shell("ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -video_size %dx%d -i \"$DISPLAY+%d,%d\" -frames:v 1 %s"
+                          % (width, height, x, y, shlex.quote(shot)))["returncode"]:
+            return 0
+        picture = self._fetched(shot)
+        for behind in range(min(most, int(now["y"])) + 1):
+            if self.read(picture, start=now["y"] - behind, height=height).ok:
+                if behind:
+                    self.ctx.note(f"the screen stands {behind} px behind the page, so the picture may end there")
+                return behind
+        return 0
+
     def rows(self, **wanted):
         return self.read(self.saved(), **wanted)
 

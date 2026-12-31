@@ -610,21 +610,23 @@ def scroll_from_top(ctx):
         start_y = s.state()['y']
         s.begin('putgd')
         s.by_itself()
+        behind = s.screen_behind() if s.view.get('endReason') == 'end_of_content' else 0
         if s.view['state'] not in ('done', 'failed', 'cancelled'):
             s.finish()
         picture = s.saved()
         in_turn.picture(ctx, label, picture)
-        return picture, start_y
+        return picture, start_y, behind
 
     def captures_from_top():
-        picture, start_y = run_capture('scroll-from-top')
-        result = s.read(picture)
+        picture, start_y, behind = run_capture('scroll-from-top')
+        result = s.read(picture, height=s.whole() - behind)
         in_turn.found(
             ctx,
             from_top='on',
             started_at_y=start_y,
             height=picture.height,
             expected_whole=s.whole(),
+            screen_behind_page=behind,
             first_row=getattr(result, 'first', None),
             ok=result.ok,
             problems=getattr(result, 'problems', ()),
@@ -633,9 +635,9 @@ def scroll_from_top(ctx):
         s.over()
 
     def captures_from_here():
-        picture, start_y = run_capture('scroll-from-midway')
+        picture, start_y, behind = run_capture('scroll-from-midway')
         scale = s.state()['dpr']
-        expected_height = s.whole() - round(start_y * scale)
+        expected_height = s.whole() - round(start_y * scale) - behind
         result = s.read(picture, start=start_y, height=expected_height)
         first_row = getattr(result, 'first', None)
         in_turn.found(
