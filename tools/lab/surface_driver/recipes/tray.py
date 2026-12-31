@@ -2670,7 +2670,7 @@ def _click_title(ctx, summary, button='left', beside=False, above=False, still=l
                 return False
             # When a banner below it closes, Plasma moves this one down, and the click went to the bare desktop (Debian, 2026-12-23, #3670).
             if now and not (now[0] <= middle[0] <= now[0] + now[2] and now[1] <= middle[1] <= now[1] + now[3]):
-                moved.append(now)
+                moved.append((now, image))
             return now is not None and not moved
         try:
             if rest:
@@ -2681,8 +2681,8 @@ def _click_title(ctx, summary, button='left', beside=False, above=False, still=l
         except RecipeBlocked:
             if not moved or not again:
                 raise
-            ctx.note('the banner moved from %d,%d to %d,%d before the input; its words are read again' % (*place[:2], *moved[-1][:2]))
-            place = moved[-1]
+            ctx.note('the banner moved from %d,%d to %d,%d before the input; its words are read again' % (*place[:2], *moved[-1][0][:2]))
+            place, looked[:] = moved[-1][0], [moved[-1][1]]        # unchanged() compares with the picture that has the words there
 
 
 def _pointer_away(ctx):
@@ -2753,8 +2753,9 @@ def _card_clicked(ctx, notice, desktop='Omarchy'):
         ctx.blocked(desktop + ' did not report a click on this card')
 
 
-def _card_clicked_and_kept(ctx, notice, label, picture):
-    """The same, and PICTURE, taken before the click, is kept only after it: keeping it took three of the eight seconds that a card is there."""
+def _card_clicked_and_kept(ctx, notice, label):
+    """The same, and the screen from before the click is kept only after it: keeping it took three of the eight seconds that a card is there."""
+    picture = ctx.target.capture_image(0)
     try:
         _card_clicked(ctx, notice)
     except Stopped:
@@ -4138,13 +4139,12 @@ def click_opens_putgd(ctx):
             ctx.expect(notice['actions'][-2:] == ['default', 'Open put.gd'], 'the notification offers a click that opens put.gd')
             return notice
         notice, clicked = another(), []
-        before = ctx.target.capture_image(0)
         opens = 'a click on "%s" opens put.gd' % title
 
         def click():
             this = another() if ctx.red else notice       # the red run waited before this click, and a card is gone after ten seconds
             clicked.append(True)
-            _card_clicked_and_kept(ctx, this, label, before)
+            _card_clicked_and_kept(ctx, this, label)
 
         def opened():
             try:
@@ -4182,14 +4182,13 @@ def click_opens_putgd(ctx):
     with default_browser(ctx, 'firefox', restrict_to=server.endpoint):
         _uncovered(ctx)
         now, clicked = list(with_a_link()), []
-        before_link = ctx.target.capture_image(0)
         fetches = 'a click on the notification of one file opens its link in the browser'
 
         def click():
             if ctx.red:
                 now[:] = with_a_link()
             clicked.append(True)
-            _card_clicked_and_kept(ctx, now[0], 'link', before_link)
+            _card_clicked_and_kept(ctx, now[0], 'link')
 
         def fetched():
             _, link, before = now

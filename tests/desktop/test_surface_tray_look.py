@@ -1525,14 +1525,37 @@ class AClickOnABanner(unittest.TestCase):
     @staticmethod
     def omarchy(card=True, title=(200, 210, 240)):
         """The top right of Omarchy's screen: a card with a border, its title and a line above its button, on a wallpaper that is nowhere of one colour."""
-        image = Image.new('RGB', (1920, 1080))
-        image.putdata([(x * 7 % 256, y * 5 % 256, (x + y) % 256) for y in range(1080) for x in range(1920)])
+        size = 1920 * 1080 * 3
+        image = Image.frombytes('RGB', (1920, 1080), (bytes(range(251)) * (size // 251 + 1))[:size])
         if card:
             image.paste((122, 162, 247), (1535, 31, 1915, 144))
             image.paste((26, 27, 38), (1537, 33, 1913, 142))
             image.paste((59, 62, 78), (1537, 107, 1913, 108))
             image.paste(title, (1601, 46, 1735, 60))
         return image
+
+    def test_a_card_that_moves_on_is_compared_with_the_picture_that_had_it_there(self):
+        """After a first move, the picture of the first look shows only wallpaper at the new place. The same wallpaper there again is not the title."""
+        def screen(down):
+            image, card = self.omarchy(card=False), self.omarchy().crop((1535, 31, 1915, 144))
+            image.paste(card, (1535, 31 + down))
+            return image
+
+        def ocr(_ctx, image, **_how):
+            read.append(image.size)
+            return [{'rect': [61, 13, 134, 14], 'text': 'Upload complete'}] if image.width == 368 else []
+
+        def click_drawn(x, y, _head, still, button):
+            if not still(images.pop(0)):
+                raise RecipeBlocked('the drawn target moved or was covered before the input')
+            clicked.append((x, y))
+        for downs, there, reads in (((0, 200, 200), 253, 2), ((0, 200, 60, 60), 113, 3)):
+            images, clicked, read = [screen(down) for down in downs], [], []
+            ctx = SimpleNamespace(profile={'notification_server': 'quickshell', 'notifications': {}}, wait=lambda ready, words, timeout: ready(), note=lambda words: None,
+                                  click_drawn=click_drawn, target=SimpleNamespace(capture_image=lambda _head, images=images: images.pop(0)))
+            with self.subTest(downs=downs), patch.object(tray, '_ocr', ocr):
+                tray._click_title(ctx, 'Upload complete')
+                self.assertEqual((clicked, len(read)), ([(1668, there)], reads))
 
     def click_on_omarchy(self, *images, on_card=True):
         """Where the click went, and the size of each picture that was read. IMAGES: the first look, then what is there just before each input."""
@@ -1564,7 +1587,7 @@ class AClickOnABanner(unittest.TestCase):
         self.assertEqual(self.click_on_omarchy(self.omarchy(), self.omarchy(), on_card=False), (there, [(368, 109), (500, 510)]))
 
     def test_the_picture_from_before_a_click_on_a_card_is_kept_after_it(self):
-        for error, kept in ((None, ['click', 'kept']), (RecipeBlocked('closed'), ['click', 'kept']), (RecipeFailed('no'), ['click', 'kept']), (Stopped('over'), ['click'])):
+        for error, kept in ((None, ['seen', 'click', 'kept']), (RecipeBlocked('closed'), ['seen', 'click', 'kept']), (RecipeFailed('no'), ['seen', 'click', 'kept']), (Stopped('over'), ['seen', 'click'])):
             done = []
 
             def click(_ctx, _notice, error=error, done=done):
@@ -1574,7 +1597,7 @@ class AClickOnABanner(unittest.TestCase):
             with self.subTest(error=error), patch.object(tray, '_card_clicked', click), \
                     patch.object(tray.in_turn, 'picture', lambda _ctx, label, image, done=done: done.append('kept')), \
                     self.assertRaises(type(error)) if error else contextlib.nullcontext():
-                tray._card_clicked_and_kept(SimpleNamespace(note=lambda words: None), {}, 'failed', object())
+                tray._card_clicked_and_kept(SimpleNamespace(note=lambda words: None, target=SimpleNamespace(capture_image=lambda _head: done.append('seen'))), {}, 'failed')
             self.assertEqual(done, kept)
 
     def test_a_banner_plasma_does_not_name_is_clicked_where_it_is_read(self):
