@@ -1042,12 +1042,11 @@ class EndpointSafety(unittest.TestCase):
 
 class ProbeInterpreter(unittest.TestCase):
     """Each reading is a process of its own, split off from a starter that has never looked at the desktop."""
-    SOURCE = 'import os, sys\nWALK_SECONDS = 7.5\ndef load_libraries(): pass\ndef accessible(query):\n    return [os.getpid(), sys.argv, WALK_SECONDS]\n'
+    SOURCE = 'import os, sys\nWALK_SECONDS = 7.5\ndef accessible(query):\n    return [os.getpid(), sys.argv, WALK_SECONDS]\n'
     # Reads who serves a socket, and does its best to be answered from before: it keeps its connection, as probe.py does.
     KEEPING = """
 import os, socket
 kept = {}
-def load_libraries(): pass
 def who(query):
     os.environ['SD_TEST_SEEN'] = os.environ.get('SD_TEST_SEEN', '') + 'x'
     if 'line' not in kept:
@@ -1127,7 +1126,7 @@ accessible = tray = who
         self.assertEqual(ask()[1], ['-'])
 
     def test_a_reading_that_hangs_or_dies_ends_alone(self):
-        ask, children = self.server('import os, time\ndef load_libraries(): pass\ndef accessible(query):\n    if query.get("die"): os._exit(3)\n'
+        ask, children = self.server('import os, time\ndef accessible(query):\n    if query.get("die"): os._exit(3)\n'
                                     '    if query.get("hang"): time.sleep(60)\n    return os.getpid()\n', dump=.3, kill=1)
         began = time.monotonic()
         self.assertRegex(ask(fails=True, hang=True), r'timed out in accessible:\d+')
@@ -1152,7 +1151,7 @@ accessible = tray = who
         asked = {name for path in Path(target.__file__).parent.rglob('*.py') for name in re.findall(r"\._probe\('(\w+)'", path.read_text())}
         self.assertIn('live_controls', asked)
         self.assertEqual(asked - set(known), set())
-        self.assertEqual([name for name in known.values() if not callable(getattr(probe, name, None))], [])
+        self.assertEqual([name for name in (*known.values(), 'load_libraries') if not callable(getattr(probe, name, None))], [])
 
 
 if __name__=='__main__':unittest.main()

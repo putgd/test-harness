@@ -193,7 +193,7 @@ def be_the_starter(channel):
     with open(os.devnull, 'r+b', buffering=0) as nothing:
         os.dup2(nothing.fileno(), 0)    # the requests and the replies are the server's alone
         os.dup2(nothing.fileno(), 1)
-    namespace['load_libraries']()
+    namespace.get('load_libraries', lambda: None)()
     while True:
         size = channel.recv(8, socket.MSG_WAITALL)
         if len(size) < 8:
