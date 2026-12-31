@@ -130,7 +130,7 @@ class X11AppSelectors(unittest.TestCase):
                 self.assertEqual(ctx._window_query('about')['title'], '^About put.gd$')
                 self.assertRegex('Reset limits to defaults — put.gd', ctx._window_query('settingsConfirm')['title'])
                 self.assertEqual(ctx.profile['live_controls']['resetAdvancedDefaults'],
-                                 dict(name='Reset resource and history limits…', role='push button'))
+                                 dict(name='Reset resource, history and log limits…', role='push button'))
                 self.assertIn('Help for While selecting', ctx.profile['control_names']['regionSelectionModeHelp'])
                 ctx._place_of('text:Clear selection', 'historySelectionMore')
                 ctx.geometry.assert_called_with('history')

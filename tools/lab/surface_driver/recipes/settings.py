@@ -806,12 +806,15 @@ def about_version(ctx):
 
 
 def _default_limits():
+    """All that "Reset resource, history and log limits…" brings back."""
     return {'limits': {'maxFiles': 100, 'pendingOperations': 8, 'concurrentUploads': 3,
                           'maxFileBytes': 'auto', 'maxBatchBytes': 'auto', 'pendingArtifactBytes': 'auto',
                           'pendingImageBytes': 67108864, 'clipboardTextBytes': 16777216,
-                          'imagePixels': 100000000, 'imageBytes': 536870912},
+                          'imagePixels': 100000000, 'imageBytes': 536870912,
+                          'recordingAnimationSeconds': 60, 'recordingAnimationEdge': 1280},
                 'retention': {'failedArtifactDays': 7, 'recentActivityLimit': 100,
-                              'previewCacheBytes': 1073741824, 'historyRetentionDays': None}}
+                              'previewCacheBytes': 1073741824, 'historyRetentionDays': None,
+                              'unlimitedPreviews': False, 'logDays': 14, 'logBytes': 52428800}}
 
 
 def _changed_limits():
@@ -819,7 +822,8 @@ def _changed_limits():
     return {'limits': {key: (1073741824 if value == 'auto' else max(1, value // 2))
                           for key, value in defaults['limits'].items()},
                'retention': {'failedArtifactDays': 3, 'recentActivityLimit': 23,
-                             'previewCacheBytes': 134217728, 'historyRetentionDays': 30}}
+                             'previewCacheBytes': 134217728, 'historyRetentionDays': 30,
+                             'unlimitedPreviews': True, 'logDays': 5, 'logBytes': 10485760}}
 
 
 def _reset_question(ctx, answer):

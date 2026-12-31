@@ -139,12 +139,22 @@ class DriverContext(Context):
             self._recording_bar_before = [w['id'] for w in self._probe(
                 'compositor_windows', {'compositor': self.profile['compositor']})['windows']]
 
+    def _own_second(self):
+        """put.gd names a picture by the second it was opened in, and a check finds a picture by its name: two of one second share it.
+
+        A whole second apart, and not the next second here, because the clock of a guest or another machine can differ from ours."""
+        left = getattr(self, '_opened_at', float('-inf')) + 1.05 - time.monotonic()
+        if left > 0:
+            time.sleep(left)
+
     def call(self, method, params=None, *, cleanup=False):
         if cleanup:
             if method not in RECORDING_CLEANUP_METHODS:
                 raise RecipeBlocked('resident cleanup is limited to recording inspection/cancellation')
         else:
             self._check_time()
+        if method == 'editor.open':
+            self._own_second()
         if method == 'recording.prepare':
             self.before_recording()
         if method == 'recording.stop' and self.graphics is not None:
@@ -169,6 +179,8 @@ class DriverContext(Context):
                     took=time.monotonic()-asked
                     self.note('put.gd was still starting: it took %s %.1f s after it was first asked%s' % (
                         method, took, ', which is unusually long' if took > STARTING_LONG else ''))
+                if method == 'editor.open':
+                    self._opened_at = time.monotonic()
                 self.evidence.redactor.remember(result)
                 if self.graphics is not None:
                     self.graphics.observe(method, params, result)
