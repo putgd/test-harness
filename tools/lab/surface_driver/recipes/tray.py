@@ -162,9 +162,9 @@ def _node(ctx, name, role=None, timeout=10):
         return ctx.wait(find, 'visible desktop node: ' + name, timeout=timeout)
     except Stopped:
         raise
-    except DriverFailed:
+    except RecipeFailed:
         if role == 'menu item' and getattr(ctx, '_tray_drawn', None):
-            with beside_the_failure(ctx, 'what the menu reads'):
+            with beside_the_failure(ctx, 'what the menu reads', seconds=15):
                 ctx.note('the menu reads: ' + ' | '.join(line['text'] for line in ctx._tray_drawn._lines()[1]))
         raise
 
