@@ -3752,6 +3752,8 @@ def shortcut_suffix(ctx):
         in_turn.look(ctx, lambda: hotkeys({action: 'Ctrl+Shift+F%d' % n for n, action in enumerate(CHORDS, 2)}), shown,
                      lambda: hotkeys(CHORDS), shows=words)
     in_turn.end(ctx)
+# suite.py asks. Omarchy's menu draws words and arrows only (2026-12-31), so there it can only stop.
+shortcut_suffix.made_for = lambda desktop, having: not desktop.startswith('omarchy')
 
 
 BIG = 60 * 1024 * 1024       # above 64 MiB put.gd sends it in parts
