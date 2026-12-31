@@ -435,9 +435,39 @@ class Target:
         self._last_heartbeat=time.clock_gettime(time.CLOCK_BOOTTIME)
         self._lock_valid_until=now+max(0,expiry-1)
 
+    def _on_this_machine(self):
+        """Whether the driver runs on the desktop's own machine (physical_host.py, "transport": "local")."""
+        return getattr(self.physical, 'endpoint', None) == 'local'
+
+    def _own_session(self, timeout):
+        """The desktop session's environment, read from its live shell again for every command and never kept."""
+        from tools.lab.record_run import RunError, session_environment
+        try:
+            return session_environment(timeout)[0]
+        except (RunError, OSError, subprocess.TimeoutExpired) as error:
+            raise lab.LabError('no desktop session on this machine') from error
+
+    def _command_here(self, command, given, timeout):
+        """COMMAND in the private session on this machine, with GIVEN on its stdin and never in an argument.
+
+        What the ssh route does with three more interpreters: one to read the session's environment there, one to
+        bring the exit status and both outputs back apart, and for the CLI one to hand over its parameters.
+        """
+        self.heartbeat(force=True)
+        try:
+            result = subprocess.run([*self.physical.ssh_arguments, self.physical.endpoint, 'set -eu\n' + self.prefix() + 'exec ' + command],
+                                    input=given, env={**os.environ, **self._own_session(timeout)}, text=True, capture_output=True, timeout=timeout)
+        except (lab.LabError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+            # In the ssh route's words. Never GuestUnreachable: there is no machine in between that could be lost.
+            raise RecipeBlocked('target session command unavailable: LabError exit 1') from error
+        return {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+
     def session(self, body, timeout=60):
         # lab.guest_session discovers the native bus and absolute Wayland socket
         # before the private runtime is substituted. Reuse exactly that path.
+        if self._on_this_machine():
+            exports = ''.join('export '+k+'='+shlex.quote(v)+'\n' for k,v in self._own_session(timeout).items())
+            return self.physical.ssh(self.run, 'set -eu\n' + exports + body, timeout)
         if self.physical:
             profile = self.physical.config['profile']
             from tools.lab.record_run import session_environment
@@ -468,6 +498,8 @@ class Target:
             ('XDG_CACHE_HOME','cache'),('XDG_RUNTIME_DIR','runtime')))
 
     def execute(self, script, timeout=60):
+        if self._on_this_machine():
+            return self._command_here('sh -s', script, timeout)
         # Shell commands include resident launch, raises and CLI mutations. Treat
         # every physical execute as mutating rather than infer safety from text.
         self.heartbeat(force=bool(self.physical))
@@ -590,6 +622,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         if not args:
             raise RecipeBlocked('CLI method required')
         payload = args[1] if len(args) > 1 else '{}'
+        if self._on_this_machine():
+            return self._command_here(shlex.join(['putgd-cli','--socket',self.socket,'--params-stdin',args[0]]), payload, timeout)
         code = 'import subprocess,sys\np=subprocess.run('+repr(['putgd-cli','--socket',self.socket,'--params-stdin',args[0]])+',input='+repr(payload.encode())+',stdout=subprocess.PIPE,stderr=subprocess.PIPE)\nsys.stdout.buffer.write(p.stdout);sys.stderr.buffer.write(p.stderr);sys.exit(p.returncode)\n'
         return self.execute("python3 - <<'SD_CLI'\n"+code+'SD_CLI\n', timeout)
 
