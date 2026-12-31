@@ -914,6 +914,23 @@ class DriverContext(Context):
     def _kwin_pointer(self, window):
         return self.host == 'container' and self.profile.get('windows', {}).get(window, {}).get('verify_pointer')
 
+    def _uses_kwin_mouse(self):
+        """Per-desktop switch for desktops whose VNC portal drops absolute pointer moves."""
+        return (getattr(self, 'host', None) == 'container'
+                and bool(getattr(self.target, 'physical', None))
+                and bool(self.profile.get('kwin_eis_mouse'))
+                and self.target._virtual_outputs is None)
+
+    def _move_pointer(self, x, y, w, h, head):
+        if self._uses_kwin_mouse():
+            if head:
+                raise RecipeBlocked('KWin pointer requires a point inside the single container head')
+            self.target.kwin_pointer(*self._global_point(x, y, head))
+            if self.environment.setdefault('placement_details', {}).get('input_backend') == 'vnc':
+                self.environment['placement_details']['input_backend'] = 'kwin-eis+vnc'
+            return
+        self.target.pointer(x, y, w, h, head=head)
+
     def _cursor(self, editor=None):
         snapshot = self._probe('compositor_windows', {'compositor': self.profile['compositor']})
         if editor is not None:
@@ -1077,29 +1094,29 @@ class DriverContext(Context):
                 time.sleep(.05)
         elif not positioned and getattr(self, 'host', None) == 'container':
             # As rfb.RFB.click does: krfb behind x11vnc loses a press that arrives together with a move.
-            self.target.pointer(x,y,w,h,head=head)
+            self._move_pointer(x, y, w, h, head)
             time.sleep(.05)
         self._pointer_arrived(x,y,head)
-        if self._click_count > 1 and self.target.physical:
-            with self.target.one_gesture():
-                began = time.monotonic()
+        buttons = self.target.kwin_buttons() if self._uses_kwin_mouse() and not self.target._kwin_buttons else contextlib.nullcontext()
+        with buttons:
+            if self._click_count > 1 and self.target.physical:
+                with self.target.one_gesture():
+                    began = time.monotonic()
+                    self._clicks(x,y,w,h,button,head)
+                    took = time.monotonic()-began
+                if took > DOUBLE_CLICK_SECONDS:
+                    raise RecipeBlocked('the lab clicked too slowly for a double-click')
+            else:
                 self._clicks(x,y,w,h,button,head)
-                took = time.monotonic()-began
-            if took > DOUBLE_CLICK_SECONDS:
-                raise RecipeBlocked('the lab clicked too slowly for a double-click')
-        else:
-            self._clicks(x,y,w,h,button,head)
 
     def _pointer_arrived(self,x,y,head,move=False):
-        """The development version of Plasma in KDE neon Unstable leaves its pointer where it is when the lab moves the mouse
-        through VNC. A press would then land there, and put.gd would get the blame for a click that never reached it.
+        """Desktops that opt into kwin_eis_mouse verify real pointer arrival before any press or wheel.
         KWin says where the pointer is. Without its answer nothing is known, and the check goes on. MOVE is for the wheel, which
-        VNC turns at its place without a move before it."""
-        if (getattr(self, 'host', None) != 'container' or self.profile.get('desktop') != 'neon-unstable-kde-wayland'
-                or self.target._kwin_buttons or self.target._virtual_outputs is not None):
+        turns at its place without a move before it."""
+        if not self._uses_kwin_mouse() or self.target._kwin_buttons:
             return
         if move:
-            self.target.pointer(x,y,*self._dimensions(head),head=head)
+            self._move_pointer(x, y, *self._dimensions(head), head)
             time.sleep(.05)
         expected = self._global_point(x,y,head)
         for wait in (.2, .5, 0):
@@ -1109,8 +1126,8 @@ class DriverContext(Context):
             if all(abs(a - b) <= 1 for a, b in zip(cursor, expected)):
                 return
             time.sleep(wait)
-        raise RecipeBlocked("the lab's mouse doesn't work on KDE neon Unstable: its pointer stayed at %d, %d and never reached %d, %d"
-                            % (*cursor, *expected))
+        raise RecipeBlocked("the lab's mouse doesn't work on %s: its pointer stayed at %d, %d and never reached %d, %d"
+                            % (self.profile.get('desktop') or self.desktop, *cursor, *expected))
 
     def _clicks(self,x,y,w,h,button,head):
         for index in range(self._click_count):
@@ -1168,7 +1185,10 @@ class DriverContext(Context):
         if not 0 <= x < w or not 0 <= y < h:
             raise RecipeBlocked('hover point outside selected head')
         self._guard(point=self._global_point(x,y,head))
-        self.target.pointer(x,y,w,h,head=head)
+        self._move_pointer(x, y, w, h, head)
+        if self._uses_kwin_mouse():
+            time.sleep(.05)
+            self._pointer_arrived(x, y, head)
 
     def drag(self,start,end,button='left',steps=12,head=None,*,require_resize=False,cancel=None,through=(),leaves=False,held=None):
         """LEAVES: the drag carries a file out of this window onto another one. The desktop may raise that one meanwhile.
@@ -1181,7 +1201,7 @@ class DriverContext(Context):
         w,h = self._dimensions(head)
         if any(not 0 <= x < w or not 0 <= y < h for x,y in (start,*through,end)):
             raise RecipeBlocked('drag point outside selected head')
-        if (getattr(self, 'host', None) == 'container' and self.desktop == 'neon-unstable-kde-wayland'
+        if (getattr(self, 'host', None) == 'container' and self.profile.get('kwin_eis_mouse')
                 and getattr(getattr(self, 'recipe', None), 'name', None) == 'editor.tool_pen'):
             if (self._current_window != 'editor' or self.placement != 'native' or self.destination != 'local'
                     or head or button != 'left' or require_resize or cancel or leaves or held
@@ -1201,21 +1221,22 @@ class DriverContext(Context):
                      self._current_window in ('region', 'recsel'))
         last = [start]
         with armed(self.review):
-            try:
-                if getattr(self, 'host', None) == 'container':
-                    self.target.pointer(*start,w,h,head=head)
-                    time.sleep(.05)
-                self._pointer_arrived(*start,head)
-                self._press(*start,w,h,button,head)
-                self._drag_motion(start,end,w,h,button,head,steps,unmanaged,require_resize,
-                                  resize_before,resize_target,last,through,source)
-                if held:
-                    held()
-                if cancel:
-                    self._cancel_drag(end,w,h,head,cancel)
-            finally:
-                if self._press_open or not self.target.physical:
-                    self._release_pointer(last[0],w,h,button,head)
+            if getattr(self, 'host', None) == 'container':
+                self._move_pointer(*start, w, h, head)
+                time.sleep(.05)
+            self._pointer_arrived(*start, head)
+            with (self.target.kwin_buttons() if self._uses_kwin_mouse() else contextlib.nullcontext()):
+                try:
+                    self._press(*start,w,h,button,head)
+                    self._drag_motion(start,end,w,h,button,head,steps,unmanaged,require_resize,
+                                      resize_before,resize_target,last,through,source)
+                    if held:
+                        held()
+                    if cancel:
+                        self._cancel_drag(end,w,h,head,cancel)
+                finally:
+                    if self._press_open or not self.target.physical:
+                        self._release_pointer(last[0],w,h,button,head)
 
     def _stroke_canvas(self, points):
         """Resolve the live canvas against this editor, retaining its AT-SPI identity across hover."""
@@ -1318,7 +1339,7 @@ class DriverContext(Context):
                     raise RecipeBlocked(failure, issue=814)
             else:
                 self._guard(holding=True, **({'point':(gx,gy)} if unmanaged else {}))
-            self.target.pointer(x,y,w,h,head=head)
+            self._move_pointer(x, y, w, h, head)
             last[0] = (x,y)
             time.sleep(.025)
             if require_resize and step == 1:
@@ -1405,6 +1426,8 @@ class DriverContext(Context):
                 self._still_at(x, y, head)
                 return self.target.kwin_wheel(clicks)
             self._pointer_arrived(x,y,head,move=True)
+            if self._uses_kwin_mouse():
+                return self.target.kwin_wheel(clicks)
             self.target.scroll_vnc(x,y,clicks)
         else:
             self.target.pointer(x,y,w,h,head=head)
@@ -1676,8 +1699,10 @@ asyncio.run(main())
         # A menu of Qt's takes no notice of the first move after the pointer came in. On Plasma coming in is not a move itself, so the second
         # one was lost too, and the entry wasn't lit (Aurora, Debian and Kubuntu, 2026-12-23). A hand makes many moves; this makes three.
         for beside in (6, 3, 0):
-            self.target.pointer(px - beside, py, *self._dimensions(mapped['head']), head=mapped['head'])
+            self._move_pointer(px - beside, py, *self._dimensions(mapped['head']), mapped['head'])
             time.sleep(.1)
+        if self._uses_kwin_mouse():
+            self._pointer_arrived(px, py, mapped['head'])
         return node
 
     def _desktop_guard(self, node, point, *, keep_banners=False, gnome_tray=None):
@@ -1766,7 +1791,10 @@ asyncio.run(main())
             w,h = self._dimensions(mapped['head'])
             if not 0 <= px < w or not 0 <= py < h:
                 raise RecipeBlocked('desktop hover point outside selected head')
-            self.target.pointer(px,py,w,h,head=mapped['head'])
+            self._move_pointer(px, py, w, h, mapped['head'])
+            if self._uses_kwin_mouse():
+                time.sleep(.05)
+                self._pointer_arrived(px, py, mapped['head'])
         else:
             self._pointer_click(px,py,button,mapped['head'],guarded=True)
         return node
@@ -1903,6 +1931,8 @@ asyncio.run(main())
                 if head:
                     raise RecipeBlocked('physical VNC scroll supports only the configured head')
                 self._pointer_arrived(x, y, head, move=True)
+                if self._uses_kwin_mouse():
+                    return self.target.kwin_wheel(wheel)
                 return self.target.scroll_vnc(x, y, wheel)
             self.target.pointer(x, y, w, h, head=head)
             button = 'wheel-up' if wheel > 0 else 'wheel-down'
@@ -1915,7 +1945,10 @@ asyncio.run(main())
                     finally:
                         self._release_events([{'type': 'btn', 'data': {'button': button, 'down': False}}], head)
         elif button is None:
-            self.target.pointer(x, y, w, h, head=head)
+            self._move_pointer(x, y, w, h, head)
+            if self._uses_kwin_mouse():
+                time.sleep(.05)
+                self._pointer_arrived(x, y, head)
         else:
             self._pointer_click(x, y, button, head, guarded=True)
 
@@ -1938,19 +1971,20 @@ asyncio.run(main())
             raise RecipeBlocked('the drawn target moved or was covered before the drag')
         last = [start]
         with armed(self.review):
-            try:
-                self.target.pointer(*start, w, h, head=head)
-                time.sleep(.1)
-                self._pointer_arrived(*start, head)
-                if after_key:
-                    with input_release(self.review, label='a key chord'):
-                        self.target.key(qcodes(after_key))
-                    time.sleep(.1)
-                self._press(*start, w, h, 'left', head)
-                self._drawn_motion(start, end, w, h, head, steps, last)
-            finally:
-                if self._press_open or not self.target.physical:
-                    self._release_pointer(last[0], w, h, 'left', head)
+            self._move_pointer(*start, w, h, head)
+            time.sleep(.1)
+            self._pointer_arrived(*start, head)
+            with (self.target.kwin_buttons() if self._uses_kwin_mouse() else contextlib.nullcontext()):
+                try:
+                    if after_key:
+                        with input_release(self.review, label='a key chord'):
+                            self.target.key(qcodes(after_key))
+                        time.sleep(.1)
+                    self._press(*start, w, h, 'left', head)
+                    self._drawn_motion(start, end, w, h, head, steps, last)
+                finally:
+                    if self._press_open or not self.target.physical:
+                        self._release_pointer(last[0], w, h, 'left', head)
 
     def _drawn_motion(self, start, end, w, h, head, steps, last):
         # A frame of its own, for the reason _drag_motion gives.
@@ -1958,7 +1992,7 @@ asyncio.run(main())
         for step in range(1, steps + 1):
             self._check_time()
             last[0] = tuple(round(a + (b - a) * step / steps) for a, b in zip(start, end))
-            self.target.pointer(*last[0], w, h, head=head)
+            self._move_pointer(*last[0], w, h, head)
             time.sleep(.03)
         time.sleep(.1)
 

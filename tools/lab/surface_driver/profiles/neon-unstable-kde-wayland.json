@@ -1,6 +1,7 @@
 {
   "desktop": "neon-unstable-kde-wayland",
   "session": "wayland",
+  "kwin_eis_mouse": true,
   "windows": {
     "editor": {
       "verify_buttons": [

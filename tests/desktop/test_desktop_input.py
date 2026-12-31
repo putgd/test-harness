@@ -99,6 +99,23 @@ class Hand(unittest.TestCase):
             plasma.button('left', False)
         wait.assert_not_called()
 
+    def test_prepare_pointer_absolute_and_move_to_use_absolute_device(self):
+        plasma = self.held_mouse()
+        plasma.down.clear()
+        plasma.ready = {10: 10, 20: 20}
+        sent = []
+        plasma.ei.update(
+            get_event=lambda context: None,
+            device_has_capability=lambda dev, cap: (dev == 20 and cap == plasma.POINTER_ABSOLUTE)
+            or (dev == 10 and cap in (plasma.POINTER, plasma.BUTTON)),
+            device_pointer_motion_absolute=lambda dev, x, y: sent.append((dev, x, y)),
+            device_frame=lambda dev, now: sent.append(('frame', dev)),
+            now=lambda context: 123,
+        )
+        plasma.prepare_pointer(absolute=True)
+        plasma.move_to(348, 403)
+        self.assertEqual(sent, [(20, 348.0, 403.0), ('frame', 20)])
+
     def test_disconnect_during_cleanup_needs_no_more_releases(self):
         plasma = self.held_mouse()
         plasma.close()

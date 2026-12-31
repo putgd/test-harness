@@ -845,6 +845,16 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         process.stdout.close()
         self._probe_process = None
 
+    def _kwin_eis_profile(self):
+        if getattr(self, '_kwin_eis_flag', None) is None:
+            from .profiles import load_profile
+            name = self.info.get('profile')
+            try:
+                self._kwin_eis_flag = bool(name and load_profile(name).get('kwin_eis_mouse'))
+            except (FileNotFoundError, ValueError, OSError):
+                self._kwin_eis_flag = False
+        return self._kwin_eis_flag
+
     def _kwin_input(self, action, *args):
         """One EIS connection for the recipe process. Never fall back to another transport after an input."""
         from tools.lab.desktop_input import NoInput, Plasma
@@ -852,11 +862,11 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         if not (desktop_lock.in_container() and getattr(self, '_verify_endpoints', None)
                 and self.placement == 'native' and config.get('name') == 'container'
                 and config.get('transport') == 'local' and config.get('host') in ('127.0.0.1', '::1')
-                and self.info.get('profile') == 'neon-unstable-kde-wayland' and not (self.run / 'qmp.sock').exists()
+                and self._kwin_eis_profile() and not (self.run / 'qmp.sock').exists()
                 and os.environ.get('DBUS_SESSION_BUS_ADDRESS') == 'unix:path=/run/user/%d/bus' % os.getuid()):
-            raise RecipeBlocked('KWin input requires the local neon unstable container session')
+            raise RecipeBlocked('KWin input requires a local container session with KWin EIS mouse enabled')
         if self._kwin_mouse is None:
-            if action != 'rel':
+            if action not in ('rel', 'move_to'):
                 raise RecipeBlocked('KWin pointer was not positioned')
             try:
                 from gi.repository import GLib
@@ -864,7 +874,7 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
                 raise RecipeBlocked('KWin input requires PyGObject') from error
             try:
                 mouse = Plasma()
-                mouse.prepare_pointer()
+                mouse.prepare_pointer(absolute=True) if action == 'move_to' else mouse.prepare_pointer()
                 self._kwin_mouse = mouse
             except (GLib.Error, NoInput, AttributeError) as error:
                 raise RecipeBlocked('KWin input server unavailable: ' + type(error).__name__) from error
@@ -878,6 +888,11 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
     def kwin_move(self, dx, dy):
         self._require_released_modifiers()
         self._kwin_input('rel', dx, dy)
+
+    @desktop_transport
+    def kwin_pointer(self, x, y):
+        self._require_released_modifiers()
+        self._kwin_input('move_to', x, y)
 
     @desktop_transport
     def kwin_wheel(self, clicks):
@@ -919,6 +934,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         if self._virtual_outputs is not None:
             return self._virtual_outputs.release(button)
         if self._kwin_buttons:
+            if button in ('wheel-up', 'wheel-down'):
+                return None
             return self._kwin_input('button', button, False)
         if self.physical and not (self.run / 'qmp.sock').exists():
             # RFB requires coordinates in every pointer packet. Reuse the last
@@ -989,9 +1006,13 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         if self._virtual_outputs is not None:
             return self._virtual_outputs.pointer(head, x, y, width, height, button, down)
         if self._kwin_buttons:
-            if down is not True or head or button not in ('left', 'middle', 'right'):
+            if down not in (True, False) or head:
                 raise RecipeBlocked('unsupported KWin button press')
-            return self._kwin_input('button', button, True)
+            if button in ('wheel-up', 'wheel-down'):
+                return self._kwin_input('wheel', 1 if button == 'wheel-up' else -1) if down else None
+            if button not in ('left', 'middle', 'right'):
+                raise RecipeBlocked('unsupported KWin button press')
+            return self._kwin_input('button', button, down)
         if self.physical and not (self.run / 'qmp.sock').exists():
             self.vnc().pointer_button(x,y,button,down)
         elif self.info.get("heads"):
@@ -1136,6 +1157,13 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             self._close_probe()
         except (OSError, subprocess.TimeoutExpired):
             errors.append('persistent desktop probe cleanup unavailable')
+        if self._kwin_mouse is not None:
+            from tools.lab.desktop_input import NoInput
+            try:
+                self._kwin_mouse.close()
+            except (OSError, RuntimeError, NoInput):
+                errors.append('KWin EIS mouse cleanup failed')
+            self._kwin_mouse = None
         if self._rfb is not None:
             try:
                 self._rfb.close()

@@ -851,19 +851,21 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         ctx, head = self.ctx, self.ctx._input_head
         size = ctx._dimensions(head)
         with armed(ctx.review):
-            try:
-                # As a hand does: go there, then press. A press that comes together with the way there counted at the old place on KDE.
-                ctx.target.pointer(*start, *size, head=head)
-                time.sleep(.08)
-                ctx._press(*start, *size, "left", head)
-                self._pull(start, end, size, head)
-            finally:
-                if ctx._press_open:
-                    ctx._release_pointer(end, *size, "left", head)
+            # As a hand does: go there, then press. A press that comes together with the way there counted at the old place on KDE.
+            ctx._move_pointer(*start, *size, head)
+            time.sleep(.08)
+            ctx._pointer_arrived(*start, head)
+            with (ctx.target.kwin_buttons() if ctx._uses_kwin_mouse() else contextlib.nullcontext()):
+                try:
+                    ctx._press(*start, *size, "left", head)
+                    self._pull(start, end, size, head)
+                finally:
+                    if ctx._press_open:
+                        ctx._release_pointer(end, *size, "left", head)
 
     def _pull(self, start, end, size, head):
         for step in range(1, 25):
-            self.ctx.target.pointer(*(round(a + (b - a) * step / 24) for a, b in zip(start, end)), *size, head=head)
+            self.ctx._move_pointer(*(round(a + (b - a) * step / 24) for a, b in zip(start, end)), *size, head)
             time.sleep(.025)
 
     def bar_says(self):
