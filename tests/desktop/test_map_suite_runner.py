@@ -344,12 +344,24 @@ class Verdict(unittest.TestCase):
     def test_a_pass_needs_the_published_build_a_picture_and_a_finished_audit(self):
         self.assertEqual(self.judge(proved='the link opens'), (PASSED, 'the link opens'))
         self.assertEqual(self.judge(environment={'observed_build': {'gitCommit': 'f' * 40}})[0], COULDNT_RUN)
-        self.assertEqual(self.judge(environment={'cleanup_errors': ['x']})[0], COULDNT_RUN)
         self.assertEqual(self.judge(environment={'blocked': 'x'})[0], COULDNT_RUN)
         self.assertEqual(self.judge(finished=False)[0], COULDNT_RUN)
         self.assertEqual(self.judge(frames=[])[0], COULDNT_RUN)
         (self.out / 'receipt.json').unlink()
         self.assertEqual(results.verdict(self.out, 'a.one', COMMIT)[0], COULDNT_RUN)
+
+    def test_a_cleanup_that_failed_is_told_beside_the_result(self):
+        left = {'cleanup_errors': ['private session root cleanup refused: still running: putgd-record', 'another']}
+        self.assertEqual(self.judge(proved='the link opens', environment=left), (
+            PASSED, 'the link opens; cleanup after it failed: private session root cleanup refused: still running: putgd-record'))
+        said = self.judge(proved='a long story ' * 30, environment={'cleanup_errors': ['private ' * 60]})[1]
+        self.assertIn('…; cleanup after it failed: private private', said)
+        self.assertLess(len(said), 300)
+        self.assertEqual(self.judge('failed', cause='outcome', reason='the file is empty', environment=left), (FAILED, 'the file is empty'))
+        self.assertEqual(self.judge('failed', cause='cleanup', environment=left)[0], COULDNT_RUN)
+        self.assertEqual(self.judge(environment={**left, 'blocked': 'x'})[0], COULDNT_RUN)
+        self.assertEqual(self.judge(environment={**left, 'unresolved_live_cleanup': True})[0], COULDNT_RUN)
+        self.assertEqual(self.judge(environment=left, frames=[])[0], COULDNT_RUN)
 
     def test_a_failure_keeps_the_number_of_its_open_issue(self):
         self.judge('failed', cause='outcome', issue=2844)

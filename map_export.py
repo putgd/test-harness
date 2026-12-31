@@ -115,7 +115,8 @@ def _audit(run, plan, done, oldest):
         raise automated.ResultError('driver verdict disagrees with the result')
     if done['result'] == COULDNT_RUN:
         return True
-    if (terminal['exit_code'] != (0 if verdict == PASSED else 1) or env.get('cleanup_errors')
+    # A cleanup that failed takes the driver's zero away, not what the check saw; results.py tells both.
+    if (terminal['exit_code'] != (1 if verdict != PASSED else 2 if env.get('cleanup_errors') else 0)
             or observed.get('gitCommit') != plan['commit'] or observed.get('dirty') is not False
             or any(entry['functional'] != verdict for entry in entries)):
         raise automated.ResultError('driver exit or observed build disagrees with the result')

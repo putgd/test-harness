@@ -7,11 +7,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -213,25 +215,69 @@ class Running(unittest.TestCase):
         self.assertEqual(target.close(),[])
         self.assertFalse(Path(target.root).exists());self.assertEqual(sibling.read_text(),'unrelated')
         Path(target.root).mkdir(mode=0o700);target._created_root=True
+        fixtures='private session root cleanup refused: %d folders of its fixtures are left'
         (Path(target.root)/'fx-pending').mkdir(mode=0o700)
-        self.assertEqual(target.close(),['private session root cleanup refused'])
+        self.assertEqual(target.close(),[fixtures%1])
         self.assertTrue(Path(target.root).exists())
         self.assertEqual(target.guest_local_cleanup,[])
         # A fixture directory left by a scope that could not reach the guest holds guest state alone.
         target.guest_local_roots={'fx-pending'}
-        self.assertEqual(target.close(),['private session root cleanup refused'])
-        self.assertEqual(target.guest_local_cleanup,['private session root cleanup refused'])
+        self.assertEqual(target.close(),[fixtures%1])
+        self.assertEqual(target.guest_local_cleanup,[fixtures%1])
         # Any other leftover keeps the refusal an error.
         (Path(target.root)/'fx-other').mkdir(mode=0o700)
-        self.assertEqual(target.close(),['private session root cleanup refused'])
+        self.assertEqual(target.close(),[fixtures%2])
         self.assertEqual(target.guest_local_cleanup,[])
         self.assertTrue(Path(target.root).exists())
         (Path(target.root)/'fx-other').rmdir();(Path(target.root)/'fx-pending').rmdir()
-        mountinfo='1 0 0:1 / '+target.root.replace(' ',chr(92)+'040')+' rw - tmpfs tmpfs rw\n'
+        mountinfo='1 0 0:1 / '+target.root.replace(' ',chr(92)+'040')+'/runtime/doc rw - tmpfs tmpfs rw\n'
+        target.CLEANUP_SECONDS=.3
         target.execute=lambda script,**kwargs:execute(script.replace("Path('/proc/self/mountinfo').read_text()",repr(mountinfo)),**kwargs)
-        self.assertEqual(target.close(),['private session root cleanup refused'])
+        self.assertEqual(target.close(),['private session root cleanup refused: mounted in it: runtime/doc'])
         self.assertEqual(target.guest_local_cleanup,[])
         self.assertTrue(Path(target.root).exists())
+        target.execute=execute
+        Path(target.root).chmod(0o755)
+        self.assertEqual(target.close(),['private session root cleanup refused: it is not the folder this run made'])
+        self.assertTrue(Path(target.root).exists())
+
+    def test_the_private_session_root_is_removed_once_it_is_at_rest(self):
+        target=Target.__new__(Target)
+        target._rfb=None;target.monitor_pid=None;target.started=False
+        target.root=str(self.path/'busy')
+        def execute(script,**kwargs):
+            reply=subprocess.run(script,shell=True,text=True,capture_output=True,timeout=20)
+            return {'returncode':reply.returncode,'stdout':reply.stdout,'stderr':reply.stderr}
+        target.execute=execute
+        def beside(name,program):
+            """A process of that session under this name, which does something in its folder."""
+            shutil.copy(shutil.which('sh'),self.path/name)
+            process=subprocess.Popen([str(self.path/name),'-c',program],env=dict(os.environ,XDG_RUNTIME_DIR=target.root+'/runtime'),cwd=self.path)
+            threading.Thread(target=process.wait,daemon=True).start()
+            self.addCleanup(process.kill)
+            return process
+        def made():
+            shutil.rmtree(target.root,ignore_errors=True)
+            Path(target.root).mkdir(mode=0o700);target._created_root=True
+        made();beside('putgd-record','sleep .5; :')
+        self.assertEqual(target.close(),[])
+        self.assertFalse(Path(target.root).exists())
+        made();late=beside('putgd-record','while :; do sleep .1; done');target.CLEANUP_SECONDS=.3
+        self.assertEqual(target.close(),['private session root cleanup refused: still running: putgd-record'])
+        self.assertTrue(Path(target.root).exists())
+        late.kill()
+        # The first try to remove it meets a folder that is still written to.
+        made();target.CLEANUP_SECONDS=5
+        broken='import shutil\nremove,tries=shutil.rmtree,[]\ndef rmtree(path):\n tries.append(1)\n if len(tries)<%d:raise OSError(39,"Directory not empty",str(path)+"/state")\n remove(path)\nshutil.rmtree=rmtree\nroot='
+        target.execute=lambda script,**kwargs:execute(script.replace('root=',broken%3,1),**kwargs)
+        self.assertEqual(target.close(),[])
+        self.assertFalse(Path(target.root).exists())
+        made();target.CLEANUP_SECONDS=.3
+        target.execute=lambda script,**kwargs:execute(script.replace('root=',broken%99,1),**kwargs)
+        self.assertEqual(target.close(),['private session root cleanup refused: OSError at state; its processes: none'])
+        # A fault of the cleanup itself is told as well.
+        target.execute=lambda script,**kwargs:{'returncode':1,'stdout':'','stderr':'Traceback\nNameError: x\n'}
+        self.assertEqual(target.close(),['private session root cleanup refused: NameError: x'])
 
     def closing_target(self, transport):
         """A target with every cleanup step armed, whose guest commands all fail the same way."""

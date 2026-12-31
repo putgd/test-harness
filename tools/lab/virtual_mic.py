@@ -71,14 +71,14 @@ def pactl(*arguments, check=True):
     return result.stdout.strip()
 
 
-def heard_peak(sink, source):
+def heard_peak(sink, source, seconds=2):
     """The largest sample read from the source while a tone plays into the sink (16-bit scale), or None without `parec`."""
     env = sound_env()
-    # Three seconds of tone into the null sink: nothing audible. Two seconds are read back, from half a second in,
+    # A second more of tone into the null sink than is read back, from half a second in: nothing audible,
     # so a slow start of either process (a software-rendered guest) still overlaps.
     quiet, player = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), None
     if shutil.which('gst-launch-1.0'):
-        player = subprocess.Popen(['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=1000', 'volume=0.2', 'num-buffers=130', '!', 'audioconvert', '!',
+        player = subprocess.Popen(['gst-launch-1.0', '-q', 'audiotestsrc', 'freq=1000', 'volume=0.2', 'num-buffers=%d' % ((seconds + 1) * 44100 // 1024 + 1), '!', 'audioconvert', '!',
                                    'pulsesink', 'device=' + sink], **quiet)
         try:
             player.wait(.3)
@@ -86,7 +86,7 @@ def heard_peak(sink, source):
         except subprocess.TimeoutExpired:
             pass
     if player is None:      # Kubuntu comes without it; pacat is in the same package as parec
-        wave = array.array('h', (round(6553 * math.sin(math.tau * 1000 * n / 48000)) for n in range(3 * 48000)))
+        wave = array.array('h', (round(6553 * math.sin(math.tau * 1000 * n / 48000)) for n in range((seconds + 1) * 48000)))
         with tempfile.TemporaryFile() as sound:
             sound.write(wave.tobytes())
             sound.seek(0)
@@ -98,7 +98,7 @@ def heard_peak(sink, source):
         time.sleep(0.5)
         try:
             heard = subprocess.run(['parec', '-d', source, '--format=s16le', '--rate=48000', '--channels=1', '--latency-msec=50'], env=env,
-                                   capture_output=True, timeout=2.0).stdout
+                                   capture_output=True, timeout=seconds).stdout
         except subprocess.TimeoutExpired as expired:
             heard = expired.stdout or b''
         except FileNotFoundError:
