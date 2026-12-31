@@ -3295,8 +3295,9 @@ def recording_stopped(ctx):
         recording = recordings.started(scope, scene, watched=_windowed_stop_pattern(ctx, scene))
     else:
         recording = recordings.started(scope, scene)
-    if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl':
+    if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl' or ctx.desktop == 'neon-unstable-kde-wayland':
         # Hyprland gives the review the place of a full-screen window that it covers, and a full-screen window covers the banners.
+        # Plasma 6.9 Dev keeps the banners back while a window is full screen, and only its bell in the panel says so.
         scene.command('small')
     ctx.wait(lambda: ctx.call('recording.inspect', {'id': recording})['state'] == 'reviewing', 'the recording stops at the limit', timeout=75)
     notice = _notice(ctx, 'Recording stopped', body='Largest file')

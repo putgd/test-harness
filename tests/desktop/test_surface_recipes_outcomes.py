@@ -467,6 +467,26 @@ class TrayOracle(unittest.TestCase):
             with self.subTest(advertised=advertised, wrong=wrong), self.assertRaises(AssertionError):
                 check(advertised, wrong)
 
+    def test_a_tray_without_a_record_has_its_submenus_read_on_the_screen(self):
+        """Ubuntu's X11 session: the rows between those of the menu itself, once each submenu is open."""
+        capture, layout = dict.fromkeys(('pickcolor', 'ruler', 'pin')), ('Capture region', 'Output: *', *outcomes.TRAY_SUBMENUS)
+        menus = outcomes._lane_tray_submenus()
+        row = lambda name, y, parent='menu item': dict(name=name, rect=[1700, y, 90, 18], ancestors=[{'role': 'panel'}, {'role': parent}])
+        def look(rows_of):
+            opened, ctx = [], Mock()
+            ctx.expect, ctx.call.return_value = self.assertTrue, {'source': {'capture': capture}}
+            ctx.wait = lambda ready, words, timeout: next((True for _ in range(4) if ready()), None) or self.fail(words)
+            ctx.accessible = lambda query: [row('Wed 7:15', 1, 'panel'), row('Output: mixed\t', 900), *(row(name, 100 * i) for i, name in enumerate(layout[:1])),
+                                            *(row(name + '\tCtrl+1', 200 + i) for i, name in enumerate(rows_of(opened[0]) if opened else ()))][::-1]
+            def press(_ctx, name, role):
+                opened.remove(name) if name in opened else opened.append(name)
+            with patch.object(outcomes.tray, '_press', press), patch.object(outcomes.tray, '_profile', return_value={'icon': {'application': 'gnome-shell*'}}):
+                outcomes._verify_shown_submenus(ctx, layout)
+        look(menus.get)
+        for wrong in (lambda name: menus[name][:-1], lambda name: menus[name][::-1], lambda name: (*menus[name], 'Another'), lambda name: ()):
+            with self.assertRaises(AssertionError):
+                look(wrong)
+
     def test_every_action_submenu_matches_the_app(self):
         _, submenus = self.fixture()
         lane = outcomes._lane_tray_submenus()

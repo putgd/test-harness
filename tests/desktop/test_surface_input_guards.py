@@ -619,7 +619,7 @@ class GnomeLayerOnX11(unittest.TestCase):
 
     def test_an_open_menu_of_the_shells_lies_over_the_window_the_x_server_names(self):
         behind = dict(self.LAYER, name='put.gd', pid=77, client='7')
-        menu = dict(self.NODE, popup={'role': 'menu', 'rect': [1590, 38, 324, 540]})
+        menu = dict(self.NODE, ancestors=[{'role': 'panel'}, {'role': 'menu item'}])
         shown = {'pid': 2299, 'window': None, 'shell_nodes': [{'accessible': 'put.gd', 'role': 1, 'rect': [1800, 4, 40, 24]}]}
         self.assertTrue(self.at_the_icon(behind, shown, menu)[0]['ok'])
         for other in ({'window': {'title': 'put.gd'}}, {'shell_nodes': []}):

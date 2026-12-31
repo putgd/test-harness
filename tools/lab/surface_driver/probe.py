@@ -3081,7 +3081,8 @@ def x11_foreground(query):
             return gnome_tray_hit(query, hit)
         node = query['desktop_node']
         layer = hit['pid'] is None and not hit.get('client') and hit['name'] == 'unnamed X11 window'
-        if (layer or node.get('popup')) and fnmatch.fnmatchcase(node.get('application', ''), 'gnome-shell*'):
+        menu = any(part.get('role') == 'menu item' for part in (node, *node.get('ancestors', ())))
+        if (layer or menu) and fnmatch.fnmatchcase(node.get('application', ''), 'gnome-shell*'):
             # GNOME Shell draws its panel and menus on a layer of its own over all X11 windows, which has no name and no process.
             # Only the shell can tell what is there. Of an open menu the X server doesn't know at all: it names the window
             # behind it, while the shell has the pointer and picks what it draws on top.
