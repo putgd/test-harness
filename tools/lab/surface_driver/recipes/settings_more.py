@@ -89,7 +89,7 @@ def _replace_field(ctx, control, value):
     field_click(ctx, control)
     ctx.keys('Ctrl+A')
     if not value:
-        ctx.keys('BackSpace')
+        ctx.keys('Backspace')
     elif any(ch in value for ch in '\\{}'):
         breaks.write_clipboard(ctx, value)
         ctx.wait(lambda: ctx.clipboard_matches(value), 'the clipboard holds the text to paste')
