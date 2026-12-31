@@ -21,7 +21,7 @@ import time
 from .. import leftovers
 from ..api import DriverFailed, Frame, RecipeBlocked, RecipeFailed, beside_the_failure
 from ..critical import armed
-from .scroll_ruler import Layout, paint, score
+from .scroll_ruler import Layout, paint, read, score, score_lines
 
 HERE = Path(__file__).resolve().parent
 PROGRAMS = {"scroll_host.py": HERE / "scroll_host.py", "scroll_ruler.py": HERE / "scroll_ruler.py",
@@ -1111,9 +1111,10 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         errors = [operation.get("error"), *(part for item in operation.get("items", []) for part in (item.get("error"), (item.get("local") or {}).get("error")))]
         return list(dict.fromkeys(f"put.gd says {e['code']}: {e.get('message')}" for e in errors if isinstance(e, dict) and e.get("code")))
 
-    def _fetched(self, path):
+    def _fetched(self, path, called=None):
         """A picture on the desktop, kept as this run's evidence."""
         from PIL import Image
+        called = called or self.called
         with tempfile.TemporaryDirectory(dir=self.ctx.out) as folder:
             local = str(Path(folder) / "saved.png")
             target = self.ctx.target
@@ -1125,9 +1126,9 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
             with Image.open(local) as image:
                 image.load()
                 picture = image.convert("RGB")
-        path = self.ctx.out / "frames" / self.ctx.recipe.name / f"{len(self.ctx.frames):02}-{self.called}.png"
+        path = self.ctx.out / "frames" / self.ctx.recipe.name / f"{len(self.ctx.frames):02}-{called}.png"
         self.ctx.evidence.frame(picture, path)
-        self.ctx.frames.append(Frame(self.called, str(path.relative_to(self.ctx.out)), None, None))
+        self.ctx.frames.append(Frame(called, str(path.relative_to(self.ctx.out)), None, None))
         return picture
 
     def layout(self):
@@ -1143,6 +1144,29 @@ print(json.dumps(sum(p.is_file() for d in Path(ROOT).rglob('putgd/scroll') for p
         """Height of the page's rows with its header and footer, before anything was broken."""
         row = self.layout().row
         return self.spec["rows"] * row + (self.spec["header"] + self.spec["footer"]) * self.state()["dpr"]
+
+    def screen_behind(self, most=120):
+        """How many px the screen stands behind the page now, read from the X server by a program of its own; 0 where that can't be told.
+
+        On Budgie X11 the screen can stay where it was for seconds after the page has moved on, with no capture running
+        (putgd/put.gd-desktop#4473). A capture then ends where the screen ended. MOST: a wheel notch, so a real loss still counts.
+        """
+        now = self.state()
+        if self.ctx.profile["session"] != "x11" or now["dpr"] != 1:
+            return 0
+        shot, (x, y, width, height) = self.scope.root + "/screen.png", self.rect
+        if self.ctx.shell("ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -video_size %dx%d -i \"$DISPLAY+%d,%d\" -frames:v 1 %s"
+                          % (width, height, x, y, shlex.quote(shot)))["returncode"]:
+            return 0
+        picture, layout = self._fetched(shot, "screen"), self.layout()
+        lines, slack = read(picture, layout), 0 if float(layout.row).is_integer() else 1
+        for behind in range(min(most, int(now["y"])) + 1):
+            wanted = {"height": height, "start": now["y"] - behind, "slack": slack}
+            if score_lines(lines, layout, **wanted).ok and score(picture, layout, pixels=self.app not in VIEWS, **wanted).ok:
+                if behind:
+                    self.ctx.note(f"the screen stands {behind} px behind the page, so the picture may end there")
+                return behind
+        return 0
 
     def rows(self, **wanted):
         return self.read(self.saved(), **wanted)

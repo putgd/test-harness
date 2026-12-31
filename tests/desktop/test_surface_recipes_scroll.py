@@ -239,6 +239,38 @@ class SavedPicture(unittest.TestCase):
         self.assertIn("the text is gone from rows 0-99", str(score(covered, PAGE, height=4080)))
 
 
+class ScreenBehindThePage(unittest.TestCase):
+    """What the X server shows decides where a capture could end, not where the page says it is."""
+
+    def behind(self, shown, *, at=3280, session="x11", dpr=1, code=0):
+        fixture, layout = Scroll.__new__(Scroll), Layout(1000)
+        notes = []
+        fixture.ctx = SimpleNamespace(profile={"session": session}, shell=lambda _command: {"returncode": code}, note=notes.append)
+        fixture.scope, fixture.app = SimpleNamespace(root="/run/x"), "usual"
+        fixture.spec = {"width": 1000, "height": 720, "rows": 100, "header": 0, "footer": 0, "left": 200, "top": 120}
+        asked = []
+        fixture.state = lambda: asked.append(1) or {"y": at, "dpr": dpr}
+        whole = page(range(100), layout)
+        fixture._fetched = lambda _path, _called: whole.crop((0, shown, 1000, shown + 720))
+        with patch.object(Scroll, "rect", (200, 120, 1000, 720)):
+            behind = fixture.screen_behind()
+        self.assertLessEqual(len(asked), 2, "each question is a program started on the desktop")
+        return behind, notes
+
+    def test_a_screen_that_stands_still_is_measured(self):
+        self.assertEqual(self.behind(3280), (0, []))
+        behind, notes = self.behind(3266)
+        self.assertEqual((behind, len(notes)), (14, 1))
+
+    def test_more_than_a_wheel_notch_is_no_excuse(self):
+        self.assertEqual(self.behind(2280)[0], 0)
+
+    def test_nothing_is_excused_where_the_screen_cannot_be_read(self):
+        self.assertEqual(self.behind(3266, session="wayland")[0], 0)
+        self.assertEqual(self.behind(3266, dpr=2)[0], 0)
+        self.assertEqual(self.behind(3266, code=1)[0], 0)
+
+
 class SavedDuringThisCapture(unittest.TestCase):
     """k72, 2026-12-22: two captures of one page were the same to the byte, and History still listed only the first."""
 
