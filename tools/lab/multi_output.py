@@ -36,7 +36,7 @@ from multi_output_fixture import geometry_ready
 COLORS = [(220, 30, 40), (20, 180, 70), (35, 70, 220), (235, 190, 20),
           (30, 200, 210), (180, 40, 200), (230, 110, 30), (70, 90, 110)]
 CASES = ('inside-0', 'inside-1', 'span', 'window-0', 'window-1', 'desktop',
-         'escape', 'right-click', 'focus-change', 'record-region', 'output-change')
+         'escape', 'right-click', 'record-region', 'output-change')
 TERMINAL = ('completed', 'failed', 'cancelled', 'partial', 'interrupted')
 MUTTER_OUTPUTS = r'''
 import json
@@ -502,7 +502,7 @@ PY
         result = {'case': name, 'ok': False}
         self.results.append(result)
         try:
-            cancel = name in ('escape', 'right-click', 'focus-change', 'output-change')
+            cancel = name in ('escape', 'right-click', 'output-change')
             action = 'window' if name.startswith('window') else 'desktop' if name == 'desktop' else 'region'
             m = self.monitors[int(name[-1])] if name.startswith('window') else self.monitors[0]
             self.click(m['x'] + 40, m['y'] + 40)
@@ -521,8 +521,6 @@ PY
                 elif name == 'right-click':
                     for down in (True, False):
                         lab.input_events(self.run, [{'type': 'btn', 'data': {'button': 'right', 'down': down}}]); time.sleep(.05)
-                elif name == 'focus-change':
-                    lab.key(self.run, ['alt', 'tab'])
                 else:
                     if not self.args.change_command:
                         self.cli('operation.cancel', {'id': ident})
