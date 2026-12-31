@@ -237,7 +237,8 @@ def installed_helper_digests(run):
             raise ValueError('missing installed identities')
         result = {}
         # putgd-kde-region is the helper's name in builds before the Wayland move.
-        for name in ('putgd-capture', 'putgd-region', 'putgd-kde-region', 'putgd-record', 'putgd-ui'):
+        # On an X11 desktop with no helper for it, putgd itself draws the selector.
+        for name in ('putgd-capture', 'putgd-region', 'putgd-kde-region', 'putgd-record', 'putgd-ui', 'putgd'):
             digest = receipt['installedBinarySha256'].get('/usr/bin/'+name)
             if digest is not None:
                 if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):

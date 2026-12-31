@@ -2523,6 +2523,9 @@ def _settings_choices(here, verified, controls, alias, branch, scope):
             return []
         # The title of another card can be the row caption in this one.
         captions = [r for r in captions if r.get('ancestors', [])[:len(branch)] == branch]
+        if len(captions) > 1:
+            # Save & share: the exceptions under the section's own card have a Destination row each. Theirs lies deeper.
+            captions = [r for r in captions if r['ancestors'][:-4] == branch] or captions
     if not captions:
         return []
     if len(captions) != 1:
@@ -3258,7 +3261,8 @@ def x11_unmanaged_foreground(query):
         hit = x11_hit(centre)
         if len(rows) == 1 and wid in hit['path'] and not cover:
             return {'ok':True,'backend':'native-selector-keyboard-grab','target':wid,'obscuring_window':None}
-    if not ok and query.get('recorder_grab') and selector_process(target['pid']):
+    if not ok and query.get('recorder_grab') and (selector_process(target['pid']) or verified_helper_process(target['pid'], ('putgd',))):
+        # On Ubuntu's X11 session the selector for pictures belongs to putgd itself (NativeRegionOverlay in X11SourceAdapter).
         # Both selectors take the whole keyboard and leave the input focus where it was. The one for pictures also tells
         # a screen reader so, which Mint doesn't always pass on.
         centre = (target['x']+target['width']/2,target['y']+target['height']/2)

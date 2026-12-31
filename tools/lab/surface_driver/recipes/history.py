@@ -167,6 +167,15 @@ def _wait_window(ctx, window):
         ctx.blocked('No unambiguous live geometry after waiting for ' + window + '.', issue=820)
 
 
+def _without_hidden_twin(rows, area):
+    """The Qt of Ubuntu 24.04 and Mint also lists the same item of the hidden gallery, and that one sticks out of the list AREA."""
+    if len(rows) < 2 or len({row.get('name') for row in rows}) != 1:
+        return rows
+    x, y, w, h = area
+    inside = [row for row in rows if (at := row.get('rect')) and at[0] >= x and at[1] >= y and at[0] + at[2] <= x + w and at[1] + at[3] <= y + h]
+    return inside if len(inside) == 1 else rows
+
+
 def _window_node(ctx, window, query, there=None):
     """Click one app child through its bounds and its own window's guard. THERE says whether put.gd still shows it: once it doesn't, the wait ends."""
     box = _wait_window(ctx, window)
@@ -174,6 +183,8 @@ def _window_node(ctx, window, query, there=None):
     query.setdefault('within', [box[k] for k in ('x', 'y', 'width', 'height')])
     def observed():
         nodes = ctx.accessible(dict(query, owned=True, visible=True, showing=True, enabled=True, pid=box['pid']))
+        if query.get('role') == 'list item':
+            nodes = _without_hidden_twin(nodes, query['within'])
         if len(nodes) == 1 and nodes[0].get('rect'):
             return nodes[0]
         if there and not there():
@@ -223,11 +234,7 @@ def _searched_row_node(ctx):
                                 'name': 'History items and upload activity'})
         rows = () if len(lists) != 1 or not lists[0].get('rect') else ctx.accessible(
             {'owned': True, 'pid': box['pid'], 'visible': True, 'showing': True, 'role': 'list item', 'within': lists[0]['rect']})
-        if len(rows) > 1 and len({row.get('name') for row in rows}) == 1:
-            # Mint's Qt also lists the same item of the hidden gallery, and that one sticks out of the list.
-            x, y, w, h = lists[0]['rect']
-            inside = [row for row in rows if (at := row.get('rect')) and at[0] >= x and at[1] >= y and at[0] + at[2] <= x + w and at[1] + at[3] <= y + h]
-            rows = inside if len(inside) == 1 else rows
+        rows = _without_hidden_twin(rows, lists[0]['rect']) if rows else rows
         return len(rows) == 1 and rows[0].get('name')
     try:
         # The details open beside the row that was just selected, and for a moment the list and the row have different sizes.
@@ -883,8 +890,8 @@ def key_menu(ctx):
         query = {'role': 'list item', 'within': lists[0]['rect']}
         _click_history_node(ctx, query)
         _focus_items(ctx)
-        ctx.wait(lambda: _state(ctx)['selectedIds'] == [row['id']] and len(ctx.accessible(dict(
-            query, owned=True, pid=box['pid'], visible=True, showing=True, states={'focused': True}))) == 1,
+        ctx.wait(lambda: _state(ctx)['selectedIds'] == [row['id']] and len(_without_hidden_twin(ctx.accessible(dict(
+            query, owned=True, pid=box['pid'], visible=True, showing=True, states={'focused': True})), query['within'])) == 1,
             'real delegate click establishes the exact selected current keyboard row')
         _frame(ctx, 'selected-' + key)
         ctx.keys(key)

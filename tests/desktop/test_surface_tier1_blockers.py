@@ -212,6 +212,18 @@ class SelectorMapping(unittest.TestCase):
                  patch.object(probe,'run',return_value='other'):
                 self.assertEqual(probe.x11_unmanaged_foreground(dict(geometry=target,recorder_grab=asked))['ok'],allowed)
 
+    def test_putgd_itself_can_draw_the_selector_that_has_the_keyboard(self):
+        # Ubuntu's X11 session, 2026-12-30.
+        target, data = dict(x=0, y=0, width=1280, height=800, pid=7, window_id='5', override_redirect=True), b'synthetic putgd'
+        for actual, taken, allowed in ((data, True, True), (b'another program', True, False), (data, False, False)):
+            with self.subTest(actual=actual, taken=taken), patch.object(probe,'owned',return_value=True), \
+                 patch.object(probe,'VERIFIED_HELPER_SHA256',{'putgd':hashlib.sha256(data).hexdigest()}), \
+                 patch('builtins.open',side_effect=lambda *_: io.BytesIO(actual)), \
+                 patch.object(probe,'x11_pointer',return_value=(1,1,0)),patch.object(probe,'x11_focus_owner',return_value='9'), \
+                 patch.object(probe,'x11_ancestors',return_value=['9']),patch.object(probe,'x11_hit',return_value={'path':['5'],'name':'other'}), \
+                 patch.object(probe,'x11_keyboard_taken',return_value=taken),patch.object(probe,'run',return_value='other'):
+                self.assertEqual(probe.x11_unmanaged_foreground(dict(geometry=target,recorder_grab=True))['ok'],allowed)
+
     def test_native_pointer_cover_can_precede_accessibility_but_never_relaxes_keyboard(self):
         cover = dict(x=0, y=0, width=1280, height=800, pid=7, override_redirect=True, name='')
         query = dict(title='.*', selector=True, accessible={'name':'Capture region'})

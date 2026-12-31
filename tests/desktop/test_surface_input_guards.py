@@ -268,6 +268,18 @@ class SettingsWithoutIds(unittest.TestCase):
                 self.ctx._pointer_click.assert_called_with(75, 43 + i*8, 'left', 0, guarded=True)
             rows[3 + i*2]['name'] = 'Warn'
 
+    def test_the_default_destination_is_not_the_one_of_an_exception(self):
+        self.ctx.recipe.name, self.page['name'] = 'capture_routes.default_destination', 'Save & share'
+        control, own = 'defaultCaptureDestination', self.form('Destination', title='Capture output', value='No destination')
+        section, deeper = own[1]['ancestors'], dict(role='filler', pid=50, name='', rect=[32, 50, 72, 50], a11y_bus=':1.50', a11y_path='/exceptions')
+        inner = [dict(node, ancestors=[*section, deeper, *node['ancestors'][len(section):]], rect=[node['rect'][0], 60, *node['rect'][2:]]) for node in own[2:]]
+        for node in inner:
+            node['ancestors'][-3:] = [dict(parent, rect=[parent['rect'][0], 60, *parent['rect'][2:]], a11y_path=parent['a11y_path'] + '/inner') for parent in node['ancestors'][-3:]]
+        self.click(control, own[1], *inner, *own[2:])
+        self.ctx._pointer_click.assert_called_once_with(75, 45, 'left', 0, guarded=True)
+        self.refused(control, own[1], *inner)
+        self.refused(control, own[1], *own[2:], own[2])
+
     def test_sensitive_choice_requires_one_verified_row_even_if_values_differ(self):
         self.sensitive()
         control = 'sensitiveTextKind_card'

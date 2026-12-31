@@ -1,5 +1,9 @@
 {
   "settings_aliases": {
+    "capture_routes.default_destination": {
+      "defaultCaptureDestination": {"page": "Save & share", "role": "combo box", "under": "Capture output",
+         "label": "Destination", "names": ["Destination", "No destination", "The first one", "The second one"]}
+    },
     "settings_pages.sensitive_kinds": {
       "sensitiveTextKind_card": {"page": "Text & redaction", "role": "combo box", "under": "Sensitive text",
          "label": "Card numbers", "names": ["Card numbers", "Off", "Warn", "Redact automatically"]},

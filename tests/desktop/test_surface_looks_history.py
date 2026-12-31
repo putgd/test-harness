@@ -54,6 +54,18 @@ class RowOfTheHiddenGallery(unittest.TestCase):
             shown[1] = other
             self.assertRaises(RecipeBlocked, history._searched_row_node, ctx)
 
+    def test_a_click_on_the_only_row_leaves_the_hidden_one_out(self):
+        area, shown = [255, 172, 976, 761], [{'name': 'one', 'rect': [255, 172, 976, 102]}, {'name': 'one', 'rect': [239, 172, 128, 107]}]
+
+        def wait(look, words, timeout=0):
+            return look() or self.fail(words)
+        ctx = SimpleNamespace(wait=wait, accessible=lambda query: shown, profile={'session': 'x11'})
+        box = dict(pid=7, x=250, y=100, width=1000, height=900)
+        with mock.patch.object(history, '_wait_window', return_value=box):
+            self.assertEqual(history._window_node(ctx, 'history', {'role': 'list item', 'within': area})[1], shown[0])
+            with self.assertRaises(AssertionError):         # two buttons stay two
+                history._window_node(ctx, 'history', {'role': 'push button', 'within': area})
+
     def test_it_is_clicked_where_it_was_found(self):
         # Its name alone fits the gallery's item too, so nothing may look for it a second time.
         row = {'name': 'one', 'rect': [255, 172, 976, 102]}
