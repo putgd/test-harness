@@ -6,6 +6,7 @@ put.gd's own word alone.
 """
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 import io
 import json
@@ -72,6 +73,15 @@ class Canvas:
                 self.window.show()
             self.window.present()
             self.area.queue_draw()
+        elif action == 'copy':
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(command['text'], -1)
+            say(state='copied', turn=command['turn'], focused=self.window.is_active())
+        elif action == 'paste':
+            clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            words, picture = clipboard.wait_for_text(), clipboard.wait_for_image()
+            if picture is not None:
+                picture.savev(command['into'], 'png', [], [])
+            say(state='pasted', turn=command['turn'], text=words, picture=picture is not None, focused=self.window.is_active())
 
     def draw(self, area, cr):
         scale = area.get_scale_factor()
@@ -137,6 +147,7 @@ class _Canvas:
         scope.launch(['python3', script, self.fifo], name='pin-canvas',
                      environment={'GTK_USE_PORTAL': '0', 'MOZ_APP_REMOTINGNAME': 'putgd-pin-canvas'})
         self.serial = 0
+        self.turns = 0
         self.shown_count = 0
         ctx.wait(lambda: self._drawn(0), 'pin backdrop window drawn', timeout=10)
         scope.defer('close pin backdrop', self.quit, priority=10)
@@ -175,10 +186,39 @@ class _Canvas:
         time.sleep(.25)
 
     def up(self):
+        # Omarchy keeps put.gd's own banners in the corner, over this window and over History's Close button.
+        if text._hyprland(self.ctx):
+            self.ctx.clear_screen()
         self.serial += 1
         self._send(do='raise')
         self.ctx.wait(lambda: self._drawn(self.serial), 'pin backdrop raised', timeout=10)
         time.sleep(.25)
+
+    def _at_the_keyboard(self, **command):
+        """Click into this window, as a person does before copying or pasting there, and have it do COMMAND."""
+        self.turns += 1
+        _park_pointer(self.ctx, _pins(self.ctx), button='left')
+        time.sleep(.3)
+        self._send(turn=self.turns, **command)
+        answers = []
+
+        def answered():
+            answers[:] = [row for row in self._rows() if row.get('turn') == self.turns]
+            return bool(answers)
+        self.ctx.wait(answered, 'the backdrop window has done its copy or paste', timeout=15)
+        if not answers[0]['focused']:
+            self.ctx.blocked('the backdrop window did not get the keyboard')
+        return answers[0]
+
+    def copy(self, words):
+        self._at_the_keyboard(do='copy', text=words)
+
+    def paste(self):
+        """What a person gets who pastes into this window: the text or None, and the picture's PNG or None."""
+        into = self.scope.root + '/pasted-%d.png' % (self.turns + 1)
+        got = self._at_the_keyboard(do='paste', into=into)
+        return got['text'], base64.b64decode(self.scope.json(
+            'import base64,json\nprint(json.dumps(base64.b64encode(open(' + repr(into) + ",'rb').read()).decode()))\n")) if got['picture'] else None
 
     def quit(self):
         try:
@@ -226,6 +266,30 @@ def _lane(ctx, *, tray_needed=False):
         yield scope, canvas
 
 
+def _by_window(ctx):
+    """GNOME gives wl-copy and wl-paste the clipboard only if their own window gets the keyboard. While another window has it,
+    GNOME says "wl-clipboard is ready" instead. There the backdrop, an ordinary window, is clicked and copies and pastes."""
+    return ctx.profile['session'] == 'wayland' and ctx.profile.get('notification_server') == 'gnome-shell'
+
+
+def _sentinel(ctx, scope, canvas):
+    """Something else on the clipboard first, so an old copy can't pass. What it is, as _copied_text() gives it back."""
+    if not _by_window(ctx):
+        return text.sentinel(scope)
+    canvas.up()
+    words = 'putgd sentinel %d, copied before the check' % canvas.turns
+    canvas.copy(words)
+    ctx.expect(canvas.paste() == (words, None), 'only the text copied before the check is on the clipboard')
+    return words.encode()
+
+
+def _copied_text(ctx, scope, canvas):
+    if not _by_window(ctx):
+        return text.clipboard(scope)
+    words = canvas.paste()[0]
+    return None if words is None else words.encode()
+
+
 def _pin_picture(width=240, height=160):
     """Fresh random grid of saturated non-white tiles. Every pixel differs from white by at least 80 in every channel."""
     Image, _, _ = image_modules()
@@ -265,7 +329,7 @@ def _fb_box(ctx, screen, pin):
     return [fx, fy, fw, fh]
 
 
-def _park_pointer(ctx, pins=()):
+def _park_pointer(ctx, pins=(), button=None):
     """Move the pointer away from open pins and away from GNOME's top-left hot corner so hover controls hide."""
     screen = seen.screen(ctx)
     boxes = [_fb_box(ctx, screen, p) for p in pins]
@@ -276,7 +340,7 @@ def _park_pointer(ctx, pins=()):
         if all(not (bx - 40 <= cx <= bx + bw + 40 and by - 40 <= cy <= by + bh + 40) for bx, by, bw, bh in boxes):
             chosen = (cx, cy)
             break
-    ctx.click_drawn(chosen[0], chosen[1], 0, lambda _: True, button=None)
+    ctx.click_drawn(chosen[0], chosen[1], 0, lambda _: True, button=button)
     time.sleep(.25)
 
 
@@ -483,6 +547,8 @@ def _close_history(ctx):
     title = ctx.profile['window_titles']['history']
     if not ctx.windows({'title': title}):
         return
+    if text._hyprland(ctx):
+        ctx.clear_screen()
     box = history._wait_window(ctx, 'history')
     has_close = ctx.accessible({'role': 'push button', 'name': 'Close window', 'pid': box['pid'],
                                 'owned': True, 'visible': True, 'showing': True})
@@ -508,6 +574,8 @@ def _pick_copy_text_menu(ctx, label):
         ctx.wait(lambda: places.append({k: v for k, v in ctx.geometry('history').items() if k in ('x', 'y', 'width', 'height')})
                  or len(places) > 1 and places[-1] == places[-2],
                  "put.gd's window keeps its place", interval=.3)
+    if text._hyprland(ctx):
+        ctx.clear_screen()
     box, _, point = history._window_node(ctx, 'history', {'name': 'Copy text from region'})
     if _pins(ctx):
         _click_beside_pins(ctx, box, point, button='right')
@@ -523,11 +591,11 @@ def _pick_copy_text_menu(ctx, label):
     ctx.click('text:' + label, window='historyRowMenu')
 
 
-def _wait_clipboard_png(ctx, scope, *, timeout=6.0):
+def _wait_clipboard_png(ctx, scope, canvas, *, timeout=6.0):
     """Poll the independent desktop clipboard reader for image/png bytes; returns bytes or None."""
     deadline = time.monotonic() + timeout
     while True:
-        data = text.clipboard(scope, target='image/png')
+        data = canvas.paste()[1] if _by_window(ctx) else text.clipboard(scope, target='image/png')
         if data:
             return data
         if time.monotonic() >= deadline:
@@ -582,7 +650,7 @@ def open_three_ways(ctx):
         routes = (('window', 'shell.copy-menu-pin'), ('tray', 'tray.menu-pin'), ('hotkey', 'shortcut.pin'))
         for way, name in routes:
             picture = _pin_picture(240, 160)
-            before_clip = text.sentinel(scope)
+            before_clip = _sentinel(ctx, scope, canvas)
             canvas.up()
             canvas.show(picture)
             _park_pointer(ctx)
@@ -634,7 +702,7 @@ def open_three_ways(ctx):
                 found_box = _non_white_bbox(screen, inner)
                 share = _match_pin_interior(screen, found_box, picture, inset=2, near=10)[0] if found_box else 0.0
                 no_side_effects = (rows_count() == initial_rows and archive_count() == initial_files
-                                   and text.clipboard(scope) == before_clip)
+                                   and _copied_text(ctx, scope, canvas) == before_clip)
                 in_turn.found(ctx, route=way, pin_listed=open_now, matched_percent=round(share * 100, 2),
                               found_box=found_box, no_side_effects=no_side_effects)
                 ctx.expect(open_now and found_box is not None and share >= .98 and no_side_effects, shows)
@@ -930,7 +998,7 @@ def copy_image(ctx):
                    'the pinned image is visible before copying')
 
         def verify_clipboard(how, shows):
-            raw = _wait_clipboard_png(ctx, scope, timeout=6.0)
+            raw = _wait_clipboard_png(ctx, scope, canvas, timeout=6.0)
             got = _decode_png(raw) if raw else None
             exact = bool(got and _pixels_exact(got, pic))
             if got is not None:
@@ -941,13 +1009,13 @@ def copy_image(ctx):
             ctx.frame('copied-' + how)
 
         # Step 1: Hover Copy button
-        text.sentinel(scope)
+        _sentinel(ctx, scope, canvas)
         shows_btn = 'clicking Copy image on the pinned window puts the exact image on the clipboard'
         in_turn.act(ctx, lambda: (_hover_click_button(ctx, pin, 'copy'), _park_pointer(ctx, [pin])),
                     lambda: verify_clipboard('button', shows_btn), shows=shows_btn)
 
         # Step 2: Click pin to focus, then press Ctrl+C
-        text.sentinel(scope)
+        _sentinel(ctx, scope, canvas)
         shows_key = 'pressing Ctrl+C on the focused pinned window puts the exact image on the clipboard'
 
         def press_ctrl_c():

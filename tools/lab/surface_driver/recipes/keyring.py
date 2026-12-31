@@ -629,8 +629,11 @@ def _pin_prompt(ctx, ring, box, words):
 
 def _same_prompt(ctx, ring, box, *, focused=False):
     owner = ring.prompter()
-    checks_keyring.require(ring.locked() and ring.prompt == (owner, box) and _field(ctx) == box,
-                           'the test password prompt changed')
+    checks_keyring.require(ring.locked() and ring.prompt[0] == owner, 'the test password prompt changed')
+    # The text box is a few pixels lower or shorter once there is a letter in it (Fedora 45), so its place is only near the first one.
+    first, now = ring.prompt[1], _field(ctx)
+    near = lambda other: bool(other) and all(abs(a - b) <= 4 for a, b in zip(first, other))
+    checks_keyring.require(near(box) and near(now), 'the test password prompt changed: the field was at %s, then %s, now %s' % (first, box, now))
     rows = ctx.accessible({'role': 'password text', 'visible': True, 'showing': True})
     checks_keyring.require(len(rows) == 1 and rows[0].get('pid') == owner[1],
                            'the native prompter must own the password field')
