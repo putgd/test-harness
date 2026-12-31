@@ -457,6 +457,8 @@ def _borders_rest(ctx, address):
         return active and before == last[0]
     try:
         ctx.wait(rests, 'the window under the pointer is active and the screen stands still', timeout=5, interval=.2)
+    except DriverFailed:
+        raise       # the check is over, or the desktop is gone
     except RecipeFailed:
         ctx.note('the window under the pointer did not become the active one, or the screen kept changing')
 

@@ -9,7 +9,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
-from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed  # noqa: E402
+from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, Stopped  # noqa: E402
 from tools.lab.surface_driver.recipes import editor, text  # noqa: E402
 
 
@@ -121,6 +121,10 @@ class PageAndPanel(unittest.TestCase):
         self.assertEqual(self.rest([page] * 8, [10, 60, 90, 90]), ([10, 60, 90, 90], 0))
         # As long as the other window is active nothing has faded yet, however still the screen is.
         self.assertEqual(self.rest([paste, paste, '', page, page, page], [10, 90, 90]), ([10, 90, 90], 0))
+        for ends in Stopped, DriverFailed:      # but the end of the check ends this wait too
+            ctx = SimpleNamespace(wait=mock.Mock(side_effect=ends('over')), note=mock.Mock())
+            self.assertRaises(ends, text._borders_rest, ctx, '0x6')
+            ctx.note.assert_not_called()
         # A screen that never rests stops nothing: what comes next looks for itself.
         self.assertEqual(self.rest([page] * 8, range(8)), (list(range(8)), 1))
 
