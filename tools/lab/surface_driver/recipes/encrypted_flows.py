@@ -70,11 +70,11 @@ def _pick_tray_submenu(ctx, submenu, row, frame_label):
     head = menu.head
     image = ctx.target.capture_image(head)
     if menu.row is not None:
-        ctx.target.pointer(cx, menu.row, image.width, image.height, head=head)
+        ctx._move_pointer(cx, menu.row, image.width, image.height, head)
         time.sleep(.2)
     glide = range(28, -1, -4) if menu.row is not None and tray._plasma(ctx) else (18, 12, 6, 0)
     for step in glide:
-        ctx.target.pointer(min(image.width - 1, cx + step), cy, image.width, image.height, head=head)
+        ctx._move_pointer(min(image.width - 1, cx + step), cy, image.width, image.height, head)
         time.sleep(.08)
     time.sleep(.3)
     lit = ctx.target.capture_image(head)

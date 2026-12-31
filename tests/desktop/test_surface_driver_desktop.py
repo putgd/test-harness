@@ -523,7 +523,7 @@ class SettingsPointer(_KWinPointer):
 
     def test_no_eis_session_or_refused_endpoint_never_falls_back_to_vnc(self):
         with patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=''):
-            with self.assertRaisesRegex(RecipeBlocked, 'local neon'):
+            with self.assertRaisesRegex(RecipeBlocked, 'KWin input requires a local container'):
                 self.ctx.click('settingsSection3', 'settings')
         self.assertFalse(self.mouse.method_calls)
         self.positions = iter([[960, 540], [348, 403], [348, 403]])
@@ -599,7 +599,7 @@ class SettingsPointer(_KWinPointer):
 
 
 class PointerThatStays(_KWinPointer):
-    """Neon Unstable's pointer stays where it is when VNC moves the mouse, so a press there says nothing of put.gd."""
+    """Desktops with kwin_eis_mouse route all mouse gestures through KWin EIS and verify pointer arrival before pressing."""
 
     def gestures(self):
         drawn = lambda image: True
@@ -615,34 +615,79 @@ class PointerThatStays(_KWinPointer):
     def pressed(self):
         return [args[3] for args, _ in self.target._rfb.pointer_button.call_args_list if args[3] is not None]
 
+    def eis_actions(self):
+        self.target._rfb.pointer_button.assert_not_called()
+        return ([args[1] for args, _ in self.mouse.button.call_args_list],
+                [args[0] for args, _ in self.mouse.wheel.call_args_list])
+
     def test_no_press_and_the_reason_names_the_desktop(self):
         for index, gesture in enumerate(self.gestures()):
+            self.mouse.reset_mock()
+            self.target._rfb.pointer_button.reset_mock()
             self.positions = iter([[960, 540]] * 3)
             with self.subTest(index), self.assertRaisesRegex(
-                    RecipeBlocked, 'KDE neon Unstable: its pointer stayed at 960, 540 and never reached 348, 403'):
+                    RecipeBlocked, 'neon-unstable-kde-wayland: its pointer stayed at 960, 540 and never reached 348, 403'):
                 gesture()
-            self.assertEqual(self.pressed(), [])
+            self.assertEqual(self.eis_actions(), ([], []))
             self.assertFalse(self.ctx._press_open)
 
     def test_a_pointer_that_arrives_late_or_is_not_reported_is_pressed(self):
         for index, gesture in enumerate(self.gestures()):
             for positions in ([[960, 540], [348, 403]], [None]):
+                self.mouse.reset_mock()
                 self.target._rfb.pointer_button.reset_mock()
                 self.positions = iter(positions)
                 with self.subTest(index, positions=positions):
                     gesture()
-                    self.assertEqual(self.pressed(), [True, False] * (2 if index == 1 else 1))
+                    buttons, wheels = self.eis_actions()
+                    if index == 5:
+                        self.assertEqual((buttons, wheels), ([], [1]))
+                    elif index == 6:
+                        self.assertEqual((buttons, wheels), ([], [-1]))
+                    else:
+                        self.assertEqual((buttons, wheels), ([True, False] * (2 if index == 1 else 1), []))
+                    self.mouse.move_to.assert_any_call(348, 403)
 
     def test_every_other_desktop_presses_without_asking(self):
         for host, desktop in (('container', 'neon-kde-wayland'), ('container', 'kubuntu-kde-wayland'), ('boat', self.ctx.desktop)):
             self.ctx.host, self.ctx.desktop, self.ctx.profile = host, desktop, load_profile(desktop)
             self.positions = iter([])
+            self.mouse.reset_mock()
             gestures = self.gestures()[:None if host == 'container' else -1]     # a wheel on drawn content is for containers only
             for index, gesture in enumerate(gestures):
                 self.target._rfb.pointer_button.reset_mock()
                 with self.subTest(index, host=host, desktop=desktop):
                     gesture()
+                    self.assertFalse(self.mouse.method_calls)
                     self.assertEqual(self.pressed(), [True, False] * (2 if index == 1 else 1))
+
+    def test_interrupted_generic_drag_releases_once_on_eis_and_restores_flag(self):
+        self.ctx._current_window = 'history'
+        self.ctx._input_head = 0
+        self.positions = iter([[348, 403]])
+        with patch.object(self.ctx, '_drag_motion', side_effect=RecipeFailed('drag interrupted')):
+            with self.assertRaisesRegex(RecipeFailed, 'drag interrupted'):
+                self.ctx.drag((348, 403), (400, 500))
+        self.assertEqual(self.eis_actions(), ([True, False], []))
+        self.assertFalse(self.target._kwin_buttons)
+        self.assertFalse(self.ctx._press_open)
+
+    def test_target_close_closes_and_clears_kwin_mouse(self):
+        self.ctx._current_window = 'history'
+        self.ctx._input_head = 0
+        self.positions = iter([[348, 403]])
+        self.ctx.click_at(348, 403)
+        self.assertIs(self.target._kwin_mouse, self.mouse)
+        self.target.close()
+        self.mouse.close.assert_called_once_with()
+        self.assertIsNone(self.target._kwin_mouse)
+
+    def test_target_without_kwin_eis_profile_refuses_kwin_input(self):
+        self.target.info['profile'] = 'kubuntu-kde-wayland'
+        self.target._kwin_eis_flag = None
+        with self.assertRaisesRegex(RecipeBlocked, 'KWin input requires a local container'):
+            self.target.kwin_pointer(100, 100)
+        self.assertFalse(self.mouse.method_calls)
 
 
 class EditorPointer(_KWinPointer):
@@ -733,8 +778,14 @@ class EditorPointer(_KWinPointer):
         self.assertEqual(self.buttons(), [])
 
     def test_other_drags_keep_their_original_transport(self):
-        for host, desktop, recipe in (('container', 'neon-unstable-kde-wayland', 'editor.tool_line'),
-                                      ('boat', 'neon-unstable-kde-wayland', 'editor.tool_pen'),
+        self.ctx.host, self.ctx.desktop = 'container', 'neon-unstable-kde-wayland'
+        self.ctx.profile = load_profile('neon-unstable-kde-wayland')
+        self.stroke(recipe='editor.tool_line')
+        self.assertEqual(self.buttons(), [True, False])
+        self.mouse.rel.assert_not_called()
+        self.assertEqual(self.mouse.move_to.call_args_list, [call(400, 300), call(410, 310), call(420, 300)])
+        self.mouse.reset_mock()
+        for host, desktop, recipe in (('boat', 'neon-unstable-kde-wayland', 'editor.tool_pen'),
                                       ('container', 'neon-kde-wayland', 'editor.tool_pen')):
             with self.subTest(host=host, desktop=desktop, recipe=recipe):
                 self.ctx.host, self.ctx.desktop, self.ctx.profile = host, desktop, load_profile(desktop)
@@ -861,10 +912,13 @@ class EditorPointer(_KWinPointer):
         self.assertFalse(self.target._kwin_buttons)
         self.assertFalse(self.ctx._press_open)
 
-    def test_only_the_named_button_on_the_local_unstable_desktop_changes(self):
-        self.positions = iter([[792, 289]] * 2)      # The plain mouse arrived, for once.
+    def test_eis_on_flagged_desktop_and_vnc_on_other_desktops(self):
+        self.positions = iter([[792, 289]] * 2)
         self.ctx.click('text:Rectangle', 'editor')
         self.ctx.scroll(792, 289, 1)
+        self.assertEqual(self.buttons(), [True, False])
+        self.mouse.wheel.assert_called_once_with(1)
+        self.mouse.reset_mock()
         self.ctx.host = 'boat'
         self.ctx.click('text:Pen', 'editor')
         self.ctx.host = 'container'
@@ -872,7 +926,7 @@ class EditorPointer(_KWinPointer):
         self.ctx.click('text:Pen', 'editor')
         self.assertFalse(self.mouse.method_calls)
         self.assertEqual([args[3] for args, _ in self.target._rfb.pointer_button.call_args_list],
-                         [None, True, False, None, True, False, True, False, None, True, False])
+                         [True, False, None, True, False])
 
     def test_arrival_without_selection_still_fails_the_recipe(self):
         from tools.lab.surface_driver.recipes import editor

@@ -118,18 +118,20 @@ class Plasma(_Devices):
     disconnected = False
     _wait_for_device = True
     DISCONNECT, SEAT_ADDED, DEVICE_REMOVED, DEVICE_PAUSED, DEVICE_RESUMED = 2, 3, 6, 7, 8
-    POINTER, KEYBOARD, SCROLL, BUTTON = 1, 4, 16, 32
+    POINTER, POINTER_ABSOLUTE, KEYBOARD, SCROLL, BUTTON = 1, 2, 4, 16, 32
     P, I, U, B, D = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_bool, ctypes.c_double
     CALLS = {'new_sender': (P, P), 'configure_name': (None, P, ctypes.c_char_p), 'setup_backend_fd': (I, P, I), 'get_fd': (I, P),
              'dispatch': (None, P), 'get_event': (P, P), 'event_get_type': (I, P), 'event_get_seat': (P, P), 'event_get_device': (P, P),
-             'event_unref': (P, P), 'seat_bind_capabilities': (None, P), 'device_ref': (P, P), 'device_has_capability': (B, P, I),
-             'device_start_emulating': (None, P, U), 'device_keyboard_key': (None, P, U, B), 'device_pointer_motion': (None, P, D, D),
+             'event_unref': (P, P), 'seat_has_capability': (B, P, I), 'seat_bind_capabilities': (None, P), 'device_ref': (P, P),
+             'device_has_capability': (B, P, I), 'device_start_emulating': (None, P, U), 'device_keyboard_key': (None, P, U, B),
+             'device_pointer_motion': (None, P, D, D), 'device_pointer_motion_absolute': (None, P, D, D),
              'device_button_button': (None, P, U, B), 'device_scroll_discrete': (None, P, ctypes.c_int32, ctypes.c_int32),
              'device_scroll_delta': (None, P, D, D), 'device_scroll_stop': (None, P, B, B), 'device_frame': (None, P, ctypes.c_uint64),
              'now': (ctypes.c_uint64, P)}
 
-    def __init__(self):
+    def __init__(self, *, absolute=False):
         super().__init__()
+        self._bind_absolute = absolute
         from gi.repository import GLib
         self.bus = _session_bus()     # KWin takes the devices away when this connection ends
         reply, fds = self.bus.call_with_unix_fd_list_sync(
@@ -163,8 +165,10 @@ class Plasma(_Devices):
                 raise NoInput('KWin gave no device for capability %d' % capability)
             select.select([self.ei['get_fd'](self.context)], [], [], .1)
 
-    def prepare_pointer(self):
+    def prepare_pointer(self, *, absolute=False):
         """Wait for the mouse before the last hit test. A guarded press or release must never wait for a replacement."""
+        if absolute:
+            self._device(self.POINTER_ABSOLUTE)
         self._device(self.POINTER)
         self._device(self.BUTTON)
         self._wait_for_device = False
@@ -176,8 +180,11 @@ class Plasma(_Devices):
             self.down.clear()          # the server has already removed the devices
             raise NoInput("KWin disconnected the test mouse")
         if kind == self.SEAT_ADDED:
-            wanted = [ctypes.c_int(value) for value in (self.POINTER, self.KEYBOARD, self.SCROLL, self.BUTTON)]
-            self.ei['seat_bind_capabilities'](self.ei['event_get_seat'](event), *wanted, None)
+            seat = self.ei['event_get_seat'](event)
+            caps = (self.POINTER, *((self.POINTER_ABSOLUTE,) if getattr(self, '_bind_absolute', False) else ()),
+                    self.KEYBOARD, self.SCROLL, self.BUTTON)
+            wanted = [ctypes.c_int(value) for value in caps if self.ei['seat_has_capability'](seat, value)]
+            self.ei['seat_bind_capabilities'](seat, *wanted, None)
         elif kind == self.DEVICE_RESUMED:
             device, self.turn = self.ei['event_get_device'](event), self.turn + 1
             self.ei['device_start_emulating'](device, self.turn)
@@ -198,6 +205,16 @@ class Plasma(_Devices):
 
     def _rel(self, dx, dy):
         self._do(self.POINTER, 'device_pointer_motion', dx, dy)
+
+    def move_to(self, x, y):
+        if not self.down and not any(self.ei['device_has_capability'](d, self.POINTER_ABSOLUTE) for d in self.ready.values()):
+            was = self._wait_for_device
+            self._wait_for_device = True
+            try:
+                self._device(self.POINTER_ABSOLUTE)
+            finally:
+                self._wait_for_device = was
+        self._do(self.POINTER_ABSOLUTE, 'device_pointer_motion_absolute', float(x), float(y))
 
     def _notch(self, down):
         self._do(self.SCROLL, 'device_scroll_discrete', 0, 120 * down)

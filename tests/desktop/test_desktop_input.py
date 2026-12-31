@@ -99,6 +99,50 @@ class Hand(unittest.TestCase):
             plasma.button('left', False)
         wait.assert_not_called()
 
+    def test_prepare_pointer_absolute_and_move_to_use_absolute_device(self):
+        plasma = self.held_mouse()
+        plasma.down.clear()
+        plasma.ready = {10: 10, 20: 20}
+        sent = []
+        plasma.ei.update(
+            get_event=lambda context: None,
+            device_has_capability=lambda dev, cap: (dev == 20 and cap == plasma.POINTER_ABSOLUTE)
+            or (dev == 10 and cap in (plasma.POINTER, plasma.BUTTON)),
+            device_pointer_motion_absolute=lambda dev, x, y: sent.append((dev, x, y)),
+            device_frame=lambda dev, now: sent.append(('frame', dev)),
+            now=lambda context: 123,
+        )
+        plasma.prepare_pointer(absolute=True)
+        plasma.move_to(348, 403)
+        self.assertEqual(sent, [(20, 348.0, 403.0), ('frame', 20)])
+
+    def test_move_to_does_not_wait_while_a_button_is_held(self):
+        plasma = self.held_mouse()
+        plasma.ready = {}
+        plasma._wait_for_device = False
+        plasma.ei.update(get_event=lambda context: None, device_has_capability=mock.Mock(return_value=False))
+        with mock.patch.object(desktop_input.select, 'select') as wait, self.assertRaises(desktop_input.NoInput):
+            plasma.move_to(100, 200)
+        wait.assert_not_called()
+
+    def test_seat_added_binds_absolute_only_when_opted_in_and_supported(self):
+        for bind_absolute, offered, expected in (
+            (False, {1, 2, 4, 16, 32}, [1, 4, 16, 32]),
+            (True, {1, 2, 4, 16, 32}, [1, 2, 4, 16, 32]),
+            (True, {1, 4, 32}, [1, 4, 32]),
+        ):
+            plasma = desktop_input.Plasma.__new__(desktop_input.Plasma)
+            plasma._bind_absolute = bind_absolute
+            bound = []
+            plasma.ei = {
+                'event_get_type': lambda event: plasma.SEAT_ADDED,
+                'event_get_seat': lambda event: 'seat',
+                'seat_has_capability': lambda seat, cap: cap in offered,
+                'seat_bind_capabilities': lambda seat, *args: bound.extend(a.value for a in args if a is not None),
+            }
+            plasma._heard('ev')
+            self.assertEqual(bound, expected, (bind_absolute, offered))
+
     def test_disconnect_during_cleanup_needs_no_more_releases(self):
         plasma = self.held_mouse()
         plasma.close()
