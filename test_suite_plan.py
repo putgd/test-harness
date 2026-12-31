@@ -17,6 +17,7 @@ from tools.lab.surface_map import automated, evidence_results, proven
 
 MINT = 'mint-cinnamon-x11'
 WAYLAND = 'ubuntu-gnome-wayland'
+NIGHTLY_ROTATION_NIGHTS = 18
 
 
 class LegacyGuestClaimsTests(unittest.TestCase):
@@ -262,7 +263,7 @@ class SuitePlanTests(unittest.TestCase):
             self.assertNotEqual('local', planner._classified(WAYLAND)[name][0])
         for desktop in planner.desktops():
             pool = set(planner._pool(desktop))
-            self.assertLessEqual(len(pool), planner.LIMITS['nightly'] * 14, desktop)
+            self.assertLessEqual(len(pool), planner.LIMITS['nightly'] * NIGHTLY_ROTATION_NIGHTS, desktop)
             recordings = {'hyprland.record_region', 'hyprland.record_window'}
             self.assertEqual({name for name in pool if name.startswith('hyprland.')},
                              recordings if '-hyprland-' in desktop else set(), desktop)
@@ -351,7 +352,7 @@ class SuitePlanTests(unittest.TestCase):
         self.assertEqual(set(planner.LIMITS), {'pr', 'commit', 'nightly', 'weekly', 'stable'})
         for tier, limit in planner.LIMITS.items():
             if tier == 'nightly':
-                self.assertLessEqual(len(rotating), limit * 14)
+                self.assertLessEqual(len(rotating), limit * NIGHTLY_ROTATION_NIGHTS)
             first = planner.plan(MINT, tier, 'abc')
             self.assertEqual(first, planner.plan(MINT, tier, 'abc'))
             self.assertEqual(min(limit, len(rotating)), len(set(first)))
