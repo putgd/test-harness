@@ -12,7 +12,7 @@ from . import in_turn, tray
 
 GONE = 'the shortcut for an area closes the menu first: the picture shows what lay behind it'
 KEPT = 'the shortcut for the desktop leaves the menu open: it is in the picture'
-# Cinnamon and Budgie own their popups (#3884, #3922, #4443).
+# The desktops of stays_open() own their popups (#3884, #3922, #4443, #4446).
 ASKS = "the menu stays open, and put.gd's message on the screen asks to close it and try again"
 AGAIN = 'with the menu closed, the same shortcut selects an area: the picture shows what lies there'
 MESSAGE = 'Close it, then try again.'
@@ -30,6 +30,12 @@ def place(before, opened):
 def inner(box):
     """BOX without its edge: a menu has a shadow and round corners."""
     return box and (box[0] + 16, box[1] + 16, box[2] - 16, box[3] - 16)
+
+
+def drag_over(box, height):
+    """Where a drag over BOX, the place of a menu, starts and ends. HEIGHT is the screen's. A menu near the top may hang on a top bar, and
+    on GNOME's X11 session a drag that starts there never reaches put.gd (putgd/put.gd-desktop#4467). So that drag only ends there."""
+    return (box[2:], box[:2]) if box[1] < height // 4 else (box[:2], box[2:])
 
 
 def shared(saved, shown):
@@ -52,8 +58,8 @@ def needs_shortcut(ctx, action):
 
 
 def stays_open(ctx):
-    """No program can close the tray menu on this desktop."""
-    return 'cinnamon' in ctx.desktop or ctx.desktop in ('fedora-budgie-wayland', 'ubuntu-budgie-x11')
+    """This desktop draws the tray menu itself and keeps it open when the area shortcut is pressed. put.gd then asks to close it."""
+    return 'cinnamon' in ctx.desktop or ctx.desktop in ('fedora-budgie-wayland', 'ubuntu-budgie-x11', 'ubuntu-gnome-x11', 'kubuntu-kde-x11')
 
 
 def _begin(ctx):
@@ -98,7 +104,8 @@ def _press(ctx, action):
 @in_turn.check
 def closes_tray_menu(ctx):
     """Over the open menu the area shortcut starts a selection without it, and the desktop shortcut takes a picture with it.
-    Cinnamon and Budgie keep their menu open: there put.gd asks to close it, and the area shortcut works after that."""
+    Cinnamon, Budgie, and GNOME and Plasma on X11 keep their menu open: there put.gd asks to close it, and the area shortcut works
+    after that."""
     _begin(ctx)
     for action in ('region', 'desktop'):
         needs_shortcut(ctx, action)
@@ -151,6 +158,8 @@ def closes_tray_menu(ctx):
             time.sleep(1)
         if stays_open(ctx):
             ctx._try_clear_screen()
+        off_the_icon(ctx)       # the drag may have ended on the bar, and an icon that lights up there would pass for the menu
+        time.sleep(.5)
         if is_open(before, box):
             tray._dismiss_menu(ctx, keys=False)
             time.sleep(1)
@@ -178,7 +187,7 @@ def closes_tray_menu(ctx):
             if action == 'region':
                 ctx.wait(lambda: tray._recent_state(ctx, operation['id']) not in tray.TERMINAL and tray._selector(ctx), 'the selector is on the screen', timeout=8)
                 ctx.frame('selector')
-                ctx.drag_drawn(box[:2], box[2:], 0, lambda _picture: True)
+                ctx.drag_drawn(*drag_over(box, before.height), 0, lambda _picture: True)
             settled = tray._settled(ctx, operation)
             ctx.expect(settled['state'] == 'completed', 'the capture is finished')
             saved = seen.picture(ctx, tray._saved_paths(ctx, settled)[0])
