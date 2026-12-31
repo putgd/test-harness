@@ -17,6 +17,7 @@ import time
 
 from tools.lab.surface_driver.api import recipe
 from tools.lab.surface_driver.fixtures import recordings, text_truth as truth
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import breaks, editor, history, in_turn, settings, settings_effects, text
 from .settings_input import click as live_click, collapse, enter_text, field_click
 
@@ -139,17 +140,24 @@ def _setting(ctx, broken, restored, seen, *, shows):
     )
 
 
-def _label_text(ctx, name, fallback_substring=None):
+def _missing_object_names(ctx):
+    return ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx)
+
+
+def _label_text(ctx, name, fallback_substring=None, *, require_showing=True):
     """Visible text of a Settings label, supporting desktops without objectName export."""
     pid = ctx.geometry('settings')['pid']
-    if ctx.profile.get('at_spi', {}).get('object_names') is False and fallback_substring:
-        nodes = ctx.accessible({'owned': True, 'visible': True, 'showing': True, 'pid': pid, 'role': 'label'})
+    base = {'owned': True, 'visible': True, 'pid': pid}
+    if require_showing:
+        base['showing'] = True
+    if _missing_object_names(ctx) and fallback_substring:
+        nodes = ctx.accessible({**base, 'role': 'label'})
         for node in nodes:
             body = (node.get('text') or node.get('name') or '').replace('\u2011', '-')
             if fallback_substring in body:
                 return body
         return ''
-    nodes = ctx.accessible({'owned': True, 'visible': True, 'showing': True, 'pid': pid, 'objectName': name})
+    nodes = ctx.accessible({**base, 'objectName': name})
     return (nodes[0].get('text') or nodes[0].get('name') or '').replace('\u2011', '-') if len(nodes) == 1 else ''
 
 
@@ -160,9 +168,11 @@ REDACT_TERM = 'SYNTHWORD42'
 REDACT_PATTERN = r'\bCASE-\d{4}\b'
 REDACT_MATCH = 'CASE-7391'
 REDACT_ORDINARY = 'lemons'
+# Four lines with ordinary_lines(width=640) produce 640x320, matching editor._session's fixture check.
 REDACT_LINES = [
     'Bright lemons grow in summer.',
     'Code ' + REDACT_TERM + ' and ' + REDACT_MATCH + ' here.',
+    'Before the kettle boils.',
     'The hillside is green.',
 ]
 
@@ -224,7 +234,7 @@ def redaction_list(ctx):
 
         def covered():
             placed, saved = run_list('redacted-by-list')
-            still_visible = [item['text'] for item in truth.visible(saved, original, [term_box, pattern_box])]
+            still_visible = [item['kind'] for item in truth.visible(saved, original, [term_box, pattern_box])]
             ordinary_seen = bool(truth.visible(saved, original, [ordinary_box]))
             in_turn.found(
                 ctx,
@@ -260,7 +270,7 @@ def redaction_list(ctx):
 
         def uncovered():
             placed, saved = run_list('unredacted-after-clear')
-            readable = [item['text'] for item in truth.visible(saved, original, [term_box, pattern_box])]
+            readable = [item['kind'] for item in truth.visible(saved, original, [term_box, pattern_box])]
             in_turn.found(ctx, marks=len(placed), readable_words=readable)
             ctx.expect(len(placed) == 0 and len(readable) == 2, uncovers)
 
@@ -296,17 +306,17 @@ def annotation_defaults(ctx):
     with _window(
         ctx,
         'colorPicker',
-        r'^Custom color — put\.gd$',
+        '^Custom color — put.gd$',
         {'name': 'Custom color \u2014 put.gd', 'visible': True, 'showing': True},
     ):
         live_click(ctx, 'annotationColor')
-        ctx.wait(lambda: settings.visible(ctx, r'^Custom color — put\.gd$'), 'the custom color picker opens')
-        ctx.focus('colorPicker', raise_window=False)
-        ctx.keys('Alt+H', 'Ctrl+A')
+        ctx.wait(lambda: settings.visible(ctx, '^Custom color — put.gd$'), 'the custom color picker opens')
+        ctx.click('class:QLineEdit', window='colorPicker')
+        ctx.keys('Ctrl+A')
         ctx.type_text(ANNOTATION_COLOR)
         ctx.frame('annotation-color-picker', window='colorPicker')
         ctx.click('text:Use color', window='colorPicker')
-        ctx.wait(lambda: not settings.visible(ctx, r'^Custom color — put\.gd$'), 'Use color closes the picker')
+        ctx.wait(lambda: not settings.visible(ctx, '^Custom color — put.gd$'), 'Use color closes the picker')
     _saved(ctx, 'preferences.annotationDefaults.photo.rectangle.color', ANNOTATION_COLOR, ADVANCED)
     settings.replace(ctx, 'annotationSize', str(ANNOTATION_SIZE))
     _saved(ctx, 'preferences.annotationDefaults.photo.rectangle.size', ANNOTATION_SIZE, ADVANCED)
@@ -356,7 +366,7 @@ def annotation_defaults(ctx):
             shows=width_shows,
         )
     finally:
-        settings.patch(ctx, {'preferences': {'annotationDefaults': {}}})
+        settings.patch(ctx, {'preferences': {'annotationDefaults': {'photo': 'reset'}}})
     in_turn.end(ctx)
 
 
@@ -424,15 +434,15 @@ def preview_storage(ctx):
         with _window(
             ctx,
             'previewConfirm',
-            r'^History preview storage — put\.gd$',
+            '^History preview storage — put.gd$',
             {'role': 'alert', 'visible': True, 'showing': True},
         ):
             ctx.click('text:Clear all previews\u2026', window='settingsMenu')
-            ctx.wait(lambda: settings.visible(ctx, r'^History preview storage — put\.gd$'), 'Clear all previews asks to confirm')
+            ctx.wait(lambda: settings.visible(ctx, '^History preview storage — put.gd$'), 'Clear all previews asks to confirm')
             ctx.focus('previewConfirm')
             ctx.frame('clear-previews-confirm', window='previewConfirm')
             ctx.click('text:Clear all previews\u2026', window='previewConfirm')
-            ctx.wait(lambda: not settings.visible(ctx, r'^History preview storage — put\.gd$'), 'confirmation closes')
+            ctx.wait(lambda: not settings.visible(ctx, '^History preview storage — put.gd$'), 'confirmation closes')
 
     def previews_cleared():
         def gone():
@@ -440,7 +450,7 @@ def preview_storage(ctx):
             return not info['thumb']['exists'] and not info['detail']['exists']
 
         try:
-            ctx.wait(gone, cleared_shows, timeout=15)
+            ctx.wait(gone, cleared_shows, timeout=3 if ctx.broken else 15)
         finally:
             in_turn.found(ctx, after_clear=_preview_files(ctx, previews_dir, first_id))
 
@@ -461,7 +471,7 @@ def preview_storage(ctx):
 
     def previews_restored():
         try:
-            ctx.wait(lambda: _preview_files(ctx, previews_dir, first_id)['thumb']['png'], restored_shows, timeout=30)
+            ctx.wait(lambda: _preview_files(ctx, previews_dir, first_id)['thumb']['png'], restored_shows, timeout=3 if ctx.broken else 30)
         finally:
             in_turn.found(ctx, after_restore=_preview_files(ctx, previews_dir, first_id))
 
@@ -599,19 +609,22 @@ def scroll_from_top(ctx):
 
     def run_capture(label):
         s.again(START_Y)
+        start_y = s.state()['y']
         s.begin('putgd')
         s.by_itself()
+        if s.view['state'] not in ('done', 'failed', 'cancelled'):
+            s.finish()
         picture = s.saved()
         in_turn.picture(ctx, label, picture)
-        return picture
+        return picture, start_y
 
     def captures_from_top():
-        picture = run_capture('scroll-from-top')
+        picture, start_y = run_capture('scroll-from-top')
         result = s.read(picture)
         in_turn.found(
             ctx,
             from_top='on',
-            started_at_y=START_Y,
+            started_at_y=start_y,
             height=picture.height,
             expected_whole=s.whole(),
             first_row=getattr(result, 'first', None),
@@ -622,15 +635,15 @@ def scroll_from_top(ctx):
         s.over()
 
     def captures_from_here():
-        picture = run_capture('scroll-from-midway')
+        picture, start_y = run_capture('scroll-from-midway')
         scale = s.state()['dpr']
-        expected_height = s.whole() - round(START_Y * scale)
-        result = s.read(picture, start=START_Y, height=expected_height)
+        expected_height = s.whole() - round(start_y * scale)
+        result = s.read(picture, start=start_y, height=expected_height)
         first_row = getattr(result, 'first', None)
         in_turn.found(
             ctx,
             from_top='off',
-            started_at_y=START_Y,
+            started_at_y=start_y,
             height=picture.height,
             expected_midway_height=expected_height,
             first_row=first_row,
@@ -777,7 +790,7 @@ def command_line_tools(ctx):
 command_line_tools.made_for = (
     lambda desktop, having: (having == 'appimage')
     if having is not None
-    else desktop in ('aurora-kde-wayland', 'omarchy-hyprland-wayland')
+    else desktop in ('aurora-kde-wayland', 'neon-kde-wayland', 'neon-unstable-kde-wayland', 'nixos-kde-wayland')
 )
 
 
@@ -800,7 +813,7 @@ def version_count(ctx):
         _saved(ctx, 'preferences.updates.versionCount', True, GENERAL, default=True)
 
     ctx.expect(
-        not _label_text(ctx, 'versionCountFields', 'Daily for app.put.gd/versions'),
+        not _label_text(ctx, 'versionCountFields', 'Daily for app.put.gd/versions', require_showing=False),
         'What the count sends starts collapsed',
     )
     details_shows = 'What the count sends explains the exact anonymous fields'
@@ -808,7 +821,7 @@ def version_count(ctx):
     def details_visible():
         ctx.wait(
             lambda: 'No ID, settings, system, desktop or language details'
-            in _label_text(ctx, 'versionCountFields', 'Daily for app.put.gd/versions'),
+            in _label_text(ctx, 'versionCountFields', 'Daily for app.put.gd/versions', require_showing=False),
             details_shows,
         )
 
@@ -854,9 +867,10 @@ def version_count(ctx):
 
 RECORDING_PATTERN = 'Clip-Check-{yyyy}-{MM}-{dd}.{ext}'
 LIST_MP4 = '''import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-assert root.is_absolute() and root.resolve() != pathlib.Path.home().resolve()
-files = sorted(p.name for p in root.rglob('*.mp4') if p.is_file() and p.stat().st_size > 0)
+root = pathlib.Path(sys.argv[1]).resolve()
+private_root = pathlib.Path(sys.argv[2]).resolve()
+assert root.is_absolute() and root.is_relative_to(private_root) and root != pathlib.Path.home().resolve()
+files = sorted(p.name for p in root.rglob('*.mp4') if not p.is_symlink() and p.is_file() and p.stat().st_size > 0)
 print(json.dumps(files))
 '''
 
@@ -884,19 +898,17 @@ def recording_names(ctx):
     settings.frame(ctx, 'recording-template-set', SAVE_SHARE)
     history._close_window(ctx, 'settings')
 
-    day = ctx.shell('date +%Y-%m-%d')['stdout'].strip()
-    expected_prefix = 'Clip-Check-' + day
-    submit_btn = 'text:Keep in archive' if ctx.profile.get('at_spi', {}).get('object_names') is False else 'upload'
+    submit_btn = 'text:Keep in archive' if _missing_object_names(ctx) else 'upload'
     shows = 'the recording saved to disk follows the configured Recordings filename pattern'
 
     def archived_mp4s():
-        reply = ctx.shell('python3 -c ' + ' '.join(map(shlex.quote, (LIST_MP4, archive_root))))
+        reply = ctx.shell('python3 -c ' + ' '.join(map(shlex.quote, (LIST_MP4, archive_root, ctx.target.root))))
         ctx.expect(reply['returncode'] == 0, 'archive folder can be listed')
         return json.loads(reply['stdout'])
 
     def record_and_archive():
         before = set(archived_mp4s())
-        clip = recordings.recording(scope, seconds=3)
+        clip = recordings.recording(scope, seconds=4.5)
         rid = clip.id
         try:
             ctx.view('recording.review', {'id': rid, 'action': 'inspect'})
@@ -908,8 +920,10 @@ def recording_names(ctx):
             )
             ctx.expect(done['state'] == 'completed', 'the recording archived cleanly')
         finally:
-            if active := settings.call(ctx, 'recording.capabilities', cleanup=True).get('active'):
-                settings.call(ctx, 'recording.cancel', {'id': active})
+            if active := ctx.call('recording.capabilities', cleanup=True).get('active'):
+                ctx.call('recording.cancel', {'id': active}, cleanup=True)
+        day = ctx.shell('date +%Y-%m-%d')['stdout'].strip()
+        expected_prefix = 'Clip-Check-' + day
         created = sorted(set(archived_mp4s()) - before)
         matches = [
             name for name in created
@@ -920,5 +934,8 @@ def recording_names(ctx):
         in_turn.found(ctx, expected_prefix=expected_prefix, created_files=created, matching_files=matches)
         ctx.expect(bool(matches), shows)
 
-    _setting(ctx, {'naming': {'recordingTemplate': default_template}}, {'naming': {'recordingTemplate': RECORDING_PATTERN}}, record_and_archive, shows=shows)
+    try:
+        _setting(ctx, {'naming': {'recordingTemplate': default_template}}, {'naming': {'recordingTemplate': RECORDING_PATTERN}}, record_and_archive, shows=shows)
+    finally:
+        settings.patch(ctx, {'naming': {'recordingTemplate': default_template}})
     in_turn.end(ctx)
