@@ -223,6 +223,19 @@ class OmarchyReplacementMenu(unittest.TestCase):
         self.assertNotEqual(menu.replacement_box(self.card)[:2], menu.place[:2])
         self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
 
+    def test_the_same_with_nothing_solid_behind_the_card(self):
+        # "Other captures" over dark Settings, 2026-12-31: only its outline and words differ from the page.
+        ctx = self.opened()
+        self.card.paste('white', (200, 26, 640, 28))
+        menu = ctx._tray_drawn
+        self.assertNotEqual(menu.replacement_box(self.card)[:2], menu.place[:2])
+        self.assertEqual(menu.find('3 seconds')[1]['rect'], [433, 122, 58, 8])
+        left, top, right, bottom = menu.place
+        for place in (404, top, right, bottom), (left, 36, right, bottom), (left, top, 616, bottom), (left, top, right, 212):
+            menu.place = place
+            with self.subTest(place=place), self.assertRaisesRegex(RecipeFailed, 'the menu is drawn'):
+                menu._lines()
+
     def test_dismiss_drawn_menu_closes_omarchy_card_even_with_tooltip_overlap(self):
         from PIL import Image
         box = (1672, 28, 1908, 452)

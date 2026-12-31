@@ -1413,12 +1413,24 @@ class Menu:
         return self.ctx.target.capture_image(self.head)
 
     def _card_in_place(self, image):
-        """The box of a shorter submenu that stands in the menu's place, or None. What changed around that place doesn't count: put.gd's window
-        behind loses the focus to the menu and draws its outline and header anew, right beside it (Omarchy, 2026-12-31)."""
+        """The box of a shorter submenu that stands in the menu's place with its own outline, or None. What changed around that place doesn't
+        count: put.gd's window behind loses the focus to the menu and draws its outline and header anew, right beside it (Omarchy, 2026-12-31)."""
         left, top, right, bottom = self.place
-        cards = [b for b in tray_pixels.changed(self.bare.crop(self.place), image.crop(self.place), (0, 0, 0, 0))
+        bare, now = self.bare.crop(self.place).convert('RGB'), image.crop(self.place).convert('RGB')
+        cards = [b for b in tray_pixels.changed(bare, now, (0, 0, 0, 0))
                  if b[1] == 0 and b[2] - b[0] >= (right - left) * .6 and b[3] < bottom - top]
-        return tuple(at + by for at, by in zip(cards[0], (left, top, left, top))) if len(cards) == 1 else None
+        if len(cards) != 1:
+            return None
+        ImageChops = image_modules()[1]
+        red, green, blue = ImageChops.difference(bare, now).crop(cards[0]).split()
+        new = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 255 if v >= 24 else 0)      # as tray_pixels.changed has it
+        x0, y0, x1, y1 = new.getbbox()
+        # A card that is cut off at the edge of the place has no line there.
+        for side in (x0, y0, x0 + 1, y1), (x1 - 1, y0, x1, y1), (x0, y0, x1, y0 + 1), (x0, y1 - 1, x1, y1):
+            line = new.crop(side)
+            if line.histogram()[255] < line.width * line.height / 2:
+                return None
+        return tuple(at + by for at, by in zip(cards[0], (left, top, left, top)))
 
     def _lines(self, gap=24, outlines=True):
         """The popup's text, read once it has stopped changing. Everything that changed since BEFORE is the popup;
@@ -1459,16 +1471,17 @@ class Menu:
                         below = popups.crop((self.place[0], solid_box[3] + 8, self.place[2], self.place[3])).getbbox()
                         cut = bool(below) and below[2] - below[0] >= (self.place[2] - self.place[0]) * .6
                     if hasattr(self, 'replacement_box') and getattr(self, 'place', None) and (incomplete or cut):
-                        replacement = self.replacement_box(two)
+                        replacement, earlier = self.replacement_box(two), self.replacement_box(one)
                         # tray_pixels.changed groups pixels in fours. A faint side border can
                         # appear one cell farther out when the shorter card replaces its parent.
                         left, top, right, bottom = self.place
                         if (not replacement or replacement[0] < left - 4 or replacement[2] > right + 4
                                 or replacement[1] != top or replacement[3] >= bottom
-                                or replacement != self.replacement_box(one)):
-                            if incomplete:
-                                return None
-                            replacement = self._card_in_place(two)      # without one, what the solid part holds is still read
+                                or replacement != earlier):
+                            # Two popups at once are nobody's submenu.
+                            replacement = self._card_in_place(two) if replacement and earlier or not incomplete else None
+                            if incomplete and not replacement:
+                                return None         # otherwise what the solid part holds is still read
                         if replacement:
                             changed = popups
             place = replacement or (self.box() if hasattr(self, 'box') else None)
