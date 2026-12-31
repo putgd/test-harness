@@ -1090,7 +1090,7 @@ class CommandsOnThisMachine(unittest.TestCase):
         self.assertEqual(self.both(lambda t: t.execute('echo said; echo wrong >&2; exit 3')),
                          {'returncode': 3, 'stdout': 'said\n', 'stderr': 'wrong\n'})
         self.assertEqual(self.both(lambda t: t.execute('kill -9 $$'))['returncode'], -9)
-        self.assertEqual(self.both(lambda t: t.execute('false; echo $UNSET on'))['stdout'], ' on\n')    # not under the prefix's set -eu
+        self.assertEqual(self.both(lambda t: t.execute('false; echo "$UNSET on"'))['stdout'], ' on\n')    # not under the prefix's set -eu
 
     def test_every_command_goes_to_the_session_that_is_there_now(self):
         def ask():
