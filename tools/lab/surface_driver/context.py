@@ -918,11 +918,11 @@ class DriverContext(Context):
         """Per-desktop switch for desktops whose VNC portal drops absolute pointer moves."""
         return (getattr(self, 'host', None) == 'container'
                 and bool(getattr(self.target, 'physical', None))
-                and bool(self.profile.get('kwin_eis_mouse'))
-                and self.target._virtual_outputs is None)
+                and bool((getattr(self, 'profile', None) or {}).get('kwin_eis_mouse'))
+                and getattr(self.target, '_virtual_outputs', None) is None)
 
     def _move_pointer(self, x, y, w, h, head):
-        if self._uses_kwin_mouse():
+        if DriverContext._uses_kwin_mouse(self):
             if head:
                 raise RecipeBlocked('KWin pointer requires a point inside the single container head')
             self.target.kwin_pointer(*self._global_point(x, y, head))
@@ -1931,7 +1931,7 @@ asyncio.run(main())
                 if head:
                     raise RecipeBlocked('physical VNC scroll supports only the configured head')
                 self._pointer_arrived(x, y, head, move=True)
-                if self._uses_kwin_mouse():
+                if DriverContext._uses_kwin_mouse(self):
                     return self.target.kwin_wheel(wheel)
                 return self.target.scroll_vnc(x, y, wheel)
             self.target.pointer(x, y, w, h, head=head)
@@ -1945,8 +1945,8 @@ asyncio.run(main())
                     finally:
                         self._release_events([{'type': 'btn', 'data': {'button': button, 'down': False}}], head)
         elif button is None:
-            self._move_pointer(x, y, w, h, head)
-            if self._uses_kwin_mouse():
+            DriverContext._move_pointer(self, x, y, w, h, head)
+            if DriverContext._uses_kwin_mouse(self):
                 time.sleep(.05)
                 self._pointer_arrived(x, y, head)
         else:
