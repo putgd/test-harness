@@ -393,13 +393,17 @@ def copy_image(ctx):
         # Replace any earlier image with a text-only source so stale pixels
         # cannot satisfy the oracle if History's copy action is broken.
         sentinel = scope.root + '/text-only'
-        scope.write(sentinel, b'putgd synthetic text-only clipboard')
+        text = b'putgd synthetic text-only clipboard'
+        scope.write(sentinel, text)
         owner(scope, sentinel, 'text/plain', name='copy-image-sentinel')
         _history(ctx, detail)
         ctx.click('historyInspectorMore', window='history')
         history._wait_menu(ctx, 'Copy image')
         ctx.click('text:Copy image', window='historyRowMenu')
-        copied = ctx.wait(lambda: _clipboard_bytes(scope, 'image/png'), 'History Copy image offers desktop image/png')
+        def picture():
+            offered = _clipboard_bytes(scope, 'image/png')
+            return None if offered == text else offered     # xclip hands out its text whatever type is asked for, until put.gd takes its place
+        copied = ctx.wait(picture, 'History Copy image offers desktop image/png')
         Image, _, _ = image_modules()
         try:
             actual, expected = Image.open(io.BytesIO(copied)), Image.open(io.BytesIO(data))
