@@ -98,6 +98,32 @@ class PageAndPanel(unittest.TestCase):
         self.assertEqual(text.tray_reachable(ctx, [690, 200, 160, 60], paste), [700, 220, 160, 60])
         paste.up.assert_not_called()
 
+    def rest(self, active, colours):
+        """How many pictures _borders_rest takes with these active windows and border colours, one of each per look, and its notes."""
+        from PIL import Image
+        active, colours, looks = iter(active), iter(colours), []
+
+        def capture(_monitor):
+            looks.append(next(colours))
+            return Image.new('RGB', (4, 4), (looks[-1], 0, 0))
+
+        def wait(look, *_, **__):
+            for _ in range(8):
+                if look():
+                    return
+            raise RecipeFailed('not in time')
+        ctx = SimpleNamespace(shell=lambda _command: {'stdout': next(active)}, target=SimpleNamespace(capture_image=capture), wait=wait, note=mock.Mock())
+        text._borders_rest(ctx, '0x6')
+        return looks, ctx.note.call_count
+
+    def test_the_fading_borders_have_to_come_to_rest_before_the_tray_menu(self):
+        page, paste = '{"address": "0x6"}', '{"address": "0x5"}'
+        self.assertEqual(self.rest([page] * 8, [10, 60, 90, 90]), ([10, 60, 90, 90], 0))
+        # As long as the other window is active nothing has faded yet, however still the screen is.
+        self.assertEqual(self.rest([paste, paste, '', page, page, page], [10, 90, 90]), ([10, 90, 90], 0))
+        # A screen that never rests stops nothing: what comes next looks for itself.
+        self.assertEqual(self.rest([page] * 8, range(8)), (list(range(8)), 1))
+
     def test_on_hyprland_the_content_beside_the_other_window_has_to_look_as_before(self):
         from PIL import Image
         for same, full in ((True, False), (True, True), (False, False)):
@@ -110,11 +136,12 @@ class PageAndPanel(unittest.TestCase):
                                   target=mock.Mock(), blocked=mock.Mock(side_effect=RecipeFailed('blocked')), click_drawn=mock.Mock(),
                                   geometry=lambda role: {'proof-paste': {'window_id': '0x5', 'x': 8, 'y': 28, 'width': 948, 'height': 1044},
                                                          'proof-page': {'window_id': '0x6', 'x': 964, 'y': 28, 'width': 948, 'height': 1044}}[role], shell=mock.Mock(side_effect=lambda command: {
-                                      'stdout': json.dumps([{'address': '0x5', 'fullscreen': 2 * full}, {'address': '0x6', 'fullscreen': 2}]) if 'clients' in command else 'ok'}))
+                                      'stdout': json.dumps([{'address': '0x5', 'fullscreen': 2 * full}, {'address': '0x6', 'fullscreen': 2}]) if 'clients' in command else '{"address": "0x6"}' if 'activewindow' in command else 'ok'}))
             # Before the first picture the pointer goes away: NixOS draws it, and it reached into the compared area (2026-12-23).
             pointed = before.copy()
             pointed.paste((20, 200, 230), (770, 150, 795, 182))
-            ctx.target.capture_image.side_effect = [pointed, before, after]
+            ctx.target.capture_image.side_effect = [pointed, before, after, after, after]
+            ctx.wait = lambda look, *_, **__: self.assertTrue(look() or look())
             if same:
                 self.assertEqual(text.tray_reachable(ctx, [690, 200, 160, 60], paste), [300, 230, 160, 60])
             else:

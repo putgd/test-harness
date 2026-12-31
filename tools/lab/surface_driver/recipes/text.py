@@ -446,6 +446,21 @@ def _leaves_full_screen(ctx, role):
     return True
 
 
+def _borders_rest(ctx, address):
+    """Wait until Hyprland has made this window the active one and the screen is the same in two pictures. It fades the colours of both borders for
+    over half a second. A picture from the middle of that, compared with a later one, had both windows taken for the tray menu (Omarchy, 2026-12-31)."""
+    last = [None]
+
+    def rests():
+        active = json.loads(ctx.shell('hyprctl -i 0 -j activewindow')['stdout'] or '{}').get('address') == address
+        before, last[0] = last[0], ctx.target.capture_image(0).convert('RGB').tobytes() if active else None
+        return active and before == last[0]
+    try:
+        ctx.wait(rests, 'the window under the pointer is active and the screen stands still', timeout=5, interval=.2)
+    except RecipeFailed:
+        ctx.note('the window under the pointer did not become the active one, or the screen kept changing')
+
+
 def tray_reachable(ctx, page_rect, paste):
     """The page is full screen, so the panel shows only behind a smaller window that leaves the content alone. The content's place then."""
     if (ctx.profile.get('compositor') or {}).get('kind') == 'gnome-lab-witness':
@@ -471,7 +486,7 @@ def tray_reachable(ctx, page_rect, paste):
         # rests beside it, over the right one of the two: active only then, it had the borders taken for the menu (Omarchy, 2026-12-23).
         right = max((ctx.geometry(role) for role in (paste.role, ctx.text.page.role)), key=lambda box: box['x'])
         ctx.click_drawn(right['x'] + right['width'] // 2, right['y'] + right['height'] - 60, 0, lambda image: True, button=None)
-        time.sleep(.3)
+        _borders_rest(ctx, right['window_id'])
         return place
     if getattr(paste, 'witness', None):
         paste.witness.prepare()
