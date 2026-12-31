@@ -8,6 +8,7 @@ import re
 
 from tools.lab.surface_driver.api import recipe
 from tools.lab.surface_driver.fixtures import clipboard, text_truth as truth
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import albums, editor, editor_text, history, in_turn, text
 
 QR_LINK = 'https://example.com/i/Kx7Qm2Zp.png'
@@ -33,7 +34,7 @@ TWO_EMAILS = [
 
 
 def _no_object_names(ctx):
-    return ctx.profile.get('at_spi', {}).get('object_names') is False
+    return ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx)
 
 
 def _click_editor(ctx, object_name, label):
@@ -365,9 +366,10 @@ def insert_image_file(ctx):
                 file_dialog['title'] = '^' + re.escape(state['title']) + '$'
                 try:
                     ctx.focus('putgdFileDialog', raise_window=False)
-                    # Insert image opens FileDialog::Mode::Open (single ExistingFile), where QFileDialog expects an unquoted path.
-                    albums.file_names(ctx, scope, overlay_path)
-                    ctx.frame('insert-chooser', window='putgdFileDialog')
+                    # On labwc (toplevel-pixels) quoting keeps QFileDialog's QCompleter popup from covering the dialog before Return.
+                    by_pixels = (ctx.profile.get('compositor') or {}).get('kind') == 'toplevel-pixels'
+                    albums.file_names(ctx, scope, '"' + overlay_path + '"' if by_pixels else overlay_path)
+                    ctx.frame('insert-chooser')
                     ctx.keys('Return')
                     ctx.wait(lambda: not inspect_dialog()['open'], 'Insert image file dialog closes', timeout=12)
                 finally:

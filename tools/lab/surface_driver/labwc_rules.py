@@ -9,7 +9,7 @@ DIALOGS = {
                  'Choose a backdrop picture', 'Choose output folder', 'Choose the SSH key file', 'Choose the browser program', 'Clear error log',
                  'Clear history records', 'Clear logs', 'Clear temporary files', 'Create diagnostics package', 'Custom color', 'Deletion technical details', 'Destination removed',
                  'Discard album', 'Discard edits', 'Download the original?', 'Edit an image file', 'Error', 'Forget key', 'Gradient end color', 'Help', 'History preview storage', 'Import Google OAuth Client JSON',
-                 'Import Service Account JSON', 'Import a ShareX custom uploader', 'Make an album from images', 'New Dropbox folder',
+                 'Import Service Account JSON', 'Import a ShareX custom uploader', 'Insert image', 'Make an album from images', 'New Dropbox folder',
                  'New Google Drive folder', 'New Proton folder', 'Preview: *', 'QR code: *', 'Reload settings from file', 'Remove destination', 'Remove from History only', 'Remove item', 'Remove items',
                  'Reset limits to defaults', 'Save QR code', 'Save a copy', 'Save diagnostics packages to', 'Save original file as',
                  'Switch to an older version', "Upload didn't start", 'Upload encrypted files', 'Upload files',

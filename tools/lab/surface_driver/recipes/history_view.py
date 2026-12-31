@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from tools.lab.surface_driver.api import recipe
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from . import in_turn
 from .breaks import other_clipboard, server_stops, write_clipboard
 from .history import (_click_history_node, _copied_row_details, _distinct_text, _focus_items, _listed_names, _open, _result, _row,
@@ -109,9 +110,9 @@ TOGGLE = ('Hide details', 'Show details', 'Details open when you select an item'
 
 
 def _toggle_details(ctx):
-    """A click on the button for the details. Mint's Qt keeps put.gd's own names to itself, so there it is found by what it says now."""
+    """A click on the button for the details. Mint and Ubuntu 24.04 X11 Qt omit object names, so find by accessible label."""
     said = []
-    if ctx.environment['desktop'].startswith('mint-'):
+    if ctx.environment['desktop'].startswith('mint-') or allow_missing_object_names(ctx):
         nodes = ctx.accessible({'owned': True, 'pid': ctx.geometry('history')['pid'], 'visible': True, 'showing': True, 'name': '[HSD]*etails*'})
         said = sorted({node['name'] for node in nodes} & set(TOGGLE))
     ctx.click('text:' + said[0] if len(said) == 1 else 'historyDetailsToggle', window='history')

@@ -802,7 +802,11 @@ def destination_shorten(ctx):
 
     with _shortener_controls(ctx):
         # Index 1 selects 'Loopback Shlink' after index 0 ('None').
-        destinations._choose(ctx, 'destinationShortener', 1)
+        if allow_missing_object_names(ctx):
+            from . import destinations_more
+            destinations_more._choose_labeled(ctx, 'destinationShortener', 1, 'Shorten links')
+        else:
+            destinations._choose(ctx, 'destinationShortener', 1)
         destinations._saved(ctx, lambda doc: doc['profiles'][0].get('shortener') == SHORT_ID,
                             'destination shortener persisted in config.json')
         destinations._frame(ctx, 'shortener-chosen')
