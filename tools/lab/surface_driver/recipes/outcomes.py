@@ -1643,9 +1643,14 @@ def _tray_menu_on_the_screen(ctx, layout):
         def agrees():
             # Every second look takes words closer together as two rows: Plasma draws a submenu over the end of the menu's own.
             lines = menu._lines(gap=10 if len(read) % 2 else 24)[1]
-            missing = [label for label, line in zip(wanted, tray_pixels.align(wanted, lines)) if line is None]
-            extra = tray_pixels.unknown_lines((*wanted, *beside), lines)
+            found = tray_pixels.align(wanted, lines)
+            missing = [label for label, line in zip(wanted, found) if line is None]
             twice = tray_pixels.repeated_labels(wanted, lines)
+            if beside and not missing:
+                # What is left of the menu's own rows beside the submenu starts elsewhere: a submenu's rows are all under each other.
+                left = [line['rect'][0] for line in found]
+                lines = [line for line in lines if min(left) - 8 <= line['rect'][0] <= max(left) + 8]
+            extra = tray_pixels.unknown_lines((*wanted, *beside), lines)
             read.append('it reads %s; missing or out of order: %s; not agreed: %s; twice: %s' % ([line['text'] for line in lines], missing, extra, twice))
             return not (missing or extra or twice)
         try:
