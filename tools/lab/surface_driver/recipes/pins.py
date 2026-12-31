@@ -1102,7 +1102,22 @@ def close_all(ctx):
         # Part B: Tray Copy from region -> Close all pins
         pair_tray = open_pair('tray')
         shows_tray = 'Close all pins from the tray removes every open pin from screen'
-        in_turn.act(ctx, lambda: text.pick_from_tray(ctx, 'Close all pins'),
+
+        def do_tray_close_all():
+            if tray._by_pixels(ctx):
+                text.pick_from_tray(ctx, 'Close all pins')
+                return
+            icon = tray._icon(ctx)
+            ix, iy = tray._point(ctx, icon)
+            _click_beside_pins(ctx, {'head': 0}, (ix, iy), button='right')
+            sub = tray._node(ctx, tray.CONTROLS['copy-sources'], 'menu item', timeout=15)
+            sx, sy = tray._point(ctx, sub)
+            _click_beside_pins(ctx, {'head': 0}, (sx, sy), button='left')
+            entry = tray._node(ctx, 'Close all pins', 'menu item', timeout=15)
+            ex, ey = tray._point(ctx, entry)
+            _click_beside_pins(ctx, {'head': 0}, (ex, ey), button='left')
+
+        in_turn.act(ctx, do_tray_close_all,
                     lambda: all_gone(pair_tray, 'tray', shows_tray),
                     shows=shows_tray, names=['tray.menu-close-pins'])
     in_turn.end(ctx)
