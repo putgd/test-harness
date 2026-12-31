@@ -169,6 +169,7 @@ def bubble(ctx):
                      'speech bubble is committed', timeout=5)
 
         shows_bubble = 'the saved picture shows the speech bubble fill, white text inside it, and nothing changed outside it'
+        old_tail_pixels = []
 
         def has_bubble():
             saved = _export(ctx, op, 'bubble-drawn')
@@ -177,6 +178,7 @@ def bubble(ctx):
                 in_turn.found(ctx, bubble_present=False)
                 ctx.expect(False, shows_bubble)
             rx, ry, rw, rh = shape['rect']
+            tx, ty = shape['tail']
             pixels = saved.load()
             fill_count = sum(1 for y in range(ry, ry + rh) for x in range(rx, rx + rw)
                              if pixels[x, y][0] > 180 and pixels[x, y][1] < 80 and pixels[x, y][2] < 80)
@@ -184,10 +186,19 @@ def bubble(ctx):
             ink_count = sum(1 for y in range(ry + 6, max(ry + 7, ry + rh - 6))
                             for x in range(rx + 8, max(rx + 9, rx + rw - 8))
                             if min(pixels[x, y]) > 200)
+            # Record non-fixture pixels of the default tail well left of the future diagonal tail.
+            old_tail_pixels[:] = [
+                (x, y)
+                for y in range(ry + rh + 15, min(320, ty + 6))
+                for x in range(max(0, tx - 20), min(640, min(tx + 12, rx + rw // 2 - 10)))
+                if pixels[x, y] != editor._fixture_colour(x, y)
+            ]
             outside = _outside_fixture_changed(saved, _bubble_bounds(shape))
             in_turn.found(ctx, bubble_rect=shape['rect'], bubble_tail=shape['tail'],
-                          fill_pixels=fill_count, text_ink_pixels=ink_count, outside_changed=outside)
-            ctx.expect(fill_count >= 400 and ink_count >= 30 and outside == 0, shows_bubble)
+                          fill_pixels=fill_count, text_ink_pixels=ink_count,
+                          old_tail_pixels=len(old_tail_pixels), outside_changed=outside)
+            ctx.expect(fill_count >= 400 and ink_count >= 30 and len(old_tail_pixels) >= 20 and outside == 0,
+                       shows_bubble)
 
         in_turn.act(ctx, draw_bubble, has_bubble, shows=shows_bubble)
 
@@ -201,7 +212,7 @@ def bubble(ctx):
                 next((s for s in editor._inspect(ctx, op)['shapes'] if s['kind'] == 'bubble'), None)),
                 'speech bubble tail follows the drag', timeout=5)
 
-        shows_tail = 'the saved picture shows the dragged speech bubble tail aimed at the new point and nothing changed outside it'
+        shows_tail = 'the saved picture shows the dragged speech bubble tail aimed at the new point, restores the old tail area, and changes nothing outside'
 
         def tail_moved():
             saved = _export(ctx, op, 'bubble-tail-moved')
@@ -217,10 +228,11 @@ def bubble(ctx):
             tail_red = sum(1 for y in range(probe_y - 12, probe_y + 13) for x in range(probe_x - 12, probe_x + 13)
                            if 0 <= x < 640 and 0 <= y < 320
                            and pixels[x, y][0] > 180 and pixels[x, y][1] < 80 and pixels[x, y][2] < 80)
+            old_tail_leftover = sum(1 for x, y in old_tail_pixels if pixels[x, y] != editor._fixture_colour(x, y))
             outside = _outside_fixture_changed(saved, _bubble_bounds(shape))
             in_turn.found(ctx, tail_at=shape['tail'], probe_point=[probe_x, probe_y],
-                          tail_red_pixels=tail_red, outside_changed=outside)
-            ctx.expect(tail_red >= 12 and outside == 0, shows_tail)
+                          tail_red_pixels=tail_red, old_tail_leftover=old_tail_leftover, outside_changed=outside)
+            ctx.expect(tail_red >= 12 and old_tail_leftover == 0 and outside == 0, shows_tail)
 
         in_turn.act(ctx, drag_tail, tail_moved, shows=shows_tail)
         ctx.frame('bubble', window='editor')
