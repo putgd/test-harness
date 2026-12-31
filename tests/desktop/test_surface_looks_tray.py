@@ -542,7 +542,7 @@ class TheIconOfAFailedCapture(unittest.TestCase):
         def read(*rows, busy=True):
             rows = list(rows)
             ctx = SimpleNamespace(tray=lambda pixels: rows.pop(0) if len(rows) > 1 else rows[0], note=lambda text: None,
-                                  call=lambda method: {'diagnostics': {}}, blocked=mock.Mock(side_effect=RecipeBlocked))
+                                  call=lambda method: {'diagnostics': {}}, blocked=mock.Mock(side_effect=RecipeBlocked('busy')))
             with mock.patch.object(tray, '_glyphs_of', side_effect=lambda ctx, item: item['icon_pixmaps'][0]['sha256']), mock.patch('time.sleep') as slept:
                 return tray._published_glyphs(ctx, busy)[0], slept.call_count
         self.assertEqual(read(failed, failed, failed, idle), ('tree', 4))
