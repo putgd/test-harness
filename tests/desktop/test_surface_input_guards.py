@@ -617,6 +617,17 @@ class GnomeLayerOnX11(unittest.TestCase):
                 result, asked = self.at_the_icon(hit, None)
                 self.assertFalse(result['ok'] or asked)
 
+    def test_an_open_menu_of_the_shells_lies_over_the_window_the_x_server_names(self):
+        behind = dict(self.LAYER, name='put.gd', pid=77, client='7')
+        menu = dict(self.NODE, popup={'role': 'menu', 'rect': [1590, 38, 324, 540]})
+        shown = {'pid': 2299, 'window': None, 'shell_nodes': [{'accessible': 'put.gd', 'role': 1, 'rect': [1800, 4, 40, 24]}]}
+        self.assertTrue(self.at_the_icon(behind, shown, menu)[0]['ok'])
+        for other in ({'window': {'title': 'put.gd'}}, {'shell_nodes': []}):
+            with self.subTest(other=other):
+                self.assertFalse(self.at_the_icon(behind, dict(shown, **other), menu)[0]['ok'])
+        result, asked = self.at_the_icon(behind, None, dict(menu, application='putgd'))
+        self.assertFalse(result['ok'] or asked)
+
     def test_the_layer_covers_what_is_not_the_shells(self):
         result, asked = self.at_the_icon(self.LAYER, None, dict(self.NODE, application='putgd'))
         self.assertFalse(result['ok'] or asked)
