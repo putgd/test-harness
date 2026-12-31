@@ -80,6 +80,9 @@ LOCAL_RECIPES = {
     'tray_rows.recording_status': (),
     'tray_rows.repeat_hotkey': (),
     'tray_rows.repeat_region': (),
+    # They hold the keyring service of the fixture still for some seconds, and put.gd uploads to the per-run loopback S3 server.
+    'starting.share_album': (),
+    'starting.upload_files': ('file-dialog-fallback',),
 }
 GATED = {
     'about_website', 'links', 'settings_updates', 'update_browser', 'update_buttons',
