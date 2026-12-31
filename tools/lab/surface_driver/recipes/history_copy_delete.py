@@ -359,7 +359,7 @@ def day_sections(ctx):
 # --- Delete…: an item that is only on this computer
 
 LOCAL_QUESTION = 'delete-from-this-computer'
-LOCAL_DELETE, LOCAL_CANCEL = {'name': 'Delete', 'role': 'push button'}, {'name': 'Cancel', 'role': 'push button'}
+LOCAL_DELETE, LOCAL_CANCEL = 'Delete', 'Cancel'
 TRASHED = '''import hashlib, json, sys, urllib.parse
 from pathlib import Path
 path, trash = Path(sys.argv[1]), Path(sys.argv[2])
