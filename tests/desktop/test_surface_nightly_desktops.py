@@ -1455,6 +1455,34 @@ class NightlyTests(unittest.TestCase):
         (root/'coverage.json').write_text('{}')
         mark_terminal(root, 0 if functional == 'passed' else 2)
 
+    def test_a_failed_cleanup_takes_a_pass_away_only_if_it_leaves_a_doubt(self):
+        """The scheduled runs judge with verdict(), the map with map_suite/results.py: both must say the same."""
+        from tools.lab.map_suite import results
+        folder_left, still_runs = 'private session root cleanup refused: mounted in it: runtime/doc', 'put.gd is still running'
+        for more, status in ((dict(cleanup_errors=[folder_left]), 'green'),
+                             (dict(cleanup_errors=[folder_left, still_runs], cleanup_doubts=[still_runs]), 'not_run'),
+                             (dict(cleanup_errors=[folder_left], unresolved_live_cleanup=True), 'not_run'),
+                             (dict(unresolved_live_cleanup=True), 'not_run')):
+            with self.subTest(more), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.receipt(root)
+                value = json.loads((root/'receipt.json').read_text())
+                value['environment'].update(more)
+                (root/'frame.png').write_bytes(b'synthetic')
+                value['interactions'][0]['frames'] = [dict(path='frame.png')]
+                (root/'receipt.json').write_text(json.dumps(value))
+                mark_terminal(root, 2)
+                found = nightly.verdict(root, 'outcomes.region_upload')
+                self.assertEqual((found['status'], found['green']), (status, status == 'green'))
+                self.assertEqual(found['assertion'], '' if status == 'green' else 'private target cleanup failed')
+                self.assertEqual(found.get('cleanupFailed'), folder_left if status == 'green' else None)
+                self.assertEqual(results.verdict(root, 'outcomes.region_upload', BUILD)[0] == results.PASSED, found['green'])
+        for functional in ('failed', 'blocked'):    # as before: no failure of put.gd is counted after a failed cleanup
+            with self.subTest(functional), tempfile.TemporaryDirectory() as tmp:
+                self.receipt(Path(tmp), functional=functional, cleanup=[folder_left])
+                self.assertEqual(nightly.verdict(Path(tmp), 'outcomes.region_upload')['status'], 'not_run')
+
+
 
     def test_secret_file_permissions(self):
         with tempfile.TemporaryDirectory() as tmp:

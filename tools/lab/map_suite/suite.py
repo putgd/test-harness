@@ -723,6 +723,21 @@ def put_reader_back():
     READER_KEPT.unlink()
 
 
+# Takes the clipboard from whoever offers it, on X11: the desktop's own clipboard service lets go of it too.
+X11_NOBODY = """
+import ctypes
+x = ctypes.CDLL('libX11.so.6')
+x.XOpenDisplay.restype = ctypes.c_void_p
+x.XInternAtom.restype = ctypes.c_ulong
+x.XSetSelectionOwner.argtypes = [ctypes.c_void_p] + [ctypes.c_ulong] * 3
+display = ctypes.c_void_p(x.XOpenDisplay(None))
+if display:
+    x.XSetSelectionOwner(display, x.XInternAtom(display, b'CLIPBOARD', 0), 0, 0)
+    x.XSync(display, 0)
+    x.XCloseDisplay(display)
+"""
+
+
 def clear_clipboard():
     """The driver refuses a desktop whose clipboard it could not give back, so start each recipe with none."""
     environment, _ = desktop_environment()
@@ -745,6 +760,8 @@ def clear_clipboard():
                                stderr=subprocess.DEVNULL, timeout=10)
             time.sleep(.5)
         subprocess.run(['wl-copy', '--clear'], env=environment, capture_output=True, timeout=10)
+    elif environment.get('DISPLAY'):
+        subprocess.run([PYTHON, '-c', X11_NOBODY], env=environment, capture_output=True, timeout=10)
 
 
 # Whatever earlier sessions left on the screen, by its number: these desktops do not say whose a notification is.
@@ -1278,7 +1295,7 @@ def execute(run, wait=0, most=None, minutes=None, in_a_row=2):
                 if not problem:
                     with place.job(recipe) as job:
                         result = attempt(run, recipe, place, job)
-                        if result['result'] == PASSED:
+                        if result['result'] == PASSED and results.CLEANUP_FAILED not in result['reason']:
                             place.passed()
             except CouldntRun as error:
                 problem = str(error)

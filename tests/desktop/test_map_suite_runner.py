@@ -1319,6 +1319,16 @@ class Clipboard(unittest.TestCase):
                 suite.clear_clipboard()
                 self.assertEqual([c.args[0] for c in run.call_args_list if c.args[0][0] == 'wl-copy'], wanted)
 
+    def test_every_kind_of_desktop_starts_with_an_empty_one(self):
+        for desktop, kind, program in (('KDE', 'x11', 'gdbus'), ('GNOME', 'wayland', 'wl-copy'), ('X-Cinnamon', 'x11', suite.PYTHON),
+                                       ('Budgie:GNOME', 'x11', suite.PYTHON), ('ubuntu:GNOME', 'x11', suite.PYTHON)):
+            environment = {'XDG_CURRENT_DESKTOP': desktop, 'XDG_SESSION_TYPE': kind, 'DISPLAY': ':0'}
+            with self.subTest(desktop + ' ' + kind), mock.patch.object(suite.time, 'sleep'), mock.patch.object(suite.subprocess, 'run') as run, \
+                    mock.patch.object(suite, 'desktop_environment', return_value=(environment, None)):
+                suite.clear_clipboard()
+                self.assertEqual(run.call_args.args[0][0], program)
+                self.assertEqual(run.call_args.kwargs['env'], environment)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -456,7 +456,10 @@ def verdict(out, recipe):
         assertion = next((r.get('note') or r['functional'] for r in rows if r['functional'] != 'passed'), '')
         if not rows:
             assertion = env.get('blocked') or 'flow produced no assertion receipt'
-        if env.get('cleanup_errors'):
+        # As map_suite/results.py: a failed cleanup takes a pass away only if it leaves a doubt or something on an account.
+        cleanup = (env.get('unresolved_live_cleanup') or env.get('cleanup_doubts')
+                   or env.get('cleanup_errors') and not passed)
+        if cleanup:
             assertion = 'private target cleanup failed'
         # The runner retains safe assertion messages for RecipeFailed; unexpected
         # driver errors, blocked fixtures, deadlines and cleanup are infrastructure.
@@ -466,13 +469,15 @@ def verdict(out, recipe):
         status = 'green' if passed else 'red' if failed else 'not_run'
         input_blocked = re.search(r"(?:input target '[^']+'|desktop input) is obscured by "
                                  r"'(?:shell overview|no focused window)'(?: \(window None\))?$", assertion)
-        if (env.get('cleanup_errors') or env.get('interrupted') or not rows
+        if (cleanup or env.get('interrupted') or not rows
                 or input_blocked or any(text in assertion.lower() for text in infrastructure)):
             status = 'not_run'
-        memory = {'memory': idle_reading(rows)} if recipe == 'outcomes.idle_memory' else {}
+        more = {'memory': idle_reading(rows)} if recipe == 'outcomes.idle_memory' else {}
+        if status == 'green' and env.get('cleanup_errors'):
+            more['cleanupFailed'] = str(env['cleanup_errors'][0])[:200]     # told, and in the receipt in full
         return cell(status, assertion[-1800:], terminal=terminal, observedBuild=observed['gitCommit'],
                     observations=list(dict.fromkeys((r.get('note') or '')[-1800:] for r in rows)),
-                    receiptSha256=digest(Path(out)/'receipt.json'), receipt=str(Path(out)/'receipt.json'), **memory)
+                    receiptSha256=digest(Path(out)/'receipt.json'), receipt=str(Path(out)/'receipt.json'), **more)
     except (OSError, ValueError, KeyError, RuntimeError, TypeError):
         return cell(assertion='terminal audited receipt missing or invalid', receipt=str(Path(out)/'receipt.json'))
 
