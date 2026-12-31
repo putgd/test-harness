@@ -39,7 +39,7 @@ LOCAL_LANES = set("""
     destinations_effects destinations_more dialogs editor editor_extras editor_text encrypt_buttons
     encrypt_files encrypted_flows entries error_log everyday history history_copy_delete
     history_view notices outcomes pick_ruler pins recognition recording recording_settings review
-    scroll selector_owner selectors settings settings_more settings_pages shell_menus
+    scroll selector_owner selectors settings settings_more settings_pages shell_extras shell_menus
     shortener_flows text tray
 """.split())
 # Mixed lanes need an exact ID and the declared fixtures we reviewed. An
