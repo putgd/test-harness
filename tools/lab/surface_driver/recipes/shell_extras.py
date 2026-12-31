@@ -8,7 +8,6 @@ import time
 from tools.lab.surface_driver.api import recipe
 from . import albums, entries, error_log, everyday, history, history_copy_delete, history_view, in_turn, settings, settings_effects, shell_menus, text, tray
 from .breaks import python, write_clipboard
-from .settings_input import enter_text
 
 
 def _upload_detail(ctx, folder, state='completed', **files):
@@ -430,8 +429,12 @@ def all_filters(ctx):
         ctx.click('text:All filters…', window='historyAddFilterMenu')
 
     def seen_panel():
-        is_open = bool(_poll(ctx, lambda: history._state(ctx)['filtersPanelOpen'], timeout=10))
-        in_turn.found(ctx, filters_panel_open=is_open)
+        def open_and_visible():
+            return (bool(history._state(ctx)['filtersPanelOpen'])
+                    and bool(history._nodes(ctx, name='Add a history filter')))
+        is_open = bool(_poll(ctx, open_and_visible, timeout=10))
+        in_turn.found(ctx, filters_panel_open=bool(history._state(ctx)['filtersPanelOpen']),
+                      add_filter_button_shown=bool(history._nodes(ctx, name='Add a history filter')))
         ctx.expect(is_open, shows_panel)
 
     in_turn.act(ctx, open_all_filters, seen_panel, shows=shows_panel)
@@ -645,25 +648,39 @@ def history_error_notice(ctx):
                     seen_dismissed, shows=shows_dismiss)
         ctx.frame('error-notice-dismissed', window='history')
 
+        decoy_files = settings_effects._files(ctx, 'errdecoy', decoy__png=77)
+        server.control(failDeletes=True, failWrites=True)
         retry = history_copy_delete._deletion_button(ctx, 'Retry', before)
         history._click_history_node(ctx, retry)
         ctx.wait(lambda: (history._state(ctx).get('errorNotice') or {}).get('link') is True
                  and bool(history._nodes(ctx, name='Open error log', role='push button')),
                  'the error notice returns after Retry deletion fails', timeout=60)
+        # Put a newer, unrelated upload error at the top of the Error log without replacing History's notice,
+        # so Open error log only passes if it jumps to the deletion failure rather than defaulting to the newest entry.
+        decoy_done = settings_effects._upload(ctx, decoy_files, state=None)
+        decoy_name = decoy_done['items'][0]['artifact']['name']
+        ctx.wait(lambda: (entries := ctx.call('errors.list', {'limit': 5}).get('entries') or [])
+                 and entries[0].get('kind') == 'upload' and entries[0].get('itemName') == decoy_name,
+                 'the newer unrelated upload error is first in the Error log', timeout=15)
+        ctx.expect(bool(history._nodes(ctx, name='Open error log', role='push button')),
+                   'History still shows its deletion error notice after the unrelated upload failure')
 
-        shows_open = 'Open error log opens Settings Error log with that deletion failure selected'
+        shows_open = 'Open error log opens Settings Error log with that deletion failure selected, not the newer upload error'
 
         def seen_error_log():
             def reached():
-                return (history._selected_page(ctx, 'Settings')
-                        and settings.page(ctx) == 'Errors'
-                        and ('Deletion: ' + before['name']) in error_log._says(ctx))
+                if not (history._selected_page(ctx, 'Settings') and settings.page(ctx) == 'Errors'):
+                    return False
+                says = error_log._says(ctx)
+                return ('Deletion: ' + before['name']) in says and ('Upload: ' + decoy_name) not in says
             ok = bool(_poll(ctx, reached, timeout=15))
             on_settings = history._selected_page(ctx, 'Settings')
             on_errors = on_settings and settings.page(ctx) == 'Errors'
-            selected = on_errors and ('Deletion: ' + before['name']) in error_log._says(ctx)
+            says = error_log._says(ctx) if on_errors else ''
+            selected = on_errors and ('Deletion: ' + before['name']) in says
+            not_newest = on_errors and ('Upload: ' + decoy_name) not in says
             in_turn.found(ctx, on_settings_tab=on_settings, error_log_open=on_errors,
-                          deletion_entry_selected=selected)
+                          deletion_entry_selected=selected, skipped_newer_upload_error=not_newest)
             ctx.expect(ok, shows_open)
 
         in_turn.act(ctx, lambda: everyday._button(ctx, 'Open error log'), seen_error_log, shows=shows_open, kept=in_turn.SCREEN)
@@ -672,7 +689,7 @@ def history_error_notice(ctx):
     in_turn.end(ctx)
 
 
-# --- 9. Error log: Technical details disclosure, Copy details, and unresolved error count
+# --- 9. Error log: Technical details disclosure and Copy details
 
 @recipe('errors.technical-details', needs=error_log.FAILED, destinations=('local',), timeout=420, red=in_turn.red)
 @in_turn.check
