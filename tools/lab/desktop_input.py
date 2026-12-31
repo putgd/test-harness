@@ -79,8 +79,9 @@ class Gnome(_Devices):
     NAME = 'org.gnome.Mutter.RemoteDesktop'
     FINISH, FINGER = 1, 4
 
-    def __init__(self):
+    def __init__(self, *, absolute=False):
         super().__init__()
+        self._bind_absolute = absolute
         from gi.repository import GLib
         self.variant, self.bus = GLib.Variant, _session_bus()
         self.path = self.bus.call_sync(self.NAME, '/org/gnome/Mutter/RemoteDesktop', self.NAME, 'CreateSession', None, None, 0, -1).unpack()[0]
@@ -129,8 +130,9 @@ class Plasma(_Devices):
              'device_scroll_delta': (None, P, D, D), 'device_scroll_stop': (None, P, B, B), 'device_frame': (None, P, ctypes.c_uint64),
              'now': (ctypes.c_uint64, P)}
 
-    def __init__(self):
+    def __init__(self, *, absolute=False):
         super().__init__()
+        self._bind_absolute = absolute
         from gi.repository import GLib
         self.bus = _session_bus()     # KWin takes the devices away when this connection ends
         reply, fds = self.bus.call_with_unix_fd_list_sync(
@@ -180,7 +182,8 @@ class Plasma(_Devices):
             raise NoInput("KWin disconnected the test mouse")
         if kind == self.SEAT_ADDED:
             seat = self.ei['event_get_seat'](event)
-            caps = (self.POINTER, self.POINTER_ABSOLUTE, self.KEYBOARD, self.SCROLL, self.BUTTON)
+            caps = (self.POINTER, *((self.POINTER_ABSOLUTE,) if getattr(self, '_bind_absolute', False) else ()),
+                    self.KEYBOARD, self.SCROLL, self.BUTTON)
             wanted = [ctypes.c_int(value) for value in caps if self.ei['seat_has_capability'](seat, value)]
             self.ei['seat_bind_capabilities'](seat, *wanted, None)
         elif kind == self.DEVICE_RESUMED:

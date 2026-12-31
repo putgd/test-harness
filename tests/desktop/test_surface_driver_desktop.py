@@ -661,6 +661,32 @@ class PointerThatStays(_KWinPointer):
                     self.assertFalse(self.mouse.method_calls)
                     self.assertEqual(self.pressed(), [True, False] * (2 if index == 1 else 1))
 
+    def test_interrupted_generic_drag_releases_once_on_eis_and_restores_flag(self):
+        self.ctx._current_window = 'history'
+        self.ctx._input_head = 0
+        self.positions = iter([[348, 403]])
+        with patch.object(self.ctx, '_drag_motion', side_effect=RecipeFailed('drag interrupted')):
+            with self.assertRaisesRegex(RecipeFailed, 'drag interrupted'):
+                self.ctx.drag((348, 403), (400, 500))
+        self.assertEqual(self.eis_actions(), ([True, False], []))
+        self.assertFalse(self.target._kwin_buttons)
+        self.assertFalse(self.ctx._press_open)
+
+    def test_target_close_closes_and_clears_kwin_mouse(self):
+        self.positions = iter([[348, 403]])
+        self.ctx.click_at(348, 403)
+        self.assertIs(self.target._kwin_mouse, self.mouse)
+        self.target.close()
+        self.mouse.close.assert_called_once_with()
+        self.assertIsNone(self.target._kwin_mouse)
+
+    def test_target_without_kwin_eis_profile_refuses_kwin_input(self):
+        self.target.info['profile'] = 'kubuntu-kde-wayland'
+        self.target._kwin_eis_flag = None
+        with self.assertRaisesRegex(RecipeBlocked, 'KWin input requires a local container'):
+            self.target.kwin_pointer(100, 100)
+        self.assertFalse(self.mouse.method_calls)
+
 
 class EditorPointer(_KWinPointer):
     def stroke(self, samples=(), *, arrival=(400, 300), recipe='editor.tool_pen'):
@@ -878,7 +904,7 @@ class EditorPointer(_KWinPointer):
         self.assertFalse(self.target._kwin_buttons)
         self.assertFalse(self.ctx._press_open)
 
-    def test_other_desktops_and_non_container_runs_keep_vnc_mouse(self):
+    def test_eis_on_flagged_desktop_and_vnc_on_other_desktops(self):
         self.positions = iter([[792, 289]] * 2)
         self.ctx.click('text:Rectangle', 'editor')
         self.ctx.scroll(792, 289, 1)

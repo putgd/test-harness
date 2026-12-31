@@ -873,7 +873,7 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             except ImportError as error:
                 raise RecipeBlocked('KWin input requires PyGObject') from error
             try:
-                mouse = Plasma()
+                mouse = Plasma(absolute=True)
                 mouse.prepare_pointer(absolute=True) if action == 'move_to' else mouse.prepare_pointer()
                 self._kwin_mouse = mouse
             except (GLib.Error, NoInput, AttributeError) as error:
@@ -902,11 +902,12 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
     @contextmanager
     def kwin_buttons(self):
         """Use the positioned mouse for both halves of this gesture, including an interrupted hold."""
+        previous = self._kwin_buttons
         self._kwin_buttons = True
         try:
             yield
         finally:
-            self._kwin_buttons = False
+            self._kwin_buttons = previous
 
     def release_pointer(self, x, y, width, height, button='left', head=0):
         try:
