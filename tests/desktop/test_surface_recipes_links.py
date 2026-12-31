@@ -428,6 +428,8 @@ class PasteIntoFirefox(unittest.TestCase):
         ctx.desktop, ctx.profile = desktop, {'compositor': {'kind': 'hyprctl'}}
         ctx.target = SimpleNamespace(key=lambda chord: done.append(chord))
         ctx._probe = lambda name, query: {'windows': windows}
+        waited = []
+        ctx._app_started = lambda: waited.append(len(done))
 
         box = {'x': 960, 'y': 30, 'width': 960, 'height': 1050, **(box or {})}
         ctx.geometry = lambda role: box
@@ -446,6 +448,7 @@ class PasteIntoFirefox(unittest.TestCase):
         with patch.dict(browser._ACTIVE, running), patch.object(links, 'qcodes', lambda chord: chord), patch.object(links, 'input_release', lambda *_, **__: contextlib.nullcontext()), \
                 patch.object(links.time, 'sleep'):
             links._paste(ctx, behind=True)
+        self.assertEqual(waited, [0])       # before the first click or key, because nothing can wait inside input_release
         return done
 
     def test_nixos_has_no_key_for_it_so_the_browser_is_clicked(self):
