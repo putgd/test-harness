@@ -1608,7 +1608,7 @@ def _tray_menu_by_accessibility(ctx):
               if n.get('name') and n.get('visible', True) and n.get('showing', True) and _menu_chain(n) in menus]
     extra = sorted({n['name'] for n in inside} - {r['name'] for r in rows})
     ctx.expect(not extra, 'tray menu shows only the agreed rows; also: ' + ', '.join(extra))
-    if ctx.desktop == 'ubuntu-gnome-x11':
+    if ctx.desktop == 'ubuntu-gnome-x11' and (ctx.call('ui.snapshot')['diagnostics'].get('trayMenu') or {}).get('native') is False:
         _verify_shown_submenus(ctx, layout)
     else:
         menu = tray._menu_activity(ctx)
