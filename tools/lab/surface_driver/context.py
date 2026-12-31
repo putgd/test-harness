@@ -157,6 +157,22 @@ class DriverContext(Context):
             time.sleep(left)
 
     def call(self, method, params=None, *, cleanup=False):
+        if cleanup or method not in ('scroll.prepare', 'recording.prepare') or getattr(self, '_captured', False):
+            return self._call(method, params, cleanup=cleanup)
+        # The run's first capture starts put.gd's helper for the first time. A slow start stays visible, though the font list is there.
+        self._captured, asked, how = True, time.monotonic(), 'failed'
+        try:
+            result = self._call(method, params)
+            how = 'was ready'
+            return result
+        finally:
+            took, start = time.monotonic() - asked, getattr(self.target, 'first_start', {})
+            fonts, app = start.get('fonts'), start.get('app')
+            self.note('first capture of this run: %s %s after %.1f s; put.gd itself started in %s; %s' % (
+                method, how, took, 'an unknown time' if app is None else '%.1f s' % app,
+                'the font list could not be built before that' if fonts is None else 'the font list was built before that, in %.1f s' % fonts))
+
+    def _call(self, method, params=None, *, cleanup=False):
         if cleanup:
             if method not in RECORDING_CLEANUP_METHODS:
                 raise RecipeBlocked('resident cleanup is limited to recording inspection/cancellation')
