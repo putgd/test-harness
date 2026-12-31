@@ -17,7 +17,7 @@ from tools.lab.surface_driver import seen
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
 from tools.lab.surface_driver.catalog import image_modules
 from tools.lab.surface_driver.fixtures.uploads import TERMINAL, track
-from . import editor, history, in_turn, selectors, shell_menus, text, tray
+from . import editor, history, in_turn, selectors, text, tray
 
 # A normal, undecorated, maximized pure-white GTK window. Never fullscreen: always-on-top
 # pins stay above a normal/maximized window on every compositor, and desktop panels/trays
@@ -214,10 +214,12 @@ def _close_all_quiet(ctx):
 
 
 @contextmanager
-def _lane(ctx):
+def _lane(ctx, *, tray_needed=False):
     """Private profile with notifications off, pin availability verified, white backdrop open, and pin cleanup deferred."""
     with text.lane(ctx) as scope:
         _pin_available(ctx)
+        if tray_needed:
+            tray._begin(ctx, show_ui=False)
         scope.defer('close pins', lambda: _close_all_quiet(ctx), priority=20)
         _close_all_quiet(ctx)
         canvas = _Canvas(ctx, scope)
@@ -239,7 +241,7 @@ def _scale_origin(ctx, screen):
     screens = ctx.profile.get('screens', [])
     head0 = next((s for s in screens if s.get('head', 0) == 0), screens[0] if screens else None)
     if head0 and head0.get('width') and head0.get('height'):
-        ox, oy = head0['x'], head0['y']
+        ox, oy = head0.get('x', 0), head0.get('y', 0)
         if ctx.profile.get('session') == 'x11':
             scale = float(ctx.profile.get('scale', 1) or 1)
             return ox, oy, scale, scale
@@ -268,7 +270,7 @@ def _park_pointer(ctx, pins=()):
     screen = seen.screen(ctx)
     boxes = [_fb_box(ctx, screen, p) for p in pins]
     sw, sh = screen.size
-    candidates = ((sw - 40, sh - 60), (40, sh - 60), (sw - 40, 60), (sw // 2, sh - 60))
+    candidates = ((sw - 40, sh - 60), (100, sh - 60), (sw - 40, 60), (sw // 2, sh - 60))
     chosen = candidates[0]
     for cx, cy in candidates:
         if all(not (bx - 40 <= cx <= bx + bw + 40 and by - 40 <= cy <= by + bh + 40) for bx, by, bw, bh in boxes):
@@ -361,6 +363,32 @@ def _mean_rgb(image):
     return [round(v, 1) for v in ImageStat.Stat(image).mean[:3]]
 
 
+@contextmanager
+def _open_editor(ctx, path):
+    """Open PATH in the image editor without requiring the 640x320 four-quadrant fixture, and close it on exit."""
+    op = history._result(ctx.call('editor.open', {'source': 'file', 'path': path}))['operationId']
+    try:
+        def ready():
+            response = ctx.cli('editor.inspect', json.dumps({'id': op}))
+            reply = json.loads(response['stdout'])
+            if reply.get('ok') is False and reply.get('error', {}).get('code') == 'editor_starting':
+                return None
+            return history._result(reply)
+        state = ctx.wait(ready, 'editor ready for pin picture', timeout=30)
+        ctx.expect(state['phase'] == 'editing', 'editor opened in editing phase')
+        ctx.call('editor.raise', {'id': op})
+        ctx.focus('editor', raise_window=False)
+        yield op
+    finally:
+        try:
+            operation = history._result(ctx.call('operation.inspect', {'id': op}))
+            if operation['state'] == 'editing':
+                ctx.call('editor.cancel', {'id': op})
+                ctx.wait(lambda: editor._closed(ctx), 'editor closed', timeout=15)
+        except (DriverFailed, RecipeBlocked, RecipeFailed):
+            pass
+
+
 def _open_pin(ctx, scope, image, tag):
     """Open a real PinWindow for IMAGE via editor.open -> editor.pin -> editor.cancel, leaving History and disk untouched."""
     path = scope.root + '/pin-open-%s.png' % tag
@@ -440,17 +468,28 @@ def _hover_click_button(ctx, pin, slot):
 
 def _close_history(ctx):
     """Close put.gd's main window so the maximized white backdrop fills the workspace cleanly."""
-    if not ctx.windows({'title': ctx.profile['window_titles']['history']}):
+    title = ctx.profile['window_titles']['history']
+    if not ctx.windows({'title': title}):
         return
-    history._click_history_node(ctx, {'name': 'Close window', 'role': 'push button'})
-    ctx.wait(lambda: not ctx.windows({'title': ctx.profile['window_titles']['history']}),
-             'main window closed', timeout=10)
+    box = history._wait_window(ctx, 'history')
+    if ctx.accessible({'role': 'push button', 'name': 'Close window', 'pid': box['pid'],
+                       'owned': True, 'visible': True, 'showing': True}):
+        history._click_history_node(ctx, {'name': 'Close window', 'role': 'push button'})
+    else:
+        ctx.focus('history', raise_window=False)
+        ctx.keys('Alt+F4')
+    ctx.wait(lambda: not ctx.windows({'title': title}), 'main window closed', timeout=10)
 
 
 def _pick_copy_text_menu(ctx, label):
     """Right-click Copy text in the main window and click LABEL in its menu."""
     ctx.view('ui.show', {'view': 'history'})
     history._wait_window(ctx, 'history')
+    if text._hyprland(ctx):
+        places = []
+        ctx.wait(lambda: places.append({k: v for k, v in ctx.geometry('history').items() if k in ('x', 'y', 'width', 'height')})
+                 or len(places) > 1 and places[-1] == places[-2],
+                 "put.gd's window keeps its place", interval=.3)
     box, _, point = history._window_node(ctx, 'history', {'name': 'Copy text from region'})
     ctx.focus('history', raise_window=False)
     ctx.click_at(*point, button='right', head=box.get('head', 0))
@@ -461,14 +500,11 @@ def _pick_copy_text_menu(ctx, label):
 
 def _wait_clipboard_png(ctx, scope, *, timeout=6.0):
     """Poll the independent desktop clipboard reader for image/png bytes; returns bytes or None."""
-    out = scope.root + '/pin-clip-%d.png' % int(time.monotonic() * 1000)
-    cmd = shell_menus.PICTURE[ctx.profile['session']] + ' > ' + shlex.quote(out) + ' && test -s ' + shlex.quote(out)
     deadline = time.monotonic() + timeout
     while True:
-        if ctx.shell(cmd)['returncode'] == 0:
-            data = text.read_file(ctx, out)
-            if data:
-                return data
+        data = text.clipboard(scope, target='image/png')
+        if data:
+            return data
         if time.monotonic() >= deadline:
             return None
         time.sleep(.25)
@@ -512,8 +548,7 @@ def open_three_ways(ctx):
     """Pin to screen from the main window's Copy text menu, the tray's Copy from region submenu, and its hotkey:
     each opens a real floating window showing the selected pixels even after the source picture clears to white,
     without adding a History row, saving a file, or changing the clipboard. Red: closes the pin before checking."""
-    with _lane(ctx) as (scope, canvas):
-        tray._begin(ctx, show_ui=False)
+    with _lane(ctx, tray_needed=True) as (scope, canvas):
         rows_count = lambda: len(ctx.call('history.list', {'limit': 100}).get('records', []))
         archive_count = lambda: int(ctx.shell('find ' + shlex.quote(ctx.call('settings.get')['document']['archive']['root'])
                                               + ' -type f 2>/dev/null | wc -l')['stdout'])
@@ -587,7 +622,7 @@ def open_three_ways(ctx):
 
 # ------------------------------------------------------------------ 2. Pin from Image Editor and History
 
-@recipe('editor.pin', 'history.inspector-pin', needs=editor.IMAGE, desktop_drawn=True, timeout=360, red=in_turn.red)
+@recipe('editor.pin', 'history.inspector-pin', desktop_drawn=True, timeout=360, red=in_turn.red)
 @in_turn.check
 def from_editor_and_history(ctx):
     """Pin to screen from the image editor footer button and from History's More file actions menu:
@@ -600,7 +635,7 @@ def from_editor_and_history(ctx):
         scope.write(path_ed, text.png(pic_ed))
         shows_ed = 'clicking Pin to screen in the editor opens a visible pinned window with the image'
 
-        with editor._session(ctx, path=path_ed):
+        with _open_editor(ctx, path_ed):
             def press_editor_pin():
                 ctx.click('text:Pin to screen', window='editor')
                 ctx.wait(lambda: _pins(ctx), 'editor pin opened', timeout=15)
@@ -991,8 +1026,7 @@ def close_one(ctx):
 def close_all(ctx):
     """With two pins open, Close all pins from the main window's Copy text menu and from the tray's
     Copy from region submenu removes every pin from screen. Red: checked before each Close all pins click."""
-    with _lane(ctx) as (scope, canvas):
-        tray._begin(ctx, show_ui=False)
+    with _lane(ctx, tray_needed=True) as (scope, canvas):
 
         def open_pair(tag):
             pic_a, pic_b = _pin_picture(200, 140), _pin_picture(200, 140)
