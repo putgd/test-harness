@@ -70,7 +70,6 @@
     "sftpCreateFolder": {"name": "Create folder", "role": "push button"},
     "sftpTrustKey": {"name": "Trust the host key *", "role": "push button"},
     "sftpPassword": {"name": "Password", "role": "password text"},
-    "s3EndpointValue": {"name": "https://*.r2.cloudflarestorage.com", "role": "label"},
     "destinationList": {
       "name": "Destinations",
       "role": "list"

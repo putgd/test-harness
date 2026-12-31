@@ -335,9 +335,9 @@ def r2_fields(ctx):
     address = 'the page shows the address of this account in the European Union'
 
     def shown():
+        # Looked for by its words: Ubuntu 24.04 and Mint don't pass on what put.gd calls this line.
         wanted = 'https://' + account + '.eu.r2.cloudflarestorage.com'
-        words = lambda: [' '.join(filter(None, (row.get('name'), row.get('text')))) for row in ctx.accessible({'owned': True, 'objectName': 's3EndpointValue'})]
-        there = _by(ctx, lambda: any(wanted in text for text in words()), 10)
+        there = _by(ctx, lambda: ctx.accessible({'owned': True, 'role': 'label', 'name': wanted}), 10)
         in_turn.found(ctx, the_page_shows_the_right_address=there)
         ctx.expect(there, address)
     _click(ctx, 'advancedSettings')
