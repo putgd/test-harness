@@ -881,6 +881,24 @@ class InputFoundations(unittest.TestCase):
             result=probe.x11_foreground({'geometry':self.g})
         self.assertFalse(result['ok']);self.assertEqual(result['obscuring_window'],'Settings')
 
+    def test_x11_the_shadow_of_a_panel_covers_no_window(self):
+        from tools.lab.surface_driver import probe
+        editor = {'x': 0, 'y': 0, 'width': 1920, 'height': 1044, 'pid': 7, 'window_id': '10', 'name': 'Editor'}
+        def front(height=1044, strut='0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 1919', kind='DOCK', top=1039):
+            told = {'_NET_ACTIVE_WINDOW': '_NET_ACTIVE_WINDOW(WINDOW): window id # 0xa',
+                    '_NET_CLIENT_LIST_STACKING': '_NET_CLIENT_LIST_STACKING(WINDOW): window id # 0xa, 0x14',
+                    '_NET_WORKAREA': '_NET_WORKAREA(CARDINAL) = 0, 0, 1920, 1044, 0, 0, 1920, 1044',
+                    '_NET_WM_STRUT_PARTIAL': '_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_' + kind + '\n_NET_WM_STRUT_PARTIAL' +
+                                             ('(CARDINAL) = ' + strut if strut else ':  not found.')}
+            window, panel = dict(editor, height=height), {'x': 0, 'y': top, 'width': 1920, 'height': 1080 - top, 'pid': 9, 'window_id': '20', 'name': 'panel'}
+            with patch.object(probe, 'run', side_effect=lambda *args: told[args[-1]]), patch.object(probe, 'x11_windows', return_value=[window, panel]):
+                return probe.x11_foreground({'geometry': window})['ok']
+        self.assertTrue(front())                    # Budgie: the panel's window is five pixels taller than the strip it keeps free
+        self.assertFalse(front(height=1060))        # the editor really reaches under the panel
+        self.assertFalse(front(strut=''))           # a panel that keeps nothing free lies over the window
+        self.assertFalse(front(strut='0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0'))
+        self.assertFalse(front(kind='NORMAL'))      # any other window
+
     def test_x11_inventory_retains_unmanaged_obscurer_without_pid(self):
         from tools.lab.surface_driver import probe
         from types import SimpleNamespace

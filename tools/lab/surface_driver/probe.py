@@ -2960,6 +2960,22 @@ def intersect(a, b):
     return a['x'] < b['x']+b['width'] and b['x'] < a['x']+a['width'] and a['y'] < b['y']+b['height'] and b['y'] < a['y']+a['height']
 
 
+def x11_beside_panel(panel, window):
+    """Whether WINDOW ends where the strip begins that PANEL keeps free. A panel's own window can be larger than that strip: Budgie's has
+    five pixels of shadow, which lie over every maximized window. A panel that keeps nothing free really covers what is under it."""
+    try:
+        about = run('xprop', '-id', panel, '_NET_WM_WINDOW_TYPE', '_NET_WM_STRUT_PARTIAL')
+    except subprocess.CalledProcessError:
+        return False        # closed since it was listed
+    kept = re.search(r'_NET_WM_STRUT_PARTIAL\(CARDINAL\) = ([\d, ]+)', about)
+    area = re.search(r'_NET_WORKAREA\(CARDINAL\) = (\d+), (\d+), (\d+), (\d+)', run('xprop', '-root', '_NET_WORKAREA'))
+    if '_NET_WM_WINDOW_TYPE_DOCK' not in about or not kept or not area or not any(int(v) for v in kept[1].split(',')[:4]):
+        return False
+    x, y, width, height = map(int, area.groups())
+    return (x <= window['x'] and window['x'] + window['width'] <= x + width and
+            y <= window['y'] and window['y'] + window['height'] <= y + height)
+
+
 def x11_hit(point):
     """Server stacking hit-test, including override-redirect menus/notifications.
 
@@ -3163,7 +3179,7 @@ def x11_foreground(query):
     if wid in stack:
         for above in reversed(stack[stack.index(wid)+1:]):
             w = by_id.get(above)
-            if w and (intersect(w, target) if point is None else
+            if w and (intersect(w, target) and not x11_beside_panel(above, target) if point is None else
                       w['x'] <= point[0] < w['x']+w['width'] and w['y'] <= point[1] < w['y']+w['height']):
                 obstruction = w
                 break
