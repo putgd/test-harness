@@ -2574,6 +2574,22 @@ def _banner_frames(ctx, image):
                   key=lambda f: f[1])
 
 
+def _omarchy_card(image):
+    """Where Omarchy's topmost card lies in IMAGE, as crop() wants it, or None. Its ground is of one colour from edge to edge, but for the line above its buttons."""
+    left, right, middle = image.width - 380, image.width - 12, image.height // 2
+    image, top = image.convert('RGB'), 30
+    while top < middle:
+        ground, bottom, last = image.getpixel((right, top)), top, top
+        while bottom < middle and bottom - last <= 2:
+            if image.getpixel((left, bottom)) == image.getpixel((right, bottom)) == ground:
+                last = bottom
+            bottom += 1
+        if last - top >= 40 and bottom < middle:        # one that goes on is a dark wallpaper
+            return left, top, right, last + 1
+        top = last + 1
+    return None
+
+
 def _click_title(ctx, summary, button='left', beside=False, above=False, still=lambda: True, rest=0):
     """A click on the banner that says SUMMARY, found by its words on the screen. BUTTON None only rests the pointer there.
     BESIDE: just below the words, where the pointer covers none of them. That is still on the button or banner that has them; to the
@@ -2598,6 +2614,12 @@ def _click_title(ctx, summary, button='left', beside=False, above=False, still=l
                     return [found[0] + x, found[1] + y, *found[2:]]
         if frames:
             return None
+        # The card is gone after eight seconds. On a busy machine the strip below took up to 13: not the reading, but handing over a picture
+        # of that much wallpaper (Omarchy, 2026-12-31). What isn't found on the card is looked for there.
+        if _cut_short(ctx) and (card := _omarchy_card(image)):
+            lines = _ocr(ctx, image.crop(card))
+            if found := _place_of(lines, summary, alone=True) or _place_of(lines, summary, alone=False):
+                return [found[0] + card[0], found[1] + card[1], *found[2:]]
         width = (ctx.profile['notifications'].get('ocr_area') or {'width': 500})['width']
         top, bottom = (image.height // 2, image.height) if _plasma(ctx) else (30, image.height // 2)
         for how in list(ways):
@@ -2615,6 +2637,11 @@ def _click_title(ctx, summary, button='left', beside=False, above=False, still=l
                 return [found[0] + left, found[1] + top, *found[2:]]
         return None
     looked = []
+
+    def unchanged(image):
+        """On Omarchy, instead of a second reading: the words that were read at PLACE are still there, pixel for pixel."""
+        box = (place[0], place[1], place[0] + place[2], place[1] + place[3])
+        return _cut_short(ctx) and image.size == looked[0].size and image.crop(box).tobytes() == looked[0].crop(box).tobytes()
 
     def look():
         if not still():
@@ -2638,7 +2665,7 @@ def _click_title(ctx, summary, button='left', beside=False, above=False, still=l
 
         def there(image):
             ctx._clicked_on = image         # for a click that nobody reports
-            now = banner(image) if button else place
+            now = place if not button or unchanged(image) else banner(image)
             if not still():     # reading takes a while; that the banner closed says more than that its words are gone or have moved
                 return False
             # When a banner below it closes, Plasma moves this one down, and the click went to the bare desktop (Debian, 2026-12-23, #3670).
@@ -2724,6 +2751,19 @@ def _card_clicked(ctx, notice, desktop='Omarchy'):
     except RecipeFailed:
         _click_unreported(ctx, notice, place, clicked)
         ctx.blocked(desktop + ' did not report a click on this card')
+
+
+def _card_clicked_and_kept(ctx, notice, label, picture):
+    """The same, and PICTURE, taken before the click, is kept only after it: keeping it took three of the eight seconds that a card is there."""
+    try:
+        _card_clicked(ctx, notice)
+    except Stopped:
+        raise
+    except (RecipeFailed, RecipeBlocked):
+        with beside_the_failure(ctx, 'what the screen showed before the click'):
+            in_turn.picture(ctx, label, picture)
+        raise
+    in_turn.picture(ctx, label, picture)
 
 
 def _banner_open(ctx, notice, rows=None):
@@ -4098,13 +4138,13 @@ def click_opens_putgd(ctx):
             ctx.expect(notice['actions'][-2:] == ['default', 'Open put.gd'], 'the notification offers a click that opens put.gd')
             return notice
         notice, clicked = another(), []
-        in_turn.picture(ctx, label, ctx.target.capture_image(0))
+        before = ctx.target.capture_image(0)
         opens = 'a click on "%s" opens put.gd' % title
 
         def click():
             this = another() if ctx.red else notice       # the red run waited before this click, and a card is gone after ten seconds
             clicked.append(True)
-            _card_clicked(ctx, this)
+            _card_clicked_and_kept(ctx, this, label, before)
 
         def opened():
             try:
@@ -4142,14 +4182,14 @@ def click_opens_putgd(ctx):
     with default_browser(ctx, 'firefox', restrict_to=server.endpoint):
         _uncovered(ctx)
         now, clicked = list(with_a_link()), []
-        in_turn.picture(ctx, 'link', ctx.target.capture_image(0))
+        before_link = ctx.target.capture_image(0)
         fetches = 'a click on the notification of one file opens its link in the browser'
 
         def click():
             if ctx.red:
                 now[:] = with_a_link()
             clicked.append(True)
-            _card_clicked(ctx, now[0])
+            _card_clicked_and_kept(ctx, now[0], 'link', before_link)
 
         def fetched():
             _, link, before = now

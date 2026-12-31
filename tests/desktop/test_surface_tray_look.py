@@ -1522,6 +1522,61 @@ class AClickOnABanner(unittest.TestCase):
         self.assertEqual(moved, [(1581, 50, None, True), (1581, 40, 'left', True)])       # the words end at 47
         self.assertEqual(asked, [1, 1, 2, 2])
 
+    @staticmethod
+    def omarchy(card=True, title=(200, 210, 240)):
+        """The top right of Omarchy's screen: a card with a border, its title and a line above its button, on a wallpaper that is nowhere of one colour."""
+        image = Image.new('RGB', (1920, 1080))
+        image.putdata([(x * 7 % 256, y * 5 % 256, (x + y) % 256) for y in range(1080) for x in range(1920)])
+        if card:
+            image.paste((122, 162, 247), (1535, 31, 1915, 144))
+            image.paste((26, 27, 38), (1537, 33, 1913, 142))
+            image.paste((59, 62, 78), (1537, 107, 1913, 108))
+            image.paste(title, (1601, 46, 1735, 60))
+        return image
+
+    def click_on_omarchy(self, *images, on_card=True):
+        """Where the click went, and the size of each picture that was read. IMAGES: the first look, then what is there just before each input."""
+        images, sizes, clicked = list(images), [], []
+
+        def ocr(_ctx, image, **_how):
+            sizes.append(image.size)
+            strip = image.width == 500
+            rect = [1601 - (1420 if strip else 1540), 46 - (30 if strip else 33), 134, 14]
+            return [{'rect': rect, 'text': 'Upload complete'}] if strip or on_card else []
+
+        def click_drawn(x, y, _head, still, button):
+            self.assertTrue(still(images.pop(0)))
+            clicked.append((x, y, button))
+        ctx = SimpleNamespace(profile={'notification_server': 'quickshell', 'notifications': {}}, wait=lambda ready, words, timeout: ready(),
+                              click_drawn=click_drawn, target=SimpleNamespace(capture_image=lambda _head: images.pop(0)))
+        with patch.object(tray, '_ocr', ocr):
+            tray._click_title(ctx, 'Upload complete')
+        return clicked, sizes
+
+    def test_on_omarchy_only_the_card_is_read_and_only_once(self):
+        """tray.click_opens_putgd, 2026-12-31: on a busy machine two readings of the strip took 13 and 7 seconds, and the card is gone after eight."""
+        there = [(1668, 53, 'left')]
+        self.assertEqual(self.click_on_omarchy(self.omarchy(), self.omarchy()), (there, [(368, 109)]))
+        # Other pixels where the title was: only a reading says whether it is still there.
+        self.assertEqual(self.click_on_omarchy(self.omarchy(), self.omarchy(title=(90, 90, 90))), (there, [(368, 109)] * 2))
+        # No card is seen, or it doesn't say these words: the strip, as before.
+        self.assertEqual(self.click_on_omarchy(self.omarchy(card=False), self.omarchy(card=False)), (there, [(500, 510)]))
+        self.assertEqual(self.click_on_omarchy(self.omarchy(), self.omarchy(), on_card=False), (there, [(368, 109), (500, 510)]))
+
+    def test_the_picture_from_before_a_click_on_a_card_is_kept_after_it(self):
+        for error, kept in ((None, ['click', 'kept']), (RecipeBlocked('closed'), ['click', 'kept']), (RecipeFailed('no'), ['click', 'kept']), (Stopped('over'), ['click'])):
+            done = []
+
+            def click(_ctx, _notice, error=error, done=done):
+                done.append('click')
+                if error:
+                    raise error
+            with self.subTest(error=error), patch.object(tray, '_card_clicked', click), \
+                    patch.object(tray.in_turn, 'picture', lambda _ctx, label, image, done=done: done.append('kept')), \
+                    self.assertRaises(type(error)) if error else contextlib.nullcontext():
+                tray._card_clicked_and_kept(SimpleNamespace(note=lambda words: None), {}, 'failed', object())
+            self.assertEqual(done, kept)
+
     def test_a_banner_plasma_does_not_name_is_clicked_where_it_is_read(self):
         missing = 'notification is not uniquely drawn in the desktop accessibility tree'       # k72, 2026-12-22: it lay there in full
         self.assertEqual(self.click(missing, kind=RecipeBlocked, server='plasmashell'), ['Upload complete'])
