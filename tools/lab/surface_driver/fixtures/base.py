@@ -237,6 +237,7 @@ except (ProcessLookupError,FileNotFoundError):pass
         if self.ctx.shell(command)['returncode']:
             raise RecipeBlocked('cannot restart private fixture resident')
         target.started = True
+        self.ctx.app_restarts()
         def ready():
             response = self.ctx.cli('capabilities')
             try:

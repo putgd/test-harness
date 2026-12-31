@@ -434,6 +434,102 @@ class CleanupShellBounds(unittest.TestCase):
         self.assertEqual(sent,['lock'])
 
 
+class StartedBeforeInput(unittest.TestCase):
+    """albums.shared_each_way, Ubuntu Budgie, 2026-12-31: Share album was clicked while put.gd still read its saved credentials. It
+    refused, and the check waited 45 seconds for a link."""
+    def setUp(self):
+        self.path=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target=FakeTarget();target.socket,target.root='/r/s','/r'
+        self.ctx=DriverContext(target,dict(desktop='mint-cinnamon-x11',host='boat',placement='guest',package='deb',destination='local'),
+                               load_profile('mint-cinnamon-x11'),self.path,self.path)
+        self.clock,self.asked,self.sent,self.answers,self.runs=[100.0],[],[],[],True
+        def cli(*args,timeout=60):
+            self.asked.append(args[0]);self.clock[0]+=.1
+            if args[0]!='upload.files':
+                return {'returncode':0,'stdout':'{"ok":true,"result":{}}','stderr':''}
+            self.assertEqual(self.sent,[])      # the question comes before the input
+            code=self.answers.pop(0) if len(self.answers)>1 else self.answers[0]
+            details={'errorLogId':'e1'} if code=='profile_not_found' else {}
+            return {'returncode':0,'stdout':json.dumps({'ok':False,'error':{'code':code,'details':details}}),'stderr':''}
+        target.cli=cli
+        self.ctx.shell=lambda script,**_:{'returncode':0 if self.runs else 1,'stdout':'','stderr':''}
+        target.key=lambda *_:self.sent.append('key')
+        target.pointer=lambda *_,**__:self.sent.append('pointer')
+        self.ctx.shell_failure=lambda **_:None
+        self.ctx._probe=lambda name,query:{'ok':True}
+        self.ctx.geometry=lambda role:{'x':0,'y':0,'width':100,'height':80,'pid':7,'window_id':'10'}
+        self.ctx._dimensions=lambda head=0:(200,200)
+        self.enterContext(patch('tools.lab.surface_driver.context.time.monotonic',lambda:self.clock[0]))
+        self.enterContext(patch('tools.lab.surface_driver.context.time.sleep',lambda seconds:self.clock.__setitem__(0,self.clock[0]+seconds)))
+        self.begin()
+
+    def begin(self):
+        function=lambda ctx:None
+        function.__module__,function.__name__='albums','shared_each_way'
+        self.ctx.begin(Recipe((),function,timeout=300))
+        self.ctx._current_window='album'
+        self.asked.clear();self.sent.clear()
+
+    def test_the_first_input_waits_until_putgd_takes_uploads_and_leaves_no_trace(self):
+        self.answers=['initializing']*9+['profile_not_found']
+        self.ctx.keys('Tab')
+        self.assertEqual((self.asked,self.sent),(['upload.files']*10+['errors.clear'],['key']))
+        self.assertRegex(self.ctx.notes[0],'^put.gd was still starting: the first input waited 2.[0-9] s for it$')
+        self.ctx.keys('Tab','Return')           # asked once only
+        self.assertEqual((len(self.asked),len(self.sent)),(11,3))
+
+    def test_it_is_asked_again_after_each_start(self):
+        self.answers=['profile_not_found']
+        for again in (lambda:None,lambda:self.ctx.call('ui.quit'),lambda:self.ctx.app_restarts(),self.begin):
+            again();self.asked.clear();self.sent.clear()
+            self.ctx.keys('Tab')
+            self.assertEqual(self.asked,['upload.files','errors.clear'])
+        self.assertEqual(self.ctx.notes,[])     # it answered at once: nothing worth a remark
+
+    def test_a_start_that_never_ends_is_no_verdict_about_the_check(self):
+        self.answers=['initializing']
+        with self.assertRaisesRegex(RecipeBlocked,'had not finished starting 6[01] s after'):
+            self.ctx.keys('Tab')
+        self.assertEqual(self.sent,[])
+
+    def test_every_way_to_click_or_type_waits(self):
+        point=dict(role='push button',rect=[10,10,20,20],pid=7,enabled=True)
+        self.ctx.accessible=lambda query:[point]
+        ways=dict(keys=lambda:self.ctx.keys('Tab'),text=lambda:self.ctx.type_text('a'),at=lambda:self.ctx.click_at(9,9),hover=lambda:self.ctx.hover(9,9),
+                  scroll=lambda:self.ctx.scroll(9,9,1),drag=lambda:self.ctx.drag((9,9),(19,19)),focus=lambda:self.ctx.focus('album'),
+                  tray=lambda:self.ctx.click_accessible({'application':'panel'}),drawn=lambda:self.ctx.click_drawn(9,9,0,lambda image:True),
+                  key=lambda:self.ctx.key_drawn('Tab',0,lambda image:True),dragged=lambda:self.ctx.drag_drawn((9,9),(19,19),0,lambda image:True))
+        self.ctx.target.capture_image=lambda head:None
+        self.ctx.target.events=lambda *_:None
+        self.answers=['initializing']
+        for name,act in ways.items():
+            self.begin()
+            with self.subTest(way=name),self.assertRaisesRegex(RecipeBlocked,'had not finished starting'):
+                act()
+            self.assertEqual(self.sent,[])
+        self.begin()
+        self.ctx.focus('album',looks_only=True)     # a look waits for nothing
+        self.assertEqual(self.asked,[])
+
+    def test_a_check_can_act_while_putgd_starts(self):
+        """A keyring's question comes from put.gd's own start, and one check clicks in this moment on purpose."""
+        self.answers=['initializing']
+        with self.ctx.while_starting():
+            self.ctx.keys('Tab')
+        self.assertEqual((self.asked,self.sent),([],['key']))
+        self.sent.clear()
+        with self.assertRaises(RecipeBlocked):
+            self.ctx.keys('Tab')
+
+    def test_without_a_running_putgd_nothing_is_waited_for(self):
+        self.runs,self.answers=False,['initializing','profile_not_found']
+        self.ctx.keys('Tab')
+        self.assertEqual((self.asked,self.sent),([],['key']))
+        self.runs=True;self.sent.clear()        # and once it runs, it is asked
+        self.ctx.keys('Tab')
+        self.assertEqual(self.asked,['upload.files','upload.files','errors.clear'])
+
+
 class InputFoundations(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)

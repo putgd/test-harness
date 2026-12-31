@@ -60,13 +60,60 @@ class SelectorMapping(unittest.TestCase):
     def test_a_selector_is_waited_for_until_the_compositor_has_its_window(self, sleep):
         early = ("geometry: RuntimeError: Wayland window cannot be placed on the desktop: Capture region: compositor window for 'Capture region' "
                  '(pid 7, 1280x800) is missing or ambiguous (0 matches); compositor has for pid 7: ')
-        self.ctx._probe = Mock(side_effect=[RecipeBlocked(early + 'no windows'), self.box])
+        self.ctx._probe = Mock(side_effect=[RecipeBlocked(early + 'no windows'), self.box, self.box])
         self.ctx.geometry('region')
-        self.assertEqual(self.ctx._probe.call_count, 2)
+        self.assertEqual(self.ctx._probe.call_count, 3)     # and it has to stay where it is
         self.ctx._probe = Mock(side_effect=RecipeBlocked(early + "'Album' 760x640"))  # another window of it: that is not the cover
         with self.assertRaisesRegex(RecipeBlocked, 'Album'):
             self.ctx.geometry('region')
         self.ctx._probe.assert_called_once()
+
+    def looks(self, *found, window='history'):
+        """(what geometry() answered, how often it looked) when the desktop said FOUND one after the other, and its last answer from then on."""
+        clock, left, seen = [10.0], list(found), []
+
+        def probe(name, query):
+            answer = left.pop(0) if len(left) > 1 else left[0]
+            seen.append(answer)
+            clock[0] += .1
+            if isinstance(answer, Exception):
+                raise answer
+            return dict(self.box, **answer)
+        self.ctx._probe = probe
+        with patch('tools.lab.surface_driver.context.time.monotonic', lambda: clock[0]), \
+             patch('tools.lab.surface_driver.context.time.sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            try:
+                got = self.ctx.geometry(window)
+            except RecipeBlocked as error:
+                got = str(error)
+        self.seconds = clock[0] - 10
+        return got, len(seen)
+
+    def test_a_window_is_where_two_looks_in_a_row_find_it(self):
+        """Omarchy, 2026-12-31: a window was 950 wide while the one beside it opened, and 941 when it was clicked."""
+        wide, narrow = dict(x=0, width=950), dict(x=9, width=941)
+        got, looks = self.looks(wide, narrow, narrow)
+        self.assertEqual((got['x'], got['width'], looks), (9, 941, 3))
+        self.assertEqual(self.looks(narrow)[1], 1)                      # it rests: the look before is the first of the two
+        self.assertEqual(self.looks(dict(narrow, window_id=99))[1], 2)  # a new window in the same place
+        self.assertEqual(self.looks(dict(narrow, window_id=99), window='settings')[1], 2)
+
+    def test_a_window_that_the_desktop_still_moves_is_asked_for_again(self):
+        moving = RecipeBlocked("geometry: RuntimeError: Wayland window cannot be placed on the desktop: fm: compositor window for 'fm' "
+                               "(pid 7, 950x1034) is missing or ambiguous (0 matches); compositor has for pid 7: 'fm' [967, 38, 941, 1030]")
+        got, looks = self.looks(moving, moving, dict(width=941))
+        self.assertEqual((got['width'], looks), (941, 4))
+        got, looks = self.looks(moving)
+        self.assertIn('0 matches', got)     # and the desktop's own words stay the reason
+        self.assertLess(self.seconds, 6)
+        self.assertEqual(self.looks(RecipeBlocked('geometry: live window match is missing or ambiguous (0 matches)'))[1], 1)     # not there at all
+
+    def test_a_window_that_never_rests_is_not_clicked(self):
+        got, _ = self.looks(*(dict(x=n) for n in range(99)))
+        self.assertIn("the window 'history' did not come to rest within 5 s", got)
+        self.assertLess(self.seconds, 6)
+        self.ctx._press_open = True         # a drag asks where the window that it moves is now
+        self.assertEqual(self.looks(dict(x=1), dict(x=2))[1], 1)
 
     @patch('tools.lab.surface_driver.context.time.sleep')
     def test_the_list_of_windows_is_read_again_after_an_application_closed(self, sleep):

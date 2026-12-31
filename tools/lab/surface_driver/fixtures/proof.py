@@ -5,7 +5,7 @@ import re
 import shlex
 import time
 
-from ..api import RecipeBlocked, RecipeFailed
+from ..api import DriverFailed, RecipeBlocked, RecipeFailed
 from . import labwc_proof
 from .base import Fixture, require_owned_session
 
@@ -74,9 +74,14 @@ def page(scope):
             command['image'] = folder + '/shown-%d.png' % shown[0]
             scope.write(command['image'], png)
         send(**command)
-        drawn = scope.ctx.wait(lambda: next((r for r in rows('drawn') if r['serial'] == shown[0]
-                                             and r['window'] == r['monitor'][2:]), None),
-                               'the page to be drawn over the whole first monitor', timeout=10)
+        try:
+            drawn = scope.ctx.wait(lambda: next((r for r in rows('drawn') if r['serial'] == shown[0]
+                                                 and r['window'] == r['monitor'][2:]), None),
+                                   'the page to be drawn over the whole first monitor', timeout=12)
+        except DriverFailed:
+            raise
+        except RecipeFailed:    # the lab's own window: that says nothing about put.gd
+            raise RecipeBlocked("the lab's page did not get the whole first monitor") from None
         x, y, w, h = drawn['rect']
         left, top, width, height = drawn['monitor']
         if witness and (left or top or drawn['scale'] != 1 or (width, height) != scope.ctx.target.capture_image(0).size):
@@ -120,7 +125,22 @@ def page(scope):
             raise RecipeBlocked('the page is too small for its content since another window opened')
         return [left + x, top + y, w, h]
 
-    return Fixture(show=show, beside_panel=beside_panel, now=now, up=lambda: send(do='raise'), quit=lambda: send(do='quit'),
+    def up():
+        """The page in front. It says itself when it is there: the next step comes only then."""
+        before = len(rows('up'))
+        send(do='raise')
+        try:
+            said = scope.ctx.wait(lambda: rows('up')[before:], "the lab's page is in front", timeout=14)[0]
+        except DriverFailed:
+            raise
+        except RecipeFailed:
+            raise RecipeBlocked("the lab's page did not say that it is in front") from None
+        if not said['full']:
+            raise RecipeBlocked("the lab's page did not get the whole first monitor")
+        if not said['active']:
+            scope.ctx.note("the lab's page has the whole monitor but is not the active window")
+
+    return Fixture(show=show, beside_panel=beside_panel, now=now, up=up, quit=lambda: send(do='quit'),
                    role=ROLES['page'], witness=witness)
 
 
