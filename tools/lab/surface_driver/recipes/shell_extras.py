@@ -46,6 +46,8 @@ def _details_wheel_point(ctx, box):
             nx, ny, nw, nh = nodes[0]['rect']
             x = nx + nw // 2
             y = (ny + nh // 2) if offset_y == 0 else max(box['y'] + box['height'] // 2, ny + offset_y)
+            if y >= box['y'] + box['height'] - 16:
+                break       # still scrolled out below: X11 tells its place all the same, and the wheel would turn over the desktop
             return round((x - box.get('screen_x', 0)) * scale), round((y - box.get('screen_y', 0)) * scale)
     return (round((box['x'] + box['width'] - 48 - box.get('screen_x', 0)) * scale),
             round((box['y'] + box['height'] * 3 // 4 - box.get('screen_y', 0)) * scale))
