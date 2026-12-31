@@ -1084,8 +1084,8 @@ accessible = tray = who
 
     def test_each_reading_is_a_new_process(self):
         ask, children = self.server()
-        starter, = children()
         pids = [ask()[0] for _ in range(3)]
+        starter, = children()
         self.assertEqual(len({*pids, starter}), 4)
         self.assertEqual((children(), children(starter)), ([starter], []))
 
