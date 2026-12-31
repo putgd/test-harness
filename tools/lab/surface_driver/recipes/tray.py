@@ -212,7 +212,8 @@ def _press(ctx, name, role=None, button='left'):
     if node.get('by_pixels'):
         # Without what a reading can get wrong: the dots at the end, the value after the name.
         ctx._tray_drawn.press('Output:' if name.startswith('Output: ') else name.rstrip('…*'),
-                              opens=bool(node.get('submenu')) and ('cinnamon' in ctx.environment['desktop'] or _plasma(ctx)))
+                              opens=bool(node.get('submenu')) and (
+                                  'cinnamon' in ctx.environment['desktop'] or 'budgie' in ctx.environment['desktop'] or _plasma(ctx)))
         return node
     # Preserve shell/application ownership through the independent hit-test.
     with_shortcut = node.get('name', '').startswith(name + '\t')
@@ -4891,6 +4892,7 @@ def qt_fallback(ctx):
         cards = _DiagnosticsCards(ctx) if supports_actions and _omarchy_diagnostics(ctx) else None
 
         known = {n.get('id') for n in ctx.notifications()}
+        hotkey_bound = _registered(ctx, 'clipboard')
         _clipboard(ctx)
         previous = {o['id'] for o in _recent(ctx)}
         if cards:
@@ -4899,13 +4901,11 @@ def qt_fallback(ctx):
         notice = cards.notice('Local save failed') if cards else _notice(ctx, 'Local save failed', exclude=known)
         actions = notice.get('actions', [])
         pairs = list(zip(actions[::2], actions[1::2]))
-        in_turn.found(ctx, clipboard_hotkey_registered_within_ten_seconds=_registered(ctx, 'clipboard'),
+        in_turn.found(ctx, clipboard_hotkey_registered_within_ten_seconds=hotkey_bound,
                       server_supports_actions=supports_actions, buttons_of_the_notice=actions)
-        _frame(ctx, 'toast')
         if supports_actions:
             ctx.expect(('save-diagnostics', 'Save diagnostics for this upload') in pairs,
                        'the notice offers Save diagnostics for this upload')
-            op = _settled(ctx, _new_operation(ctx, previous, 'clipboard'))
 
             def click_save():
                 if cards:
@@ -4916,8 +4916,11 @@ def qt_fallback(ctx):
 
             def package_saved():
                 saved = lambda: _shell(ctx, 'find ' + shlex.quote(folder) + " -maxdepth 1 -name '*.zip' -print").strip()
-                paths = ctx.wait(saved, 'clicking Save diagnostics saves a valid package',
-                                 timeout=1 if getattr(ctx, 'broken', False) else 15)
+                if getattr(ctx, 'broken', False):
+                    paths = saved()
+                    ctx.expect(bool(paths), 'clicking Save diagnostics saves a valid package')
+                else:
+                    paths = ctx.wait(saved, 'clicking Save diagnostics saves a valid package', timeout=15)
                 zip_path = paths.splitlines()[0]
                 if cards:
                     result = cards.notice('Diagnostics saved')
@@ -4925,6 +4928,7 @@ def qt_fallback(ctx):
                 else:
                     result = _notice(ctx, 'Diagnostics saved', exclude=known)
                 ctx.expect('Nothing was uploaded.' in result.get('body', ''), 'package was saved without publication')
+                op = _settled(ctx, _new_operation(ctx, previous, 'clipboard'))
                 valid = ctx.shell(
                     'python3 -c ' + shlex.quote(
                         'import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;'
@@ -4936,8 +4940,10 @@ def qt_fallback(ctx):
                 ctx.expect(valid['returncode'] == 0 and int(valid['stdout'] or 0) > 0,
                            'the package tells about this very upload')
             in_turn.act(ctx, click_save, package_saved, shows='clicking Save diagnostics saves a valid package')
+            _frame(ctx, 'toast')
         else:
             _drawn_notice(ctx, notice)
+            _frame(ctx, 'toast')
             _settled(ctx, _new_operation(ctx, previous, 'clipboard'))
             ctx.expect(not actions, 'the notice has no buttons when the server offers none')
 
