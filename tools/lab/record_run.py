@@ -163,13 +163,13 @@ def log(message):
     print(time.strftime('%H:%M:%S ') + message, file=sys.stderr, flush=True)
 
 
-def session_environment():
-    """The desktop session's environment for clients started from SSH."""
+def session_environment(timeout=None):
+    """The desktop session's environment for clients started from SSH. Each question to the system may take TIMEOUT seconds."""
     uid = os.getuid()
     wrapped = r'\.plasmashell-wr'
     # .waybar-wrapped is NixOS's name for the Waybar of a plain Hyprland session.
     for process in ('plasmashell', 'gnome-shell', 'cinnamon', 'quickshell', 'budgie-panel', '.waybar-wrapped', wrapped):
-        pids = subprocess.run(['pgrep', '-u', str(uid), '-x', process], capture_output=True, text=True).stdout.split()
+        pids = subprocess.run(['pgrep', '-u', str(uid), '-x', process], capture_output=True, text=True, timeout=timeout).stdout.split()
         if process == wrapped:
             # pgrep sees only 15 bytes of .plasmashell-wrapped. Check the full NixOS executable before using its session.
             candidates, pids = pids, []
@@ -193,7 +193,7 @@ def session_environment():
            'USER': os.environ.get('USER', ''), 'XDG_RUNTIME_DIR': runtime}
     env.update({name: found[name] for name in SESSION_VARIABLES if found.get(name)})
     if env.get('XDG_SESSION_TYPE') == 'wayland' and not env.get('WAYLAND_DISPLAY'):
-        shown = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, text=True).stdout
+        shown = subprocess.run(['systemctl', '--user', 'show-environment'], capture_output=True, text=True, timeout=timeout).stdout
         env.update(line.split('=', 1) for line in shown.splitlines() if line.startswith('WAYLAND_DISPLAY='))
     if env.get('WAYLAND_DISPLAY') and not env['WAYLAND_DISPLAY'].startswith('/'):
         env['WAYLAND_DISPLAY'] = runtime + '/' + env['WAYLAND_DISPLAY']

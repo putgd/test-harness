@@ -439,12 +439,12 @@ class Target:
         """Whether the driver runs on the desktop's own machine (physical_host.py, "transport": "local")."""
         return getattr(self.physical, 'endpoint', None) == 'local'
 
-    def _own_session(self):
+    def _own_session(self, timeout):
         """The desktop session's environment, read from its live shell again for every command and never kept."""
         from tools.lab.record_run import RunError, session_environment
         try:
-            return session_environment()[0]
-        except (RunError, OSError) as error:
+            return session_environment(timeout)[0]
+        except (RunError, OSError, subprocess.TimeoutExpired) as error:
             raise lab.LabError('no desktop session on this machine') from error
 
     def _command_here(self, command, given, timeout):
@@ -456,7 +456,7 @@ class Target:
         self.heartbeat(force=True)
         try:
             result = subprocess.run([*self.physical.ssh_arguments, self.physical.endpoint, 'set -eu\n' + self.prefix() + 'exec ' + command],
-                                    input=given, env={**os.environ, **self._own_session()}, text=True, capture_output=True, timeout=timeout)
+                                    input=given, env={**os.environ, **self._own_session(timeout)}, text=True, capture_output=True, timeout=timeout)
         except (lab.LabError, OSError, subprocess.TimeoutExpired, ValueError) as error:
             # In the ssh route's words. Never GuestUnreachable: there is no machine in between that could be lost.
             raise RecipeBlocked('target session command unavailable: LabError exit 1') from error
@@ -466,7 +466,7 @@ class Target:
         # lab.guest_session discovers the native bus and absolute Wayland socket
         # before the private runtime is substituted. Reuse exactly that path.
         if self._on_this_machine():
-            exports = ''.join('export '+k+'='+shlex.quote(v)+'\n' for k,v in self._own_session().items())
+            exports = ''.join('export '+k+'='+shlex.quote(v)+'\n' for k,v in self._own_session(timeout).items())
             return self.physical.ssh(self.run, 'set -eu\n' + exports + body, timeout)
         if self.physical:
             profile = self.physical.config['profile']

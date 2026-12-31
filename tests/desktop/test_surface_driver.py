@@ -1041,7 +1041,7 @@ class EndpointSafety(unittest.TestCase):
         for operation in (self.target.start,self.target.identity,self.target.screenshot):operation.assert_not_called()
 
 
-def session_environment():
+def session_environment(timeout=None):
     """In place of record_run's, which looks for a desktop's shell. The ssh route sends a function's source, so this is one."""
     shell = Path(os.environ['SD_TEST_SHELL']).read_text().split()
     if not shell:
@@ -1108,11 +1108,18 @@ class CommandsOnThisMachine(unittest.TestCase):
             self.assertEqual(self.both(lambda t: t.cli('capabilities'))['stdout'], resident + '\n')
 
     def test_parameters_reach_the_cli_on_stdin_only(self):
-        with patch('subprocess.run', side_effect=subprocess.run) as run:
-            reply = self.both(lambda t: t.cli('share.inspect', '{"link": "$HOME `id` \u00e9 secret"}'))
+        calls = []
+        def ask(target):
+            with patch('subprocess.run', side_effect=subprocess.run) as run:
+                try:
+                    return target.cli('share.inspect', '{"link": "$HOME `id` \u00e9 secret"}')
+                finally:
+                    calls.append([call.args for call in run.call_args_list])
+        reply = self.both(ask)
+        self.assertEqual([len(each) for each in calls], [1, 2])     # here the command alone, there the session's environment first
         self.assertEqual(reply, {'returncode': 4, 'stderr': 'wrong\n', 'stdout': '--socket %s --params-stdin share.inspect\n'
                                  '{"link": "$HOME `id` \u00e9 secret"}' % self.here.socket})
-        self.assertNotIn('secret', repr([call.args for call in run.call_args_list]))
+        self.assertNotIn('secret', repr(calls))
 
     def test_a_command_that_hangs_ends_at_its_time_limit(self):
         for ask in (lambda t: t.execute('exec sleep 60', timeout=1), lambda t: t.cli('capabilities', timeout=1)):
@@ -1128,12 +1135,25 @@ class CommandsOnThisMachine(unittest.TestCase):
             for seconds in took:
                 self.assertTrue(1 <= seconds < 6, took)
 
+    def test_output_that_is_no_text_is_refused(self):
+        self.assertEqual(self.both(lambda t: t.execute("printf '\\377'")),
+                         ('RecipeBlocked', 'target session command unavailable: LabError exit 1'))
+
+    def test_a_session_that_does_not_answer_in_time_runs_nothing(self):
+        with patch('tools.lab.record_run.session_environment', side_effect=subprocess.TimeoutExpired('systemctl', 3)) as asked, \
+                patch('subprocess.run') as run:
+            with self.assertRaisesRegex(RecipeBlocked, 'target session command unavailable: LabError exit 1'):
+                self.here.execute('true', timeout=3)
+            with self.assertRaises(lab.LabError):
+                self.here.session('true', timeout=3)
+        self.assertEqual(asked.call_args_list, [call(3), call(3)])
+        run.assert_not_called()
+
     def test_no_session_runs_nothing(self):
         self.shell.write_text('')       # signed out
         ran = self.folder / 'ran'
         self.assertEqual(self.both(lambda t: t.execute('touch ' + str(ran))),
                          ('RecipeBlocked', 'target session command unavailable: LabError exit 1'))
-        self.assertEqual(self.both(lambda t: t.execute("printf '\\377'"))[0], 'RecipeBlocked')
         self.assertFalse(ran.exists())
         for target in (self.here, self.ssh):
             with self.assertRaises(lab.LabError):
