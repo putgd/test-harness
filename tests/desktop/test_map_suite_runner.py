@@ -344,12 +344,25 @@ class Verdict(unittest.TestCase):
     def test_a_pass_needs_the_published_build_a_picture_and_a_finished_audit(self):
         self.assertEqual(self.judge(proved='the link opens'), (PASSED, 'the link opens'))
         self.assertEqual(self.judge(environment={'observed_build': {'gitCommit': 'f' * 40}})[0], COULDNT_RUN)
-        self.assertEqual(self.judge(environment={'cleanup_errors': ['x']})[0], COULDNT_RUN)
         self.assertEqual(self.judge(environment={'blocked': 'x'})[0], COULDNT_RUN)
         self.assertEqual(self.judge(finished=False)[0], COULDNT_RUN)
         self.assertEqual(self.judge(frames=[])[0], COULDNT_RUN)
         (self.out / 'receipt.json').unlink()
         self.assertEqual(results.verdict(self.out, 'a.one', COMMIT)[0], COULDNT_RUN)
+
+    def test_a_cleanup_that_failed_is_told_beside_the_result(self):
+        left = {'cleanup_errors': ['private session root cleanup refused: mounted in it: runtime/doc', 'another']}
+        self.assertEqual(self.judge(proved='the link opens', environment=left), (
+            PASSED, 'the link opens; cleanup after it failed: private session root cleanup refused: mounted in it: runtime/doc'))
+        said = self.judge(proved='a long story ' * 30, environment={'cleanup_errors': ['private ' * 60]})[1]
+        self.assertIn('…; cleanup after it failed: private private', said)
+        self.assertLess(len(said), 300)
+        self.assertEqual(self.judge('failed', cause='outcome', reason='the file is empty', environment=left), (FAILED, 'the file is empty'))
+        self.assertEqual(self.judge('failed', cause='cleanup', environment=left)[0], COULDNT_RUN)
+        self.assertEqual(self.judge(environment={**left, 'blocked': 'x'})[0], COULDNT_RUN)
+        self.assertEqual(self.judge(environment={**left, 'unresolved_live_cleanup': True})[0], COULDNT_RUN)
+        self.assertEqual(self.judge(environment={**left, 'cleanup_doubts': ['put.gd did not end']}), (COULDNT_RUN, 'cleanup after it failed: put.gd did not end'))
+        self.assertEqual(self.judge(environment=left, frames=[])[0], COULDNT_RUN)
 
     def test_a_failure_keeps_the_number_of_its_open_issue(self):
         self.judge('failed', cause='outcome', issue=2844)
@@ -1221,14 +1234,33 @@ class Driver(unittest.TestCase):
     def test_a_local_command_can_be_told_to_stop(self):
         """The driver blocks SIGTERM in critical steps; the app it starts must not inherit that."""
         from tools.lab.physical_host import PhysicalHost
-        host = PhysicalHost({'transport': 'local', 'host': '127.0.0.1', 'user': 'x', 'run': '/nonexistent'})
-        previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
-        try:
-            shown = subprocess.run(host.ssh_arguments + [host.endpoint, 'grep SigBlk /proc/self/status'],
-                                   capture_output=True, text=True, check=True).stdout
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
-        self.assertEqual(int(shown.split()[1], 16), 0)
+        look = 'grep -E "Sig(Blk|Ign)" /proc/self/status'
+        commands = ((['exec ' + look], ''), (['exec sh -s'], 'exec ' + look + '\n'),
+                    (['exec sh -s'], 'nohup ' + look + ' < /dev/null 2>/dev/null &\nwait\n'))
+        # Ubuntu 26.04's env. Not a shell script, and exec above: dash itself lifts the block for what it forks.
+        keeps = '#!%s\nimport os, sys\nos.execvp(sys.argv[2], sys.argv[2:])\n' % sys.executable
+        works = '#!%s\nimport os, sys\nos.execv(%r, sys.argv)\n' % (sys.executable, shutil.which('gnuenv') or shutil.which('env'))
+        # This machine's own, GNU's env, Ubuntu 26.04's two, and a machine where neither lifts the block
+        for programs, used in (({}, None), ({'env': works}, 'env'), ({'env': keeps, 'gnuenv': works}, 'gnuenv'),
+                               ({'env': keeps, 'gnuenv': keeps}, sys.executable)):
+            with self.subTest(used=used), tempfile.TemporaryDirectory() as folder:
+                for name, text in programs.items():
+                    (Path(folder) / name).write_text(text)
+                    (Path(folder) / name).chmod(0o755)
+                previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM, signal.SIGHUP, signal.SIGALRM])
+                try:
+                    with mock.patch.dict(os.environ, PATH=folder + ':' + os.environ['PATH']):
+                        host = PhysicalHost({'transport': 'local', 'host': '127.0.0.1', 'user': 'x', 'run': '/nonexistent'})
+                        self.assertIn(signal.SIGHUP, signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+                        self.assertEqual(host.ssh_arguments[0], used or host.ssh_arguments[0])
+                        for command, given in commands:
+                            shown = subprocess.run(host.ssh_arguments + [host.endpoint, *command], input=given,
+                                                   capture_output=True, text=True, check=True).stdout
+                            blocked, ignored = (int(line.split()[1], 16) for line in shown.splitlines())
+                            self.assertEqual(blocked, 0, given or look)
+                            self.assertFalse(ignored & (1 << signal.SIGTERM - 1), given or look)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
     def test_a_second_stop_signal_does_not_interrupt_the_clean_up(self):
         script = '''

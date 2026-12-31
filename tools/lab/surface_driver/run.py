@@ -1136,7 +1136,9 @@ def main(argv=None):
     finally:
         if target:
             try:
+                closed=False
                 cleanup=target.close()
+                closed=True
                 environment['private_cleanup']=getattr(target, 'private_cleanup', 'not-owned-or-retained')
             except Exception as error:
                 cleanup=[evidence.redactor.exception(error)]
@@ -1159,6 +1161,10 @@ def main(argv=None):
                 environment['unresolved_live_cleanup'] = True
             if cleanup:
                 environment['cleanup_errors']=cleanup
+                # Those that say something of put.gd or of the check itself. All of them if the cleanup never got to its end.
+                doubts=getattr(target, 'cleanup_doubts', None) if closed else cleanup
+                if isinstance(doubts, list) and doubts:
+                    environment['cleanup_doubts']=list(doubts)
                 write_receipts(args.out,environment,rows,args.campaign,args.out/'coverage.json',evidence=evidence)
                 if exit_code==0:
                     exit_code=2

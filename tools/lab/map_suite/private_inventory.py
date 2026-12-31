@@ -102,7 +102,7 @@ def verdict(out, name, commit, pin, status):
         require_terminal(out)
         result, reason = results.verdict(out, name, commit)
         if result in (PASSED, FAILED):
-            inventory.require(status == (0 if result == PASSED else 1))
+            inventory.require(status == (1 if result == FAILED else 2 if receipt['environment'].get('cleanup_errors') else 0))
             inventory.require(all(row['recipe'] == name for row in receipt['interactions']))
             inventory.exact(receipt['environment']['observed_build'], inventory.decode(inventory.read(INSTALLED)))
         return result, reason

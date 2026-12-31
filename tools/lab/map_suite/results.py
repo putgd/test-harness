@@ -39,8 +39,10 @@ def verdict(out, recipe, commit):
         return COULDNT_RUN, sentence(environment['blocked'])
     if row['functional'] != 'passed':
         return (FAILED if row.get('cause') == 'outcome' else COULDNT_RUN), sentence(row.get('reason') or row.get('note'))
-    if environment.get('cleanup_errors'):
-        return COULDNT_RUN, sentence('cleanup after it failed: ' + environment['cleanup_errors'][0])
+    if environment.get('unresolved_live_cleanup'):
+        return COULDNT_RUN, 'cleanup after it failed: it left something on an account'
+    if environment.get('cleanup_doubts'):
+        return COULDNT_RUN, sentence('cleanup after it failed: ' + environment['cleanup_doubts'][0])
     try:
         require_terminal(out)
     except RuntimeError:
@@ -49,7 +51,12 @@ def verdict(out, recipe, commit):
         return COULDNT_RUN, 'the running app was not the published build'
     if not any((Path(out) / f['path']).is_file() for f in row.get('frames', [])):
         return COULDNT_RUN, 'it left no evidence'
-    return PASSED, sentence(last_words(row.get('proved') or 'every step of the check worked'))
+    proved = sentence(last_words(row.get('proved') or 'every step of the check worked'))
+    # What the check saw before the cleanup stays seen. Both are told.
+    if environment.get('cleanup_errors'):
+        after = 'cleanup after it failed: ' + sentence(environment['cleanup_errors'][0])[:140]
+        proved = (proved if len(proved) < 90 else proved[:90].rsplit(' ', 1)[0] + '…') + '; ' + after
+    return PASSED, proved
 
 
 def known_issue(out, recipe):

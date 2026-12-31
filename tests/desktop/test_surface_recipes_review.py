@@ -1426,6 +1426,49 @@ class TheTestSound(unittest.TestCase):
                 Path(folder, 'pacat').unlink()
                 self.assertIsNone(virtual_mic.heard_peak('sink', 'sink.monitor'))
 
+    def test_it_plays_and_listens_as_long_as_asked(self):
+        from tools.lab import virtual_mic
+        with tempfile.TemporaryDirectory() as folder:
+            def tool(name, does):
+                Path(folder, name).write_text('#!/bin/sh\n' + does + '\n')
+                Path(folder, name).chmod(0o755)
+            for name in ('cat', 'sleep'):
+                os.symlink(shutil.which(name), Path(folder, name))
+            tool('pacat', 'exec cat > "$HEARD"')
+            tool('parec', 'sleep 1.5; exec cat "$HEARD"')       # the sound arrives late
+            with patch.dict(os.environ, PATH=folder, HEARD=folder + '/sound'):
+                self.assertEqual(virtual_mic.heard_peak('sink', 'sink.monitor', 1), 0)
+                self.assertEqual(virtual_mic.heard_peak('sink', 'sink.monitor', 3), 6553)
+                self.assertEqual(Path(folder, 'sound').stat().st_size, 4 * 48000 * 2)
+                tool('gst-launch-1.0', 'echo "$@" > "$HEARD.asked"; exec sleep 9')
+                virtual_mic.heard_peak('sink', 'sink.monitor', 4)
+                buffers = re.search(r'num-buffers=(\d+)', Path(folder, 'sound.asked').read_text())
+                self.assertGreaterEqual(int(buffers[1]) * 1024 / 44100, 5)
+
+    def output(self, *peaks):
+        """private_output with what is heard at each try, 0 from then on: (how long each try listened, its notes)."""
+        from tools.lab.surface_driver.fixtures import recordings
+        listened, notes, peaks = [], [], list(peaks)
+
+        def shell(script):
+            if 'heard_peak' in script:
+                listened.append(int(script.split()[-1]))
+                return dict(returncode=0, stdout='%s\n' % (peaks.pop(0) if peaks else 0), stderr='')
+            return dict(returncode=0, stdout='{"systemSink": "one"}' if ' create ' in script else '/run/pulse', stderr='')
+        ctx = SimpleNamespace(fixture=lambda name: None, shell=shell, note=notes.append)
+        scope = SimpleNamespace(ctx=ctx, root='/tmp/x', token='0123456789', write=lambda *a: None, defer=lambda *a, **k: None, restart=lambda env: None)
+        with patch.multiple(recordings, require_owned_session=lambda *a, **k: None, grade=lambda *a: None):
+            try:
+                recordings.private_output(scope)
+            except RecipeBlocked as error:
+                notes.append((str(error), error.issue))
+        return listened, notes
+
+    def test_a_late_sound_server_is_waited_for_and_a_silent_output_still_ends_the_check(self):
+        self.assertEqual(self.output(6553), ([2], ['our own test sound was heard on the output, without put.gd, at try 1 of 4']))
+        self.assertEqual(self.output(0, 499, 'None', 6553), ([2, 4, 8, 16], ['our own test sound was heard on the output, without put.gd, at try 4 of 4']))
+        self.assertEqual(self.output(), ([2, 4, 8, 16], [('the private sound output carries no sound here, listened to for 30 s in 4 tries: 0', 1364)]))
+
 
 class OlderPictures(unittest.TestCase):
     """The saved picture has to be the one of this moment. A red run lets the screen go on after the capture."""

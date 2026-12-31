@@ -195,6 +195,9 @@ def counted(scope):
     return scene
 
 
+HEARD_WITHIN=2,4,8,16      # seconds each try listens to the private output for our own tone
+
+
 def private_output(scope):
     """Make a silent private output the default for this recipe, and put the old default back.
 
@@ -220,16 +223,18 @@ def private_output(scope):
     if not server:raise RecipeBlocked('no PulseAudio socket on this desktop',issue=1364)
     sink=json.loads(made['stdout'])['systemSink']
     # Heard outside put.gd first, so a silent lab output can't look like a silent recording.
-    # The desktop's sound server may take some seconds before it carries anything to a new output (Fedora's real desktop, 2026-12-22).
+    # The desktop's sound server may take some seconds before it carries anything to a new output (Fedora's real desktop, 2026-12-22),
+    # and on a busy machine the tone itself starts late (Aurora, 2026-12-31): each try listens longer, half a minute in all.
     # Only our own tone is repeated here, before put.gd records anything: a recording without the sound is judged once.
-    for tries in range(1,4):
-        heard=ctx.shell(runtime+'python3 -c '+shlex.quote('import sys;sys.path.insert(0,sys.argv[1]);import virtual_mic;print(virtual_mic.heard_peak(*sys.argv[2:]))')
-                        +' '+' '.join(map(shlex.quote,(scope.root,sink,sink+'.monitor'))))
+    for tries,seconds in enumerate(HEARD_WITHIN,1):
+        heard=ctx.shell(runtime+'python3 -c '+shlex.quote('import sys;sys.path.insert(0,sys.argv[1]);import virtual_mic;print(virtual_mic.heard_peak(*sys.argv[2:4],int(sys.argv[4])))')
+                        +' '+' '.join(map(shlex.quote,(scope.root,sink,sink+'.monitor',str(seconds)))))
         if not heard['returncode'] and heard['stdout'].strip().isdigit() and int(heard['stdout'])>=500:
-            ctx.note('our own test sound was heard on the output, without put.gd, at try %d of 3'%tries)
+            ctx.note('our own test sound was heard on the output, without put.gd, at try %d of %d'%(tries,len(HEARD_WITHIN)))
             break
     else:
-        raise RecipeBlocked('the private sound output carries no sound here, in 3 tries: '+(heard['stdout'] or heard['stderr'] or '').strip()[-80:],issue=1364)
+        raise RecipeBlocked('the private sound output carries no sound here, listened to for %d s in %d tries: '%(sum(HEARD_WITHIN),tries)
+                            +(heard['stdout'] or heard['stderr'] or '').strip()[-80:],issue=1364)
     scope.restart({'PULSE_SERVER':'unix:'+server})
     tone=scope.root+'/tone.s16'
     grade(scope.ctx,'tone',tone,str(sum(TAKE[k] for k in ('before','pause','after'))+4),*map(str,TAKE['marker']))

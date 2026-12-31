@@ -107,6 +107,30 @@ class MapExportTests(unittest.TestCase):
             export([run], self.output)
         self.assertEqual((record / 'README.md').read_text(), 'changed')
 
+    def test_a_cleanup_that_failed_does_not_hide_what_the_check_saw(self):
+        for saw, exits in ('passed', 2), ('failed', 1):
+            for field, goes_out in ('cleanup_errors', True), ('unresolved_live_cleanup', False):
+                with self.subTest(saw=saw, field=field):
+                    run = self.run_folder(saw + field, result=saw, exit_code=exits)
+                    path = run / 'recipes/review.trim/receipt.json'
+                    receipt = json.loads(path.read_bytes())
+                    receipt['environment'][field] = ['the private folder is still there'] if goes_out else True
+                    path.write_text(json.dumps(receipt))
+                    collect.mark_terminal(path.parent, exits)
+                    if not goes_out:
+                        with self.assertRaises(automated.ResultError):
+                            export([run], self.output)
+                        continue
+                    doc = self.record([run])
+                    # A failure nobody has explained yet goes out as that fact alone.
+                    self.assertEqual(([row['result'] for row in doc['checks']], len(doc.get('unexplained', []))),
+                                     (['passed'], 0) if saw == 'passed' else ([], 1))
+                    self.assertNotIn('private folder', json.dumps(doc))
+                    shutil.rmtree(self.output)
+        # Without such an error the driver's other exit still refuses the pass.
+        with self.assertRaisesRegex(automated.ResultError, 'driver exit'):
+            export([self.run_folder('unexplained', exit_code=2)], self.output)
+
     def test_a_reset_of_the_graphics_chip_can_only_take_a_verdict_away(self):
         said = 'the graphics chip was reset at 2026-12-31 06:46Z (program: krfb); without that it would be failed: private'
         good = self.run_folder('good', age=100)

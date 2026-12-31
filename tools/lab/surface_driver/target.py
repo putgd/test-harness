@@ -396,6 +396,7 @@ class Target:
     _kwin_mouse = None
     _modifiers_pending = False
     _modifier_observer = None
+    CLEANUP_SECONDS = 20        # for put.gd's own processes to end and for the private folder to be at rest
 
     def __init__(self, *, run=None, host_profile=None, session_root=None, bin_dir=None, app_executable="putgd", placement=None):
         self.physical = PhysicalHost(json.loads(Path(host_profile).read_text())) if host_profile else None
@@ -1141,9 +1142,12 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         A step records a message there when its failure is the guest being unreachable (or the resident
         refusing to quit), because retiring the guest resolves it. Failures about anything else
         (the host-side probe, VNC, a refused cleanup the guest answered) are errors only.
+        ``cleanup_doubts`` lists those that take a pass away as well: put.gd did not end, the folder is not as the run left it,
+        or the look at both never came to its end.
         """
         errors=[]
         self.guest_local_cleanup=local=[]
+        self.cleanup_doubts=doubts=[]
         def record(message, guest_local):
             errors.append(message)
             if guest_local:
@@ -1183,15 +1187,17 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
                 if result['returncode']:
                     # The resident lives in the guest, so retiring the guest ends it.
                     record('resident quit was rejected; private session retained', True)
+                    doubts.append(errors[-1])
                 else:
                     self.started=False
             except RecipeBlocked as error:
                 record('resident quit transport unavailable; private session retained', only_unreachable(error))
+                doubts.append(errors[-1])
         if getattr(self, 'clipboard_pid', None) or getattr(self, '_clipboard_lease', None):
             try:
                 self.restore_clipboard()
             except RecipeBlocked as error:
-                record('previous clipboard restoration unavailable; private session retained', only_unreachable(error))
+                record('previous clipboard restoration unavailable; private session retained: '+str(error), only_unreachable(error))
         try:
             from .appimage import prepare
             prepare(self, cleanup=True)
@@ -1199,33 +1205,57 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             record('exact mirrored KWin entry cleanup refused; private session retained', only_unreachable(error))
         if getattr(self, '_created_root', False) and not errors and not self.started:
             # Never remove another session or recurse through a retained mount.
-            # Wait for the private process family, including fixture helpers.
+            # Wait for the private process family, including fixture helpers, and for the folder to be at rest:
+            # what is still being written there makes its removal fail, and is tried again until the time is up.
             code='''import json,os,shutil,stat,time
 from pathlib import Path
-root=Path(ROOT)
-for attempt in range(50):
- live=[]
+root=Path(ROOT);until=time.monotonic()+SECONDS
+mine,pid=set(),os.getpid()
+while pid:
+ mine.add(str(pid))
+ try:pid=int(Path('/proc/%d/stat'%pid).read_text().rpartition(')')[2].split()[1])
+ except OSError:break
+def running(name=''):
+ found=[]
  for proc in Path('/proc').glob('[0-9]*'):
+  if proc.name in mine:continue
   try:
    env=(proc/'environ').read_bytes().split(b'\\0')
-   if ('XDG_RUNTIME_DIR='+str(root/'runtime')).encode() in env and (proc/'comm').read_text().strip().startswith('putgd'):
-    live.append(proc.name)
+   comm=(proc/'comm').read_text().strip()
+   if ('XDG_RUNTIME_DIR='+str(root/'runtime')).encode() in env and comm.startswith(name):
+    found.append(comm)
   except OSError:pass
- if not live:break
+ return ', '.join(sorted(set(found)))
+def refused(why,code=4):
+ print(json.dumps(why));raise SystemExit(code)
+def inside(name):
+ # rmtree names a file by its whole path or by its last part alone. No other path is told.
+ path=Path(name or root)
+ return str(path.relative_to(root)) if path.is_absolute() and path.is_relative_to(root) else path.name
+def held():
+ for line in Path('/proc/self/mountinfo').read_text().splitlines():
+  mount=Path(line.split()[4].replace(chr(92)+'040',' '))
+  if mount==root or mount.is_relative_to(root):return 'mounted in it: '+str(mount.relative_to(root))
+while (live:=running('putgd')):
+ if time.monotonic()>until:refused('still running: '+live,5)
  time.sleep(.1)
-else:raise RuntimeError('private resident still running')
 info=root.lstat()
-assert root.resolve()==root and stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700
+if not(root.resolve()==root and stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700):refused('it is not the folder this run made',5)
 pending=sorted(p.name for p in root.glob('fx-*'))
 if pending:
  print(json.dumps(pending));raise SystemExit(3)
-for line in Path('/proc/self/mountinfo').read_text().splitlines():
- mount=Path(line.split()[4].replace(chr(92)+'040',' '))
- assert mount!=root and not mount.is_relative_to(root)
-shutil.rmtree(root)
-'''.replace('ROOT',repr(self.root))
+while True:
+ why=held()
+ if not why:
+  try:
+   shutil.rmtree(root);break
+  except OSError as error:
+   why=type(error).__name__+' at '+inside(error.filename)+'; its processes: '+(running() or 'none')
+ if time.monotonic()>until:refused(why)
+ time.sleep(.2)
+'''.replace('SECONDS',repr(self.CLEANUP_SECONDS)).replace('ROOT',repr(self.root))
             try:
-                result=self.execute("python3 - <<'SD_CLEANUP'\n"+code+'\nSD_CLEANUP\n',timeout=8)
+                result=self.execute("python3 - <<'SD_CLEANUP'\n"+code+'\nSD_CLEANUP\n',timeout=self.CLEANUP_SECONDS+10)
                 if result['returncode']==3:
                     # Fixture directories are still there. When each belongs to a scope whose cleanup
                     # failed only because the guest was unreachable (fixtures/base.py), they hold guest
@@ -1235,18 +1265,27 @@ shutil.rmtree(root)
                     except (TypeError,ValueError):
                         pending=set()
                     local_roots=getattr(self,'guest_local_roots',None)
-                    record('private session root cleanup refused',
+                    record('private session root cleanup refused: %d folders of its fixtures are left' % len(pending),
                            bool(pending) and isinstance(local_roots,set) and pending<=local_roots)
+                    doubts.append(errors[-1])
+                elif result['returncode'] in (4,5):
+                    errors.append('private session root cleanup refused: '+json.loads(result['stdout']))
+                    if result['returncode']==5:
+                        doubts.append(errors[-1])
                 elif result['returncode']:
-                    errors.append('private session root cleanup refused')
+                    from .fixtures.base import kind_of_error
+                    errors.append('private session root cleanup refused'+kind_of_error(result['stderr']))
+                    doubts.append(errors[-1])       # it never got to see that put.gd ended and that the folder is ours
                 else:
                     self._created_root=False
                     self._owns_root=False
                     self.private_cleanup = 'resident-log-and-state-root-removed'
             except RecipeBlocked as error:
                 record('private session root cleanup unavailable', only_unreachable(error))
+                doubts.append(errors[-1])
         # A fixture scope whose cleanup failed in a way retiring the guest would not resolve (a copy out of
         # the guest, say) keeps the guest even when the root was never checked because the guest was lost.
         if getattr(self, 'kept_fixture_roots', None) and getattr(self, '_created_root', False):
             errors.append('fixture cleanup incomplete; private session retained')
+            doubts.append(errors[-1])
         return errors
