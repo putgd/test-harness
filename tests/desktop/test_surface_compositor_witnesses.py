@@ -124,6 +124,17 @@ class HyprlandWitness(unittest.TestCase):
                 clock.sleep = lambda _: None
                 self.assertEqual(probe.hyprland_foreground(target, (10, 10))['ok'], ok)
 
+    def test_a_banner_is_named_when_the_window_below_gives_no_picture(self):
+        """NixOS, 2026-12-31: put.gd's first banners lay over its window, grim had no picture of one window there, and the check gave up
+        before the driver could clear them away."""
+        document = self.document([client('0xa1', 'put.gd', [0, 0], [600, 600])])
+        with patch.object(probe, 'hyprland_windows', return_value=document), patch.object(probe, 'owned', return_value=False), \
+             patch.object(probe.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout=b'', stderr=b'no such toplevel\n')):
+            result = probe.hyprland_foreground({'window_id': '0xa1', 'pid': 100}, (10, 10))
+        self.assertEqual((result['ok'], result['unverified']), (False, True))
+        self.assertTrue(result['obscuring_window_id'])
+        self.assertEqual(result['obscuring_window'], 'omarchy-bar (grim could not capture the toplevel: no such toplevel)')
+
     def test_the_empty_notification_layer_over_a_selector_is_not_in_the_way(self):
         layer = lambda address, name, pid: {'address': address, 'x': 0, 'y': 0, 'w': 1280, 'h': 800, 'namespace': name, 'pid': pid}
         selector, notices, other = layer('0xc1', 'putgd-region-selector', 100), layer('0xb3', 'omarchy-notifications', 7), layer('0xb4', 'wofi', 8)

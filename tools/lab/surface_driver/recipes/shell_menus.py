@@ -7,6 +7,7 @@ import time
 
 from tools.lab.surface_driver import marker, seen
 from tools.lab.surface_driver.api import recipe
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from tools.lab.surface_driver.target import input_release, qcodes
 from .breaks import other_clipboard, write_clipboard
 from .history import (_capture_settings, _dragged_back, _is_picture, _resize_point, _click_history_node, _command_control, _new_operation, _nodes, _open, _recent, _result, _settle,
@@ -425,7 +426,8 @@ def recovery_banner(ctx):
 def _commands(ctx):
     """The command buttons in the header: name -> [x, y, width, height]."""
     buttons = _nodes(ctx, objectName='captureActionButton')
-    if not buttons and ctx.profile['at_spi'].get('object_names') is False:       # Mint: by the names a person hears
+    # Mint and Ubuntu 24.04: by the names a person hears
+    if not buttons and (ctx.profile['at_spi'].get('object_names') is False or allow_missing_object_names(ctx)):
         controls = _command_control('region'), EDIT, _command_control('record'), COPY, _command_control('clipboard'), {'name': 'Make an album'}
         buttons = [node for control in controls for node in _nodes(ctx, **control)]
     return {node['name']: node['rect'] for node in buttons if node.get('rect')}

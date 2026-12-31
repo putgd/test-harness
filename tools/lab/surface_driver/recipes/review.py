@@ -18,7 +18,7 @@ import time
 from pathlib import PurePosixPath
 
 from tools.lab.surface_driver import review_input
-from tools.lab.surface_driver.api import RecipeFailed, beside_the_failure
+from tools.lab.surface_driver.api import RecipeFailed, Stopped, beside_the_failure
 from tools.lab.surface_driver.clips import RATE, Picture
 from tools.lab.surface_driver.fixtures.recordings import grade, on_disk, recording, take
 from tools.lab.surface_driver.profiles import allow_missing_object_names
@@ -2244,14 +2244,29 @@ def window_close(ctx):
             said = ctx.call('recording.raise', {'id': rid})
             back = lambda **options: ctx.wait(lambda: _on_screen_again(ctx), 'it can be brought back', **options)
             try:
-                back(**({'timeout': 5} if ctx.desktop.startswith('debian-kde') else {}))
+                back(**({'timeout': 5} if ctx.desktop.startswith('debian-kde') or ctx.desktop == 'kubuntu-kde-x11' else {}))
+            except Stopped:
+                raise
             except RecipeFailed:
-                if not ctx.desktop.startswith('debian-kde'):
+                if ctx.desktop == 'kubuntu-kde-x11':
+                    # KWin turns down any program that asks by itself. A person presses the shortcut for Record screen, and KWin is told so.
+                    ctx.note('the desktop kept the window minimized when put.gd asked for it by itself; put.gd said ' + json.dumps(said)[:200])
+                    from tools.lab.surface_driver.recipes import menu_shortcut, tray
+                    ctx._fixture_manager.scope.patch({'actions': {'record': {'shortcut': tray.CHORDS['record']}}})
+                    menu_shortcut.needs_shortcut(ctx, 'record')
+                    menu_shortcut._press(ctx, 'record')
+                    back()
+                    ctx.note('the shortcut for Record screen brought it back')
+                elif not ctx.desktop.startswith('debian-kde'):
+                    with beside_the_failure(ctx, 'what the desktop did with the window'):
+                        ctx.note('put.gd said ' + json.dumps(said)[:200] + '; the desktop lists ' + json.dumps(
+                            [w.get('states') for w in ctx.windows({'title': '^Review recording', 'include_hidden': True})])[:300])
                     raise
-                # Seen on Plasma 6.3 (2026-12-23), and not on Kubuntu's newer one. A person clicks on it in the bar.
-                ctx.note('the desktop kept the window minimized when put.gd asked for it; put.gd said ' + json.dumps(said)[:300])
-                ctx._guard(window='review', geometry=box, raise_window=True)
-                back()
+                else:
+                    # Seen on Plasma 6.3 (2026-12-23), and not on Kubuntu's newer one. A person clicks on it in the bar.
+                    ctx.note('the desktop kept the window minimized when put.gd asked for it; put.gd said ' + json.dumps(said)[:300])
+                    ctx._guard(window='review', geometry=box, raise_window=True)
+                    back()
     _tell(ctx)
 
 

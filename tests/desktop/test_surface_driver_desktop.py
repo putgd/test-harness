@@ -207,6 +207,10 @@ class NeonAppSelectors(unittest.TestCase):
         self.assertNotIn('verify_pointer', self.ctx.profile['windows']['settings'])
         self.assertFalse({'mcp_python', 'mcp_helper'} & self.ctx.profile.keys())
 
+    def test_the_editors_own_windows_have_the_titles_put_gd_gives_them(self):
+        for name, title in (('editorColour', 'Custom color — put.gd'), ('editorDiscard', 'Discard edits — put.gd')):
+            self.assertRegex(title, self.ctx._window_query(name)['title'])
+
     def test_about_and_diagnostics_titles_match_their_accessible_names(self):
         for name in ('about', 'diagnostics'):
             query = self.ctx._window_query(name)

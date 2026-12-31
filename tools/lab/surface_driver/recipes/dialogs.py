@@ -16,6 +16,7 @@ import glob
 import json
 import re
 import shlex
+import time
 from pathlib import PurePosixPath
 from urllib.parse import quote
 from uuid import uuid4
@@ -84,6 +85,39 @@ def _frame(ctx, label, backend, mode=None):
     ctx.frame(label, window='putgdFileDialog' if reference else None, reference=reference)
 
 
+def _chooser_seen(ctx, title, portal=None):
+    """Notes how the desktop lists its file window: whether it has the keyboard, and what screen readers are told of it.
+    PORTAL: the question that got no answer on X11. Asked once more, it says what is missing."""
+    keep = lambda rows, *keys: [{key: row.get(key) for key in keys} for row in rows][:6]
+    windows = ctx.windows({'title': '^' + re.escape(title) + '$', 'owned': False})
+    ctx.note('file window as the desktop lists it: ' + json.dumps(keep(windows, 'pid', 'window_id', 'states')))
+    if portal:
+        with beside_the_failure(ctx, 'what is missing'):
+            ctx.windows({**portal, 'x11_portal': dict(portal['x11_portal'], why=True)})
+        return
+    nodes = ctx.accessible({'name': title, 'owned': False})
+    ctx.note('and as screen readers get it: ' + json.dumps(keep(nodes, 'role', 'pid', 'rect', 'visible', 'showing')))
+
+
+def _take_the_keyboard(ctx, spec):
+    """Budgie 10.9 on X11 opens the desktop's file window in front of its program but leaves the keyboard with the program, for any
+    program: three of three times for one that isn't put.gd (2026-12-31). A person clicks on the file window first, here in the middle of
+    the bar along its bottom, where nothing is. X11 counts GTK's shadow, some 30 pixels, as part of the window.
+    A click also raises a window, so there is none unless the one of this request lies in full view in front of its program."""
+    unfocused = dict(spec, x11_portal=dict(spec['x11_portal'], unfocused=True))
+    try:
+        ctx.wait(lambda: ctx.windows(spec) or ctx.windows(unfocused), "the desktop's file window opens")
+    except Stopped:
+        raise
+    except RecipeFailed:
+        return      # the look that follows says what is missing
+    time.sleep(2)
+    windows = ctx.windows(unfocused)
+    if windows:
+        ctx.note('the desktop left the keyboard with put.gd: a click on its file window')
+        ctx.click_drawn(*windows[0]['click'], 0, lambda image: ctx.windows(unfocused) == windows)
+
+
 def _ready(ctx, inspect, backend, mode):
     state = ctx.wait(lambda: (s if s.get('open') and s.get('backend') else None)
                      if (s := inspect()) else None, 'chooser prepared', timeout=12)
@@ -100,12 +134,15 @@ def _ready(ctx, inspect, backend, mode):
         spec = {'title': '^' + re.escape(state['title']) + '$', 'owned': False}
         if ctx.profile.get('session') == 'x11' and ctx.host == 'container':
             service = {('kubuntu-kde-x11', 'dialogs.portal_portal'): 'kde',
+                       ('kubuntu-kde-x11', 'dialogs.diagnostics_folder_portal'): 'kde',
                        ('ubuntu-budgie-x11', 'dialogs.editor_save_copy_portal'): 'gtk'}.get((ctx.desktop, ctx.recipe.name))
             if service:
                 parent = re.fullmatch(r'x11:([0-9a-fA-F]+)', state.get('parentWindow') or '')
                 if not parent or not int(parent[1], 16):
                     ctx.blocked('The portal request has no X11 parent window')
                 spec['x11_portal'] = dict(service=service, parent=str(int(parent[1], 16)), title=state['title'])
+                if service == 'gtk':
+                    _take_the_keyboard(ctx, spec)
 
         def drawn():
             current = inspect()
@@ -130,8 +167,14 @@ def _ready(ctx, inspect, backend, mode):
             # KDE's folder chooser is listed twice: the window, and Qt's own empty one that is never on screen.
             top = [node for node in top if node.get('rect')] or top
             return top if len(top) == 1 else None
-        top = ctx.wait(drawn, 'desktop chooser top-level is accessible and drawn' +
-                       (' with verified X11 ownership, stacking and focus' if 'x11_portal' in spec else ''))
+        try:
+            top = ctx.wait(drawn, 'desktop chooser top-level is accessible and drawn' +
+                           (' with verified X11 ownership, stacking and focus' if 'x11_portal' in spec else ''))
+        except RecipeFailed as error:
+            if not isinstance(error, Stopped):
+                with beside_the_failure(ctx, 'what the desktop has of its file window'):
+                    _chooser_seen(ctx, state['title'], spec if 'x11_portal' in spec else None)
+            raise
         # Desktop-owned portal windows are outside the private app family.
         # Bind the input guard to the observed chooser title and process, never
         # the obscured Settings/History owner behind the modal window.
@@ -362,13 +405,16 @@ def _input(ctx, backend, path, mode, inspect, *, paste=True):
     if accept_keys and inspect()['open']:
         try:
             ctx.keys(*accept_keys)
-        except RecipeBlocked as error:
+        except Stopped:
+            raise
+        except (RecipeBlocked, DriverFailed) as error:
             # Return can accept an already completed folder path. If the
             # chooser closes between inspect and the next guarded key, no
             # second key is needed. Reconcile only the exact completed choice.
             state = inspect()
             last = state.get('last') or {}
-            if not (error.reason.startswith('geometry:') and not state['open'] and
+            gone = str(error).startswith(('geometry:', "input target 'portalFileDialog' is obscured by"))     # by the window behind it
+            if not (gone and not state['open'] and
                     last.get('status') == 'chosen' and last.get('backend') == backend and
                     _same_path(last.get('path'), path, mode)):
                 raise

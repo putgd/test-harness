@@ -148,7 +148,7 @@ class OmarchyReplacementMenu(unittest.TestCase):
                 return result
             raise RecipeFailed(words)
         capture = mock.Mock(return_value=self.bare)
-        ctx = SimpleNamespace(profile={'tray': {'pixels': {'reveal': reveal}}}, _tray_by_pixels=True, click_drawn=mock.Mock(),
+        ctx = SimpleNamespace(profile={'tray': {'pixels': {'reveal': reveal}}}, _tray_by_pixels=True, click_drawn=mock.Mock(), note=mock.Mock(),
                               environment={'desktop': 'omarchy-hyprland-wayland'}, target=SimpleNamespace(capture_image=capture),
                               wait=wait, blocked=mock.Mock(side_effect=RecipeBlocked('ambiguous')),
                               call=lambda method: {'diagnostics': {'trayMenu': {'rows': [{'label': '3 seconds', 'enabled': True}]}}})
@@ -204,6 +204,37 @@ class OmarchyReplacementMenu(unittest.TestCase):
         self.card.paste('white', (433, 122, 439, 130))
         row = tray._node(ctx, '3 seconds', 'menu item')
         self.assertEqual(row['rect'], [433, 122, 58, 8])
+
+    def test_a_solid_part_that_ends_above_the_last_rows_still_recovers_the_full_card(self):
+        # Bright controls of put.gd's header lie behind the upper rows only (2026-12-31).
+        ctx = self.opened()
+        self.card.paste((80, 80, 90), (396, 32, 626, 104))
+        self.card.paste('white', (433, 122, 439, 130))
+        self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
+        self.assertEqual(ctx._tray_drawn.find('3 seconds')[1]['rect'], [433, 122, 58, 8])
+
+    def test_a_window_that_draws_its_outline_anew_beside_the_card_does_not_count(self):
+        # The window behind lost the focus to the menu, and its outline ran into the card's (2026-12-31).
+        ctx = self.opened()
+        self.card.paste((80, 80, 90), (396, 32, 626, 104))
+        self.card.paste('white', (433, 122, 439, 130))
+        self.card.paste('white', (200, 26, 640, 28))
+        menu = ctx._tray_drawn
+        self.assertNotEqual(menu.replacement_box(self.card)[:2], menu.place[:2])
+        self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
+
+    def test_the_same_with_nothing_solid_behind_the_card(self):
+        # "Other captures" over dark Settings, 2026-12-31: only its outline and words differ from the page.
+        ctx = self.opened()
+        self.card.paste('white', (200, 26, 640, 28))
+        menu = ctx._tray_drawn
+        self.assertNotEqual(menu.replacement_box(self.card)[:2], menu.place[:2])
+        self.assertEqual(menu.find('3 seconds')[1]['rect'], [433, 122, 58, 8])
+        left, top, right, bottom = menu.place
+        for place in (404, top, right, bottom), (left, 36, right, bottom), (left, top, 616, bottom), (left, top, right, 212):
+            menu.place = place
+            with self.subTest(place=place), self.assertRaisesRegex(RecipeFailed, 'the menu is drawn'):
+                menu._lines()
 
     def test_dismiss_drawn_menu_closes_omarchy_card_even_with_tooltip_overlap(self):
         from PIL import Image
@@ -511,6 +542,27 @@ class TheNextBannerComes(unittest.TestCase):
         self.assertEqual(looks('plasmashell*', 2), [])
         with self.assertRaisesRegex(RecipeFailed, 'the banner "Upload complete" leaves the screen'):
             looks('gnome-shell*', 9)
+
+
+class TheIconOfAFailedCapture(unittest.TestCase):
+    """menu_shortcut.closes_tray_menu on Fedora Budgie, 2026-12-31: put.gd shows its failure mark for eight seconds."""
+
+    def test_the_menu_is_looked_for_at_the_icon_that_stays(self):
+        def item(sha, title):
+            return [{'icon_pixmaps': [{'width': 24, 'height': 24, 'sha256': sha}], 'tooltip': {'title': title}}]
+        failed, idle = item('mark', 'Last action failed'), item('tree', 'put.gd - Happy Holidays!')
+
+        def read(*rows, busy=True):
+            rows = list(rows)
+            ctx = SimpleNamespace(tray=lambda pixels: rows.pop(0) if len(rows) > 1 else rows[0], note=lambda text: None,
+                                  call=lambda method: {'diagnostics': {}}, blocked=mock.Mock(side_effect=RecipeBlocked('busy')))
+            with mock.patch.object(tray, '_glyphs_of', side_effect=lambda ctx, item: item['icon_pixmaps'][0]['sha256']), mock.patch('time.sleep') as slept:
+                return tray._published_glyphs(ctx, busy)[0], slept.call_count
+        self.assertEqual(read(failed, failed, failed, idle), ('tree', 4))
+        self.assertEqual(read(idle), ('tree', 1))
+        self.assertEqual(read(failed), ('mark', 11), 'one that never goes is looked for as it is')
+        with self.assertRaises(RecipeBlocked):
+            read(failed, busy=False)
 
 
 class WhichWindow(unittest.TestCase):

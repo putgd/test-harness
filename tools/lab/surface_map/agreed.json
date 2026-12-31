@@ -43392,5 +43392,117 @@
   "desktop": "omarchy-hyprland-wayland",
   "notHere": "Omarchy makes its keyring without a password by default, so nothing asks for one at login.",
   "by": "the agent that wrote the check, from a look in a fresh Omarchy guest, with the Sr Manager's yes, 2026-12-24"
+ },
+ {
+  "recipe": "editor.custom_colour",
+  "desktop": "neon-kde-wayland",
+  "build": "v26.1225.11794-nightly",
+  "at": "2026-12-26T03:30:48Z",
+  "ours": "The check didn't know the name of put.gd's colour window on Neon, so there it could never pass. A picture of 2026-12-31 shows that window open.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "editor.custom_colour",
+  "desktop": "neon-kde-wayland",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:26:50Z",
+  "ours": "The check didn't know the name of put.gd's colour window on Neon, so there it could never pass. A picture of 2026-12-31 shows that window open.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "notices.image_copied",
+  "desktop": "nixos-hyprland-wayland",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:40:30Z",
+  "ours": "The notification had the right size, 960 × 540. The check read 966 off the screen.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "tray.shortcut_suffix",
+  "desktop": "omarchy-hyprland-wayland",
+  "build": "v26.1225.11794-nightly",
+  "at": "2026-12-26T03:27:40Z",
+  "ours": "Omarchy's bar never reads the hotkeys a program gives its tray menu, so its menu shows none for any program. The check looked for them, and on this desktop it could never pass.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "tray.shortcut_suffix",
+  "desktop": "omarchy-hyprland-wayland",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:38:05Z",
+  "ours": "Omarchy's bar never reads the hotkeys a program gives its tray menu, so its menu shows none for any program. The check looked for them, and on this desktop it could never pass.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "editor.pixelate",
+  "desktop": "ubuntu-budgie-x11",
+  "build": "v26.1229.12315-nightly",
+  "at": "2026-12-29T19:42:47Z",
+  "ours": "The check clicked on a button called Blur, and there are two of them. It was never told which one is the style on this desktop, so there it could never pass. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "history.search",
+  "desktop": "ubuntu-budgie-x11",
+  "build": "v26.1226.11860-nightly",
+  "at": "2026-12-26T19:25:25Z",
+  "ours": "The check looked for the count of files by a name inside the program that Qt on Ubuntu 24.04 doesn't give out, so there it could never pass. A picture of 2026-12-31 shows the right count. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "history.search",
+  "desktop": "ubuntu-budgie-x11",
+  "build": "v26.1229.12315-nightly",
+  "at": "2026-12-29T19:40:46Z",
+  "ours": "The check looked for the count of files by a name inside the program that Qt on Ubuntu 24.04 doesn't give out, so there it could never pass. A picture of 2026-12-31 shows the right count. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "shell_menus.narrow_labels",
+  "desktop": "ubuntu-budgie-x11",
+  "build": "v26.1225.11794-nightly",
+  "at": "2026-12-26T03:25:56Z",
+  "ours": "The check looked for the buttons of the header by names inside the program that Qt on Ubuntu 24.04 doesn't give out, so there it could never pass. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "shell_menus.narrow_labels",
+  "desktop": "ubuntu-budgie-x11",
+  "build": "v26.1226.11860-nightly",
+  "at": "2026-12-26T19:53:08Z",
+  "ours": "The check looked for the buttons of the header by names inside the program that Qt on Ubuntu 24.04 doesn't give out, so there it could never pass. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "dialogs.diagnostics_folder_portal",
+  "desktop": "kubuntu-kde-x11",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:28:38Z",
+  "ours": "The folder window was open. KDE lists an empty second window beside it, and the check took that one for the folder window. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "dialogs.portal_portal",
+  "desktop": "kubuntu-kde-x11",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:28:59Z",
+  "ours": "The file window was open. KDE lists an empty second window beside it, and the check took that one for the file window. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "tray.idle",
+  "desktop": "ubuntu-gnome-x11",
+  "build": "v26.1226.11860-nightly",
+  "at": "2026-12-26T18:39:38Z",
+  "ours": "The test desktop lacks librsvg2-common, so its top bar can't draw symbolic icons and shows coloured ones. The check looks at the bar, and there it could never pass. put.gd's icon is right.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "tray_rows.capture_delay",
+  "desktop": "omarchy-hyprland-wayland",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:41:05Z",
+  "ours": "The submenu was drawn in full, with 3 seconds, 5 seconds and 10 seconds. The check read only its upper rows. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
  }
 ]

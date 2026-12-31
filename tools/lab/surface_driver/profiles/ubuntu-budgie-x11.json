@@ -26,6 +26,12 @@
   "settings": {
     "clipboard_write_command": "xclip -selection clipboard"
   },
+  "live_controls": {
+    "blurStyleBlur": {
+      "name": "Blur style: blur",
+      "role": "check box"
+    }
+  },
   "dialogs": {
     "backends": {
       "portal": {

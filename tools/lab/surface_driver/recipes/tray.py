@@ -158,7 +158,15 @@ def _node(ctx, name, role=None, timeout=10):
                                or (role == 'menu item' and _profile(ctx).get('panel_witness') == 'gnome-x11')):
             ctx.blocked('Desktop selector needs ownership/notification scoping: %s at %s' % (name, json.dumps(places)), 670)
         return found[0] if found else None
-    return ctx.wait(find, 'visible desktop node: ' + name, timeout=timeout)
+    try:
+        return ctx.wait(find, 'visible desktop node: ' + name, timeout=timeout)
+    except Stopped:
+        raise
+    except RecipeFailed:
+        if role == 'menu item' and getattr(ctx, '_tray_drawn', None):
+            with beside_the_failure(ctx, 'what the menu reads', seconds=15):
+                ctx.note('the menu reads: ' + ' | '.join(line['text'] for line in ctx._tray_drawn._lines()[1]))
+        raise
 
 
 def _point(ctx, node):
@@ -276,13 +284,13 @@ def _icon_rows(ctx, selector):
     found = ctx.accessible(selector)
     tier1 = ctx.recipe.name.startswith('outcomes')
     # Debian's Plasma has an invisible label of that name besides the button that is drawn (2026-12-22).
-    there = (lambda nodes: nodes) if tier1 else _drawn_nodes
+    there = (lambda nodes: nodes) if tier1 and not _plasma(ctx) else _drawn_nodes
     if not there(found) and selector.get('role') == 'label':
         button = {**selector, 'role': 'button', 'objectName': ''}
         if there(buttons := ctx.accessible(button)):
             selector.update(button)     # clicks and the wheel look for it by the same words
             found = buttons
-    if not there(found) and not tier1:
+    if not there(found) and (not tier1 or _plasma(ctx)):
         # In some weeks put.gd's title is a greeting while it is idle ("put.gd - Happy Holidays!"), and a desktop may give that as the name.
         roles = ('menu',) if selector.get('role') == 'menu' else ('label', 'button')
         candidates = ({item.get('title') for item in ctx.tray()} | {'put.gd'})
@@ -348,7 +356,8 @@ def _icon_node(ctx, timeout=10):
         return None
 
 
-TRAY_TITLES = ('Capturing', 'Processing', 'Uploading', 'Upload complete', 'Saved', 'Last action failed')
+FAILED_TITLE = 'Last action failed'
+TRAY_TITLES = ('Capturing', 'Processing', 'Uploading', 'Upload complete', 'Saved', FAILED_TITLE)
 
 
 def _glyphs_of(ctx, item):
@@ -382,8 +391,13 @@ def _published_glyphs(ctx, busy=False):
     first = read()
     time.sleep(1.5)
     item = read()
-    for _ in range(10 if busy else 0):      # how the last capture went shows for a moment
-        if [p['sha256'] for p in item['icon_pixmaps']] == [p['sha256'] for p in first['icon_pixmaps']]:
+    def passing():
+        # How the last capture went shows for a moment. The mark of a failed one stays long enough to be read twice the same,
+        # and is gone when the bar is searched for it (Fedora Budgie, 2026-12-31).
+        return ([p['sha256'] for p in item['icon_pixmaps']] != [p['sha256'] for p in first['icon_pixmaps']]
+                or item.get('tooltip', {}).get('title', '').startswith(FAILED_TITLE))
+    for _ in range(10 if busy else 0):
+        if not passing():
             break
         first = item
         time.sleep(1.5)
@@ -591,12 +605,30 @@ def _look(ctx, box, label=None):
     return look
 
 
-def _menu_activity(ctx):
-    """put.gd's record of what the tray host asked of its menu (ui.snapshot diagnostics.trayMenu)."""
+def _menu_activity(ctx, unkept=False):
+    """put.gd's record of what the tray host asked of its menu (ui.snapshot diagnostics.trayMenu).
+    UNKEPT: None where Qt's own tray icon keeps no such record (Kubuntu on X11)."""
     menu = ctx.call('ui.snapshot')['diagnostics'].get('trayMenu')
+    if unkept and isinstance(menu, dict) and menu.get('native') is False:
+        return None
     if not isinstance(menu, dict) or not isinstance(menu.get('rows'), list):
         ctx.blocked('the resident reports no tray menu activity (diagnostics.trayMenu); this build predates it', 670)
     return menu
+
+
+SUBMENUS = ('Other captures', 'Edit image', 'Copy from region', 'Files & albums')     # the rows that open one
+
+
+def _served_rows(ctx):
+    """The rows put.gd told the desktop about, submenus' rows included, or None where no record of them is kept."""
+    menu = _menu_activity(ctx, unkept=True)
+    if menu is None:
+        return None
+    def every(rows):
+        for row in rows:
+            yield row
+            yield from every(row.get('children', []))
+    return list(every(menu['rows']))
 
 
 def _asked(menu):
@@ -1122,10 +1154,6 @@ def _rows_by_pixels(ctx, name):
         """The beginning of a long row that Omarchy's card ends with …, or None. Without that mark it is another, shorter row."""
         start = re.sub(r'[^a-z0-9]+$', '', plain(line))
         return start if line['text'].rstrip().endswith(('…', '.')) and 12 <= len(start) < len(wanted) and wanted.startswith(start) else None
-    def served(rows):
-        for row in rows:
-            yield row
-            yield from served(row.get('children', []))
     for wheel in (0, -10, 10) if (_profile(ctx).get('pixels') or {}).get('scroll_menu') else (0,):
         box = menu.box()
         if wheel and box:       # Omarchy's card shows part of a long menu
@@ -1141,7 +1169,8 @@ def _rows_by_pixels(ctx, name):
         if found:
             break
     # What put.gd told the desktop about the row: a greyed row can't be read off its pixels for certain, nor every mark in its words.
-    told = [row for row in served(_menu_activity(ctx)['rows'] if found else ()) if row.get('visible', True) and (
+    record = _served_rows(ctx) if found else []
+    told = [row for row in record or [] if row.get('visible', True) and (
         tray_pixels.normal(row.get('label', '')).startswith(wanted) if name.endswith('*') else tray_pixels.normal(row.get('label', '')) == wanted)]
     rows = []
     for line in found:
@@ -1154,7 +1183,7 @@ def _rows_by_pixels(ctx, name):
         enabled = {row.get('enabled') for row in same}
         rows.append({'name': same[0]['label'] if name.endswith('*') and len(same) == 1 else line['text'] if name.endswith('*') else name,
                      'role': 'menu item', 'rect': line['rect'], 'by_pixels': True,
-                     'submenu': any(row.get('children') for row in same), **({'enabled': enabled.pop()} if len(enabled) == 1 else {})})
+                     'submenu': any(row.get('children') for row in same) or record is None and name in SUBMENUS, **({'enabled': enabled.pop()} if len(enabled) == 1 else {})})
     return rows
 
 
@@ -1722,11 +1751,7 @@ def _submenu_row(ctx, name, rects, plain):
 
 def _told_enabled(ctx, fits):
     """{'enabled': ...} as put.gd told the desktop for the row whose words FIT, or {} if no row does or they differ."""
-    def served(rows):
-        for row in rows:
-            yield row
-            yield from served(row.get('children', []))
-    enabled = {row.get('enabled') for row in served(_menu_activity(ctx)['rows']) if row.get('visible', True) and fits(row.get('label', ''))}
+    enabled = {row.get('enabled') for row in _served_rows(ctx) or [] if row.get('visible', True) and fits(row.get('label', ''))}
     return {'enabled': enabled.pop()} if len(enabled) == 1 else {}
 
 
@@ -3308,8 +3333,9 @@ def recording_stopped(ctx):
         recording = recordings.started(scope, scene, watched=_windowed_stop_pattern(ctx, scene))
     else:
         recording = recordings.started(scope, scene)
-    if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl':
+    if (ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl' or not windowed and ctx.profile.get('notification_server') == 'gnome-shell':
         # Hyprland gives the review the place of a full-screen window that it covers, and a full-screen window covers the banners.
+        # GNOME holds banners back for as long as there is one, even behind the review (Ubuntu, 2026-12-31).
         scene.command('small')
     ctx.wait(lambda: ctx.call('recording.inspect', {'id': recording})['state'] == 'reviewing', 'the recording stops at the limit', timeout=75)
     notice = _notice(ctx, 'Recording stopped', body='Largest file')
@@ -3745,6 +3771,9 @@ def shortcut_suffix(ctx):
         in_turn.look(ctx, lambda: hotkeys({action: 'Ctrl+Shift+F%d' % n for n, action in enumerate(CHORDS, 2)}), shown,
                      lambda: hotkeys(CHORDS), shows=words)
     in_turn.end(ctx)
+# suite.py asks. Omarchy's bar (Quickshell) never reads the hotkeys of any program's tray menu, so there it can only stop (2026-12-31).
+# agreed.json has the reason for the map.
+shortcut_suffix.made_for = lambda desktop, having: not desktop.startswith('omarchy')
 
 
 BIG = 60 * 1024 * 1024       # above 64 MiB put.gd sends it in parts
@@ -3790,7 +3819,15 @@ def uploading_icon(ctx):
     ctx.expect(levels[1] > levels[0], 'the green climbs')
     ctx.call('operation.cancel', {'id': ctx._tray_uploads[0]})
     box = _moved(ctx, box)
-    ctx.wait(lambda: _look(ctx, box).share('plain') > .95, 'the icon is plain again after the upload', timeout=15)
+    try:
+        ctx.wait(lambda: _look(ctx, box).share('plain') > .95, 'the icon is plain again after the upload', timeout=15)
+    except RecipeFailed as error:
+        if not isinstance(error, Stopped):
+            with beside_the_failure(ctx, 'what became of the upload'):
+                op = ctx.call('operation.inspect', {'id': ctx._tray_uploads[0]})
+                ctx.note('the cancelled upload is %s; its parts: %s; the icon: %s' % (op.get('state'), json.dumps(
+                    [[i.get('uploadStatus'), i.get('uploadProgress')] for i in op.get('items', [])]), json.dumps(_look(ctx, box).colours())))
+        raise
     _look(ctx, box, 'after')
     _frame(ctx, 'after')
 
@@ -4306,6 +4343,16 @@ def _ocr_notice(ctx, notice, area):
     return ' '.join(notice['summary'].split()) in text
 
 
+BUDGIE_MENU_GUIDANCE = 'Close the open menu, then try again.'
+
+
+def _budgie_menu_guidance_drawn(ctx):
+    # Budgie's accessibility label contains the entire body even if the banner clips it.
+    area = {'anchor': 'top-right', 'width': 410, 'height': 200}
+    ctx.wait(lambda: 'close the open menu, then try again' in _ocr_area(ctx, area).casefold(),
+             'the complete close-and-retry instruction is visible', timeout=8)
+
+
 def _ocr_area(ctx, area, wanted=()):
     """What stands in the screen's notification area (head 0), as one line."""
     import base64
@@ -4764,6 +4811,22 @@ def _over_grabbed_menu(ctx):
                 ctx.call('operation.cancel', {'id': operation['id']})
         ctx._fixture_manager.scope.defer('the selector', cancelled, priority=600)
         ctx.break_here()
+        if ctx.desktop == 'fedora-budgie-wayland':
+            failed = _settled(ctx, operation)
+            ctx.expect(failed['state'] == 'failed' and failed['error']['code'] == 'region_input_held',
+                       'the popup held focus, and put.gd stopped waiting for a selection')
+            notice = ctx.wait(lambda: next((n for n in ctx.notifications()
+                                            if n.get('body') == failed['error']['message']), None),
+                              'the banner explains how to retry', timeout=10)
+            _drawn_notice(ctx, notice)
+            _budgie_menu_guidance_drawn(ctx)
+            _frame(ctx, 'blocked-selector')
+            ctx.keys('Esc')
+            ctx.wait(lambda: not menu.rows(), 'Escape closes the other program’s menu')
+            previous = {o['id'] for o in _recent(ctx)}
+            ctx.keys(CHORDS['region'])
+            operation = _new_operation(ctx, previous, 'region')
+            ctx._tray = operation['id'], [], False
         ctx.wait(lambda: _recent_state(ctx, operation['id']) not in TERMINAL and _selector(ctx),
                  'the selector is on the screen', timeout=8)
         _frame(ctx, 'after')
