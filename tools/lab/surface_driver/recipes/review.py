@@ -2247,6 +2247,9 @@ def window_close(ctx):
                 back(**({'timeout': 5} if ctx.desktop.startswith('debian-kde') else {}))
             except RecipeFailed:
                 if not ctx.desktop.startswith('debian-kde'):
+                    with beside_the_failure(ctx, 'what the desktop did with the window'):
+                        ctx.note('put.gd said ' + json.dumps(said)[:200] + '; the desktop lists ' + json.dumps(
+                            [w.get('states') for w in ctx.windows({'title': '^Review recording', 'include_hidden': True})])[:300])
                     raise
                 # Seen on Plasma 6.3 (2026-12-23), and not on Kubuntu's newer one. A person clicks on it in the bar.
                 ctx.note('the desktop kept the window minimized when put.gd asked for it; put.gd said ' + json.dumps(said)[:300])

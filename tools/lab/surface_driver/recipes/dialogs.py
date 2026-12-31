@@ -84,6 +84,15 @@ def _frame(ctx, label, backend, mode=None):
     ctx.frame(label, window='putgdFileDialog' if reference else None, reference=reference)
 
 
+def _chooser_seen(ctx, title):
+    """Notes how the desktop lists its file window: whether it has the keyboard, and what screen readers are told of it."""
+    keep = lambda rows, *keys: [{key: row.get(key) for key in keys} for row in rows][:6]
+    windows = ctx.windows({'title': '^' + re.escape(title) + '$', 'owned': False})
+    ctx.note('file window as the desktop lists it: ' + json.dumps(keep(windows, 'pid', 'window_id', 'states')))
+    nodes = ctx.accessible({'name': title, 'owned': False})
+    ctx.note('and as screen readers get it: ' + json.dumps(keep(nodes, 'role', 'pid', 'rect', 'visible', 'showing')))
+
+
 def _ready(ctx, inspect, backend, mode):
     state = ctx.wait(lambda: (s if s.get('open') and s.get('backend') else None)
                      if (s := inspect()) else None, 'chooser prepared', timeout=12)
@@ -131,8 +140,14 @@ def _ready(ctx, inspect, backend, mode):
             # KDE's folder chooser is listed twice: the window, and Qt's own empty one that is never on screen.
             top = [node for node in top if node.get('rect')] or top
             return top if len(top) == 1 else None
-        top = ctx.wait(drawn, 'desktop chooser top-level is accessible and drawn' +
-                       (' with verified X11 ownership, stacking and focus' if 'x11_portal' in spec else ''))
+        try:
+            top = ctx.wait(drawn, 'desktop chooser top-level is accessible and drawn' +
+                           (' with verified X11 ownership, stacking and focus' if 'x11_portal' in spec else ''))
+        except RecipeFailed as error:
+            if not isinstance(error, Stopped):
+                with beside_the_failure(ctx, 'what the desktop has of its file window'):
+                    _chooser_seen(ctx, state['title'])
+            raise
         # Desktop-owned portal windows are outside the private app family.
         # Bind the input guard to the observed chooser title and process, never
         # the obscured Settings/History owner behind the modal window.

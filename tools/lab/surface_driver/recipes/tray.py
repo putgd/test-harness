@@ -276,7 +276,7 @@ def _icon_rows(ctx, selector):
     found = ctx.accessible(selector)
     tier1 = ctx.recipe.name.startswith('outcomes')
     # Debian's Plasma has an invisible label of that name besides the button that is drawn (2026-12-22).
-    there = (lambda nodes: nodes) if tier1 else _drawn_nodes
+    there = (lambda nodes: nodes) if tier1 and not _plasma(ctx) else _drawn_nodes
     if not there(found) and selector.get('role') == 'label':
         button = {**selector, 'role': 'button', 'objectName': ''}
         if there(buttons := ctx.accessible(button)):
