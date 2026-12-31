@@ -752,3 +752,84 @@ def tray_menu_status(ctx):
         ctx.expect(_inspect(ctx, rid)['state'] == 'reviewing', 'the recording is still there to review')
         ctx.frame('after')
     _tell(ctx)
+
+
+SHARP = 'the clip shows what was on the screen, as sharp as it was'
+FULL_SIZE = "the clip has one pixel for each of the screen's"
+
+
+def _away(ctx, clip, look):
+    """In a red run: the clip as a wrong recording would have it, the same picture made smaller, or smaller and large again, by LOOK."""
+    done = ctx.shell('$(command -v ffmpeg-full || command -v ffmpeg) -nostdin -v error -y -i %s -vf %s -c:v libx264 -crf 12 -pix_fmt yuv420p %s'
+                     % (shlex.quote(clip), look, shlex.quote(clip + '.other.mp4')))
+    if done['returncode']:
+        ctx.blocked('the clip could not be spoiled for the red run: ' + done['stderr'].strip()[-120:])
+    return clip + '.other.mp4'
+
+
+@recipe('cli.recording', needs=('app-profile',), timeout=300, red=in_turn.red)
+@in_turn.check
+def region_scaled(ctx):
+    """On GNOME Wayland at 150 %, record a region and save it: the clip has the screen's own pixels (put.gd-desktop #4553)."""
+    if not ctx.environment['desktop'].endswith('gnome-wayland'):
+        ctx.blocked('this check sets the scale of a GNOME Wayland display')
+    import random
+
+    from PIL import Image, ImageChops, ImageStat
+    from tools.lab.surface_driver import seen
+    from tools.lab.surface_driver.fixtures.scroll import Scroll
+    from tools.lab.surface_driver.recipes.pins import _lane
+    scale, rect = 1.5, [400, 220, 500, 300]       # in the desktop's own units, as put.gd and GNOME count
+    box = [round(v * scale) for v in rect]
+    ask = _cli(ctx)
+    with _lane(ctx) as (scope, canvas):
+        Scroll(scope).scale(scale)
+        canvas.up()
+        # Small grey squares, new ones each time: a picture that was made smaller on its way loses their edges.
+        small = Image.new('L', (234, 140))
+        small.putdata([random.choice((20, 90, 160, 235)) for _ in range(234 * 140)])
+        canvas.show(small.resize((1404, 840), Image.NEAREST).convert('RGB'))
+        pointer_beside(ctx)
+        rid = _prepared(ctx, ask, {'kind': 'region', 'rect': rect})
+        ctx.wait(lambda: _inspect(ctx, rid)['state'] == 'ready', 'the recording is ready', timeout=20)
+        time.sleep(1)
+        screen = seen.screen(ctx).crop((box[0], box[1], box[0] + box[2], box[1] + box[3]))
+        in_turn.picture(ctx, 'on-the-screen', screen)
+        soft = screen.resize((rect[2], rect[3]), Image.BILINEAR).resize(screen.size, Image.BILINEAR)
+        apart = lambda one, other: round(ImageStat.Stat(ImageChops.difference(one.convert('L'), other.convert('L'))).mean[0], 2)
+        blurred = apart(soft, screen)
+        if blurred < 4:
+            ctx.blocked('the pattern is not on the screen where it is recorded')
+        ask('recording.start', {'id': rid})
+        ctx.wait(lambda: _inspect(ctx, rid)['durationUs'] >= 2_000_000, 'two seconds are recorded', timeout=20)
+        ask('recording.stop', {'id': rid})
+        ctx.wait(lambda: _inspect(ctx, rid)['state'] == 'reviewing', 'the recording is in review', timeout=30)
+        clip = [_copy(ctx, ask, rid, scope.root + '/region-at-150.mp4')]
+        right = clip[0]
+
+        def look():
+            picture = still(ctx, clip[0], 1_000_000, 'null')
+            off = apart(picture, screen) if picture.size == screen.size else None
+            in_turn.found(ctx, clip=list(picture.size), screen=list(screen.size), differs=off, a_blurred_one_would=blurred)
+            return picture, off
+
+        def full_size():
+            ctx.expect(look()[0].size == screen.size, FULL_SIZE)
+
+        def sharp():
+            picture, off = look()
+            in_turn.picture(ctx, 'in-the-clip', picture)
+            ctx.expect(off is not None and off < blurred / 2, SHARP)
+
+        def spoiled(filters):
+            clip[0] = _away(ctx, right, filters)
+
+        def whole():
+            clip[0] = right
+        in_turn.look(ctx, lambda: spoiled('scale=500:300'), full_size, whole, shows=FULL_SIZE)
+        in_turn.look(ctx, lambda: spoiled('scale=500:300:flags=bilinear,scale=750:450:flags=bilinear'), sharp, whole, shows=SHARP)
+        ask('recording.cancel', {'id': rid})
+    in_turn.end(ctx)
+
+
+region_scaled.made_for = lambda desktop, having: desktop.endswith('-gnome-wayland')   # suite.py asks
