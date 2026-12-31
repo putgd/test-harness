@@ -1011,7 +1011,12 @@ def hyprland_foreground(target, point, attempts=3):
     for attempt in range(attempts):
         if attempt:
             time.sleep(.2)
-        own, screen = grim(str(mine['stable_id'])), grim()
+        try:
+            own = grim(str(mine['stable_id']))
+        except RuntimeError as error:
+            # Nothing tells here whether the layer is see-through. A banner is not (NixOS, 2026-12-31): named, it is cleared away.
+            return dict(result, ok=False, unverified=True, obscuring_window='%s (%s)' % (window['wm_class'], error))
+        screen = grim()
         if pixels_at(own, screen, mine['content'], point, cursor=True):
             return dict(result, ok=True, obscuring_window=None, backend='hyprctl-pick-pixels')
     # A see-through window (Omarchy draws Nautilus over the wallpaper) never shows its own
@@ -1184,7 +1189,8 @@ def grim(identifier=None):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise RuntimeError('grim capture unavailable: ' + type(error).__name__) from None
     if reply.returncode:
-        raise RuntimeError('grim could not capture ' + ('the toplevel' if identifier else 'the outputs'))
+        said = (reply.stderr or b'').decode(errors='replace').strip().splitlines()
+        raise RuntimeError('grim could not capture ' + ('the toplevel' if identifier else 'the outputs') + (': ' + said[0][:160] if said else ''))
     return parse_ppm(reply.stdout)
 
 
