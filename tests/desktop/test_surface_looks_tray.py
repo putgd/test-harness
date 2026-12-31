@@ -148,7 +148,7 @@ class OmarchyReplacementMenu(unittest.TestCase):
                 return result
             raise RecipeFailed(words)
         capture = mock.Mock(return_value=self.bare)
-        ctx = SimpleNamespace(profile={'tray': {'pixels': {'reveal': reveal}}}, _tray_by_pixels=True, click_drawn=mock.Mock(),
+        ctx = SimpleNamespace(profile={'tray': {'pixels': {'reveal': reveal}}}, _tray_by_pixels=True, click_drawn=mock.Mock(), note=mock.Mock(),
                               environment={'desktop': 'omarchy-hyprland-wayland'}, target=SimpleNamespace(capture_image=capture),
                               wait=wait, blocked=mock.Mock(side_effect=RecipeBlocked('ambiguous')),
                               call=lambda method: {'diagnostics': {'trayMenu': {'rows': [{'label': '3 seconds', 'enabled': True}]}}})

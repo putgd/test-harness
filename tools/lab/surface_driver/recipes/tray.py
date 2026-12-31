@@ -605,9 +605,12 @@ def _look(ctx, box, label=None):
     return look
 
 
-def _menu_activity(ctx):
-    """put.gd's record of what the tray host asked of its menu (ui.snapshot diagnostics.trayMenu)."""
+def _menu_activity(ctx, unkept=False):
+    """put.gd's record of what the tray host asked of its menu (ui.snapshot diagnostics.trayMenu).
+    UNKEPT: None where Qt's own tray icon keeps no such record (Kubuntu on X11)."""
     menu = ctx.call('ui.snapshot')['diagnostics'].get('trayMenu')
+    if unkept and isinstance(menu, dict) and menu.get('native') is False:
+        return None
     if not isinstance(menu, dict) or not isinstance(menu.get('rows'), list):
         ctx.blocked('the resident reports no tray menu activity (diagnostics.trayMenu); this build predates it', 670)
     return menu
@@ -617,14 +620,15 @@ SUBMENUS = ('Other captures', 'Edit image', 'Copy from region', 'Files & albums'
 
 
 def _served_rows(ctx):
-    """The rows put.gd told the desktop about, submenus' rows included. None where Qt's own tray icon keeps no such record (Kubuntu on X11)."""
-    if (ctx.call('ui.snapshot')['diagnostics'].get('trayMenu') or {}).get('native') is False:
+    """The rows put.gd told the desktop about, submenus' rows included, or None where no record of them is kept."""
+    menu = _menu_activity(ctx, unkept=True)
+    if menu is None:
         return None
     def every(rows):
         for row in rows:
             yield row
             yield from every(row.get('children', []))
-    return list(every(_menu_activity(ctx)['rows']))
+    return list(every(menu['rows']))
 
 
 def _asked(menu):
