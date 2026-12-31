@@ -547,6 +547,12 @@ class Names(unittest.TestCase):
             for words in says:
                 self.assertEqual(probe.selector_matches({'objectName': '', 'name': words, 'role': role}, control, [candidate]), 1, words)
 
+    def test_budgie_on_x11_knows_the_same_words(self):
+        """The same Qt draws the same editor there; only its windows and its panel are Budgie's own."""
+        names, budgie = load_profile('mint-cinnamon-x11')['control_names'], load_profile('ubuntu-budgie-x11')
+        self.assertEqual({name: budgie['control_names'].get(name) for name in names}, names)
+        self.assertEqual(budgie['windows'], load_profile('fedora-budgie-wayland')['windows'])
+
     def test_keyboard_help_is_a_button_by_its_new_name_too(self):
         """Newer desktops call the role "button"."""
         for role in ('push button', 'button', 'toggle button', 'check box'):
