@@ -477,7 +477,7 @@ def all_filters(ctx):
     def apply_dest():
         add_panel_filter('Destination')
         ctx.focus('history', raise_window=False)
-        ctx.keys('Home', 'Down', 'Return')
+        ctx.keys('Alt+Down', 'Home', 'Down', 'Return')
 
     def seen_dest():
         def only_remote():
