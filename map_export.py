@@ -108,9 +108,11 @@ def _audit(run, plan, done, oldest):
             or [entry.get('interaction') for entry in entries] != (done['interactions'] or [None])):
         raise automated.ResultError('driver receipt disagrees with the run')
     verdict, _ = results.verdict(out, name, plan['commit'])
-    if verdict != done['result'] or done.get('issue') != results.known_issue(out, name):
+    # After a reset of the graphics chip the suite gives no verdict, whatever the driver saw. It can only take one away.
+    taken = done['result'] == COULDNT_RUN and done.get('graphicsReset') is True
+    if (verdict != done['result'] and not taken) or done.get('issue') != results.known_issue(out, name):
         raise automated.ResultError('driver verdict disagrees with the result')
-    if verdict == COULDNT_RUN:
+    if done['result'] == COULDNT_RUN:
         return True
     if (terminal['exit_code'] != (0 if verdict == PASSED else 1) or env.get('cleanup_errors')
             or observed.get('gitCommit') != plan['commit'] or observed.get('dirty') is not False

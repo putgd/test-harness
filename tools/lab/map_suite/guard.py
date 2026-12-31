@@ -84,7 +84,9 @@ RESET = (r'A graphics reset (not )?attributable to the current GL context|A grap
          r'|GPU HANG: |context reset due to GPU hang')
 # In a container of the lab, whose kernel log it can't read: another container notes each reset there within two seconds, as
 # "seconds-since-1970 program". The file begins with the desktop and is there without a reset too.
-NOTED, NOTED_WITHIN = Path('/lab-graphics/resets'), 3
+NOTED, NOTED_WITHIN = Path('/lab-graphics/resets'), 4
+NOTED_LINE = re.compile(r'(\d{1,11}) (?!putgd)([\w.-]{1,32})', re.ASCII)    # what put.gd did to the chip itself excuses nothing
+WAS_RESET = 'the graphics chip was reset at '   # how every reason begins that says so
 QEMU = re.compile(r'\.?qemu-(system-|kvm)')
 
 
@@ -124,7 +126,7 @@ def graphics_reset():
     if not found.stdout.strip():
         return None
     when = dt.datetime.fromtimestamp(float(found.stdout.split()[0]), dt.timezone.utc)
-    return f'the graphics chip was reset at {when:%Y-%m-%d %H:%MZ}, and KWin has not been started again since'
+    return f'{WAS_RESET}{when:%Y-%m-%d %H:%MZ}, and KWin has not been started again since'
 
 
 def noted_reset():
@@ -133,11 +135,15 @@ def noted_reset():
     if not NOTED.exists():
         return None
     time.sleep(NOTED_WITHIN)
-    noted = NOTED.read_text(errors='replace').split('\n')[:-1]     # the last line may be half written
+    try:
+        lines = NOTED.read_text(errors='replace').split('\n')[:-1]     # the last one may be half written
+    except OSError:     # the lab stopped looking
+        return None
+    noted = [m for m in map(NOTED_LINE.fullmatch, lines) if m]
     if not noted:
         return None
-    when, _, program = noted[-1].partition(' ')
-    return f'the graphics chip was reset at {dt.datetime.fromtimestamp(int(when), dt.timezone.utc):%Y-%m-%d %H:%MZ} (program: {program})'
+    when = dt.datetime.fromtimestamp(int(noted[-1][1]), dt.timezone.utc)
+    return f'{WAS_RESET}{when:%Y-%m-%d %H:%MZ} (program: {noted[-1][2]})'
 
 
 class CouldntRun(Exception):

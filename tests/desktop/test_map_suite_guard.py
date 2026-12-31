@@ -105,6 +105,21 @@ class AResetThatTheLabNoted(unittest.TestCase):
         self.assertIsNone(self.said(''))
         self.assertIsNone(self.said('17986'))     # still being written
 
+    def test_a_line_that_is_none_is_passed_over(self):
+        for line in ('', 'krfb', '1798699591.5 krfb', '99999999999999999999 krfb', '1798699591 a b', '1798699591 ' + 'x' * 33):
+            self.assertIsNone(self.said(line + '\n'), line)
+            self.assertIn('06:46Z (program: labwc)', self.said('1798699586 labwc\n%s\n' % line))
+
+    def test_what_put_gd_did_to_the_chip_itself_excuses_nothing(self):
+        self.assertIsNone(self.said('1798699586 putgd\n1798699591 putgd.bin\n'))
+        self.assertIn('(program: krfb)', self.said('1798699586 krfb\n1798699591 putgd\n'))
+
+    def test_a_file_that_goes_away_meanwhile_is_none(self):
+        noted = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'resets'
+        noted.write_text('1798699591 krfb\n')
+        with mock.patch.object(guard, 'NOTED', noted), mock.patch.object(guard.time, 'sleep', lambda _: noted.unlink()):
+            self.assertIsNone(guard.noted_reset())
+
     def test_where_nobody_notes_them_nothing_changes_and_nobody_waits(self):
         self.assertIsNone(self.said())
         self.wait.assert_not_called()

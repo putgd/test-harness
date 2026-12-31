@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tests.desktop.offline import setUpModule, tearDownModule  # noqa: E402,F401
 from tests.desktop import lab_machines  # noqa: E402
-from tools.lab.map_suite import results, suite  # noqa: E402
+from tools.lab.map_suite import plain, results, suite  # noqa: E402
 from tools.lab.map_suite.api import COULDNT_RUN, CouldntRun, FAILED, PASSED  # noqa: E402
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed  # noqa: E402
 from tools.lab.surface_driver.context import DriverContext  # noqa: E402
@@ -617,29 +617,51 @@ class Batch(unittest.TestCase):
                 done = suite.attempt(run, recipe, suite.Here(run, lock, self.base), mock.Mock())
             self.assertEqual((done['result'], done['reason']), result)
 
-    def test_only_a_pass_counts_after_a_reset_that_the_lab_noted(self):
-        recipe = dict(name='editor.undo', interactions=['editor.undo'], checks=[], timeout=1)
-        noted = 'the graphics chip was reset at 2026-12-31 06:46Z (program: krfb)'
-        for red in (False, True):
-            for answer, wanted in (((PASSED, 'seen'), (PASSED, 'seen')),
-                                   ((FAILED, 'no window'), (COULDNT_RUN, noted + '; without that it would be failed: no window')),
-                                   ((COULDNT_RUN, 'no picture'), (COULDNT_RUN, noted + '; without that it would be couldnt-run: no picture'))):
-                place = mock.Mock()
-                place.session.return_value = contextlib.nullcontext(([], {}))
-                self.run_.plan.update(catalog='c')
-                with mock.patch.object(suite.guard, 'noted_reset', return_value=noted), mock.patch.object(suite.results, 'verdict', return_value=answer), \
-                        mock.patch.object(suite.results, 'known_issue', return_value=None):
-                    done = suite.attempt(self.run_, dict(recipe, red=red), place, mock.Mock())
-                self.assertEqual((done['result'], done['reason']), wanted)
+    NOTED = 'the graphics chip was reset at 2026-12-31 06:46Z (program: krfb)'
 
-    def test_a_result_stays_as_it_is_without_a_reset(self):
+    def tried(self, answer, noted, red=False):
+        """What attempt() makes of the driver's (result, reason), and how often it asked for a reset."""
         place = mock.Mock()
         place.session.return_value = contextlib.nullcontext(([], {}))
         self.run_.plan.update(catalog='c')
-        with mock.patch.object(suite.guard, 'noted_reset', return_value=None), mock.patch.object(suite.results, 'verdict', return_value=(FAILED, 'no window')), \
+        with mock.patch.object(suite.guard, 'noted_reset', return_value=noted) as asked, mock.patch.object(suite.results, 'verdict', return_value=answer), \
                 mock.patch.object(suite.results, 'known_issue', return_value=None):
-            done = suite.attempt(self.run_, dict(name='editor.undo', interactions=[], checks=[], timeout=1), place, mock.Mock())
-        self.assertEqual((done['result'], done['reason']), (FAILED, 'no window'))
+            done = suite.attempt(self.run_, dict(name='editor.undo', interactions=['editor.undo'], checks=[], timeout=1, red=red), place, mock.Mock())
+        return (done['result'], done['reason'], done.get('graphicsReset')), asked.call_count
+
+    def test_only_a_pass_counts_after_a_reset_that_the_lab_noted(self):
+        for red in (False, True):
+            self.assertEqual(self.tried((PASSED, 'seen'), self.NOTED, red), ((PASSED, 'seen', None), 0))     # and nobody waited
+            for result in FAILED, COULDNT_RUN:
+                self.assertEqual(self.tried((result, 'no window'), self.NOTED, red),
+                                 ((COULDNT_RUN, f'{self.NOTED}; without that it would be {result}: no window', True), 1))
+
+    def test_a_result_stays_as_it_is_without_a_reset(self):
+        for result in FAILED, COULDNT_RUN:
+            self.assertEqual(self.tried((result, 'no window'), None), ((result, 'no window', None), 1))
+
+    def test_the_reason_after_a_reset_may_be_published(self):
+        (_, reason, _), _ = self.tried((FAILED, results.sentence('the window opened ' * 30)), self.NOTED)
+        self.assertLessEqual(len(reason), 240)
+        self.assertTrue(reason.startswith(self.NOTED + '; without that it would be failed: the window'))
+        self.assertIn('graphics chip was reset', plain.reason(reason))
+
+    def test_what_kwin_said_is_not_said_twice(self):
+        words = suite.guard.WAS_RESET + '2026-12-31 06:46Z, and KWin has not been started again since'
+        self.assertEqual(self.tried((COULDNT_RUN, words), self.NOTED), ((COULDNT_RUN, words, True), 0))
+
+    def test_in_the_lab_a_reset_does_not_end_the_batch(self):
+        """Its desktop delivers only a complete batch. So each check gets its row, and what passed before is kept."""
+        noted, recipe = self.base / 'resets', dict(name='a.one', timeout=1)
+        noted.touch()
+        here, words = suite.Here(self.run_, mock.Mock(session='s'), self.base), suite.guard.WAS_RESET + 'x'
+        with mock.patch.object(suite.guard, 'graphics_reset', return_value=words), mock.patch.object(suite, 'enter_job'):
+            with mock.patch.object(suite.guard, 'NOTED', noted), here.job(recipe):
+                with self.assertRaisesRegex(CouldntRun, words), mock.patch.object(self.run_, 'session', return_value=contextlib.nullcontext(self.base / 'root')), \
+                        here.session(self.run_):
+                    pass
+            with mock.patch.object(suite.guard, 'NOTED', self.base / 'none'), self.assertRaisesRegex(CouldntRun, words), here.job(recipe):
+                pass
 
     def test_a_run_can_give_others_a_turn(self):
         good = (PASSED, 'x')
