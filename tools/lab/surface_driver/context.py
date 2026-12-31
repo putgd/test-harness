@@ -1488,14 +1488,15 @@ class DriverContext(Context):
                     'the font list could not be built before that' if fonts is None else 'the font list was built before that, in %.1f s' % fonts))
 
     @staticmethod
-    def _how(result):
-        try:
-            reply = json.loads(result['stdout'])
-            if reply.get('ok', not reply.get('isError')):   # put.gd's own answer, or the MCP library's
-                return 'was ready'
-            return 'initializing' if reply.get('error', {}).get('code') == 'initializing' else 'failed'
-        except (ValueError, AttributeError):
+    def _how(reply):
+        """What put.gd's answer says of a request, or the MCP library's, which may not say it in so many words."""
+        if not isinstance(reply, dict):
             return 'failed'
+        if reply.get('ok') is True:
+            return 'was ready'
+        if (reply.get('error') or {}).get('code') == 'initializing':
+            return 'initializing'
+        return 'failed' if 'ok' in reply or reply.get('isError') or not reply else 'answered'
 
     def cli(self,*args,timeout=60,cleanup=False):
         if cleanup and (not args or args[0] not in RECORDING_CLEANUP_METHODS):
@@ -1517,7 +1518,8 @@ class DriverContext(Context):
             try:
                 with self._first_capture(args[0] if args else None) as first:
                     result = self.target.cli(*args,timeout=min(timeout,max(.1,self._deadline-time.monotonic())))
-                    first['how'] = self._how(result)
+                    with contextlib.suppress(ValueError):
+                        first['how'] = self._how(json.loads(result['stdout']))
             except RecipeBlocked as error:
                 self._stop_if_over('a put.gd command', error)
                 raise
@@ -1580,12 +1582,13 @@ async def main():
 asyncio.run(main())
 '''
         code = 'HELPER='+repr(helper)+'\nSOCKET='+repr(self.target.socket)+'\nTOOL='+repr(tool)+'\nARGS='+repr(arguments or {})+'\n'+code
+        self._check_time()
         with self._first_capture(tool) as first:
             result = self.shell(shlex.quote(python)+" - <<'SD_MCP'\n"+code+'SD_MCP\n')
-            first['how'] = self._how(result)
-        if result['returncode']:
-            raise RecipeBlocked('official MCP client/helper unavailable or failed; configure mcp_python and mcp_helper in profile')
-        value = json.loads(result['stdout'])
+            if result['returncode']:
+                raise RecipeBlocked('official MCP client/helper unavailable or failed; configure mcp_python and mcp_helper in profile')
+            value = json.loads(result['stdout'])
+            first['how'] = self._how(value)
         self._observed(value)
         return value
 

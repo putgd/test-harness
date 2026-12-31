@@ -563,6 +563,11 @@ class FirstCapture(unittest.TestCase):
                              ['first capture of this run: scroll.prepare failed after 10.5 s; put.gd itself started in an unknown time; '
                               'the font list could not be built before that'])
 
+    def test_only_an_answer_that_says_so_was_ready(self):
+        for reply,how in (({'ok':True},'was ready'),({'ok':False,'error':{'code':'busy'}},'failed'),({'content':[],'isError':True},'failed'),
+                          ({'content':[{'type':'text','text':'{}'}],'isError':False},'answered'),({},'failed'),([],'failed')):
+            self.assertEqual(DriverContext._how(reply),how,reply)
+
     def test_a_refusal_while_putgd_starts_is_no_capture_yet(self):
         self.assertEqual(self.notes((.2,'initializing'),(1.3,None),times={'fonts':6.2,'app':2.1}),
                          ['first capture of this run: scroll.prepare was ready after 1.3 s; put.gd itself started in 2.1 s; '+self.LIST])
