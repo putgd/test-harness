@@ -35,7 +35,7 @@
                             "names": ["Color picker format", "#RRGGBB", "rgb(r, g, b)", "hsl(h, s%, l%)"]}
     },
     "settings_more.annotation_defaults": {
-      "annotationSize": {"page": "Advanced", "role": "spin button", "label": "Line width",
+      "annotationSize": {"page": "Advanced", "role": "spin button",
                          "names": ["Line width", "Size", "1 px", "2 px", "3 px", "4 px", "5 px", "6 px", "8 px", "10 px", "12 px", ""]}
     },
     "shortener_flows.add_and_test": {
@@ -44,7 +44,7 @@
     },
     "shortener_flows.edit_and_remove": {
       "clipboardShortener": {"page": "Shorteners", "role": "combo box", "label": "Clipboard links",
-                             "names": ["Clipboard links", "None", "First Shlink", "Second Shlink", "Renamed Shlink"]}
+                             "names": ["Clipboard links", "None", "First Shlink", "Second YOURLS", "Renamed Shlink"]}
     }
   }
 }

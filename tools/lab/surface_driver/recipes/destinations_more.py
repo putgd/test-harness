@@ -1333,7 +1333,7 @@ def gcs(ctx):
         in_turn.setting(ctx, {'profiles': wrong_prefix}, check_public_upload, shows=public_shows)
 
         # Switch to V4 signed URLs lasting 3 days, requiring signed access on the loopback server.
-        _choose(ctx, 'b2LinkMode', 1)
+        _choose_labeled(ctx, 'b2LinkMode', 1, 'Who can open files')
         _saved(ctx, lambda doc: doc['profiles'][0]['settings']['linkMode'] == 'signed', 'GCS signed links saved')
         _edit(ctx, 'b2LinkDays', '3')
         _saved(ctx, lambda doc: doc['profiles'][0]['settings']['linkValidityDays'] == 3, 'GCS signed link validity 3 days saved')
