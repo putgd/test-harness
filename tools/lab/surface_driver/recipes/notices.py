@@ -514,9 +514,7 @@ def _leaving_room(ctx, page, rect):
     """The full-screen PAGE as a window beside the panel, and where its text RECT is then. GNOME, Plasma and mako hold a banner back, or draw the
     window over it, while a page has the whole screen."""
     if text._hyprland(ctx):
-        # A second and a half after up() the page makes itself full screen once more, if it isn't. Under one Omarchy never shows a
-        # card: it closes the notification at once (Omarchy, 2026-12-24).
-        time.sleep(2)
+        # Under a full-screen page Omarchy never shows a card: it closes the notification at once (Omarchy, 2026-12-24).
         text._leaves_full_screen(ctx, page.role)
         return page.now(rect)
     return _over_the_panel(ctx, page, page.beside_panel())

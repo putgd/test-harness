@@ -84,8 +84,6 @@ def _pick_tray_submenu(ctx, submenu, row, frame_label):
 
 def _show_main_window(ctx, page=None):
     """Show put.gd's main window on History, handling Hyprland tiling when PROOF-PAGE is open."""
-    if page is not None and text._hyprland(ctx):
-        time.sleep(2)
     ctx.view('ui.show', {'view': 'history'})
     history._wait_window(ctx, 'history')
     if page is not None and text._hyprland(ctx) and text._leaves_full_screen(ctx, page.role):

@@ -73,6 +73,9 @@ LOCAL_RECIPES = {
     'settings_folders.config_file': (),
     'settings_folders.saved_package': (),
     'shell_window.drop_image': (),
+    # They hold the keyring service that keeps the made-up login still for some seconds. Uploads go to the per-run loopback S3 server.
+    'starting.share_album': (),
+    'starting.upload_files': ('file-dialog-fallback',),
     'tray_rows.capture_delay': (),
     'tray_rows.capture_monitor': (),
     'tray_rows.edit_sources': (),
