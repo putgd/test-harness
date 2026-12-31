@@ -345,7 +345,7 @@ def _region_upload(ctx):
             digest = _saved_digest(scope, detail['local']['path'])
             data = outcomes._payload(ctx, detail['local']['path'], 'png', digest)
             Image, _, _ = image_modules()
-            ctx.expect(outcomes.pixels_equal(Image.open(io.BytesIO(data)), oracle.crop(rect)),
+            ctx.expect(outcomes.shows_pattern(ctx, Image.open(io.BytesIO(data)), scene, oracle, rect),
                        'live region pixels equal independently captured pattern crop (tolerance=0)')
             if ctx.destination == 's3':
                 verify_s3(ctx, service, detail, data)
@@ -501,7 +501,7 @@ def _link_pass(ctx, name, settings, check, gone, *, oracle=None, signed=False):
             data = outcomes._payload(ctx, detail['local']['path'], 'png', _saved_digest(scope, detail['local']['path']))
             if oracle is not None:
                 Image, _, _ = image_modules()
-                ctx.expect(outcomes.pixels_equal(Image.open(io.BytesIO(data)), oracle.crop(rect)),
+                ctx.expect(outcomes.shows_pattern(ctx, Image.open(io.BytesIO(data)), scene, oracle, rect),
                            'live region pixels equal independently captured pattern crop (tolerance=0)')
         with _step(ctx, name+', link check'):
             check(detail, data)
@@ -694,7 +694,7 @@ def _imgur_flow(ctx):
             digest = _saved_digest(scope, detail['local']['path'])
             data = outcomes._payload(ctx, detail['local']['path'], 'png', digest)
             Image, _, _ = image_modules()
-            ctx.expect(outcomes.pixels_equal(Image.open(io.BytesIO(data)), oracle.crop(rect)),
+            ctx.expect(outcomes.shows_pattern(ctx, Image.open(io.BytesIO(data)), scene, oracle, rect),
                        'live region pixels equal independently captured pattern crop (tolerance=0)')
             verify_imgur(ctx, link, data)
         with _step(ctx, where+'History delete'):
