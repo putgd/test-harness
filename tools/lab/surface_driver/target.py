@@ -1120,7 +1120,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         A step records a message there when its failure is the guest being unreachable (or the resident
         refusing to quit), because retiring the guest resolves it. Failures about anything else
         (the host-side probe, VNC, a refused cleanup the guest answered) are errors only.
-        ``cleanup_doubts`` lists those that take a pass away as well: put.gd did not end, or the folder is not as the run left it.
+        ``cleanup_doubts`` lists those that take a pass away as well: put.gd did not end, the folder is not as the run left it,
+        or the look at both never came to its end.
         """
         errors=[]
         self.guest_local_cleanup=local=[]
@@ -1245,12 +1246,14 @@ while True:
                 elif result['returncode']:
                     from .fixtures.base import kind_of_error
                     errors.append('private session root cleanup refused'+kind_of_error(result['stderr']))
+                    doubts.append(errors[-1])       # it never got to see that put.gd ended and that the folder is ours
                 else:
                     self._created_root=False
                     self._owns_root=False
                     self.private_cleanup = 'resident-log-and-state-root-removed'
             except RecipeBlocked as error:
                 record('private session root cleanup unavailable', only_unreachable(error))
+                doubts.append(errors[-1])
         # A fixture scope whose cleanup failed in a way retiring the guest would not resolve (a copy out of
         # the guest, say) keeps the guest even when the root was never checked because the guest was lost.
         if getattr(self, 'kept_fixture_roots', None) and getattr(self, '_created_root', False):

@@ -1441,9 +1441,9 @@ class TheTestSound(unittest.TestCase):
                 self.assertEqual(virtual_mic.heard_peak('sink', 'sink.monitor', 3), 6553)
                 self.assertEqual(Path(folder, 'sound').stat().st_size, 4 * 48000 * 2)
                 tool('gst-launch-1.0', 'echo "$@" > "$HEARD.asked"; exec sleep 9')
-                virtual_mic.heard_peak('sink', 'sink.monitor', 1)
+                virtual_mic.heard_peak('sink', 'sink.monitor', 4)
                 buffers = re.search(r'num-buffers=(\d+)', Path(folder, 'sound.asked').read_text())
-                self.assertGreaterEqual(int(buffers[1]) * 1024 / 44100, 2)
+                self.assertGreaterEqual(int(buffers[1]) * 1024 / 44100, 5)
 
     def output(self, *peaks):
         """private_output with what is heard at each try, 0 from then on: (how long each try listened, its notes)."""

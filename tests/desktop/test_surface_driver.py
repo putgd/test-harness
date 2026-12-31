@@ -292,6 +292,15 @@ class Running(unittest.TestCase):
         # A fault of the cleanup itself is told as well.
         target.execute=lambda script,**kwargs:{'returncode':1,'stdout':'','stderr':'Traceback\n  File "<stdin>", line 7, in <module>\nNameError: /home/somebody/x\n'}
         self.assertEqual(target.close(),['private session root cleanup refused (line 7, NameError)'])
+        self.assertEqual(target.cleanup_doubts,['private session root cleanup refused (line 7, NameError)'])
+        target.execute=Mock(side_effect=RecipeBlocked('no answer'))
+        self.assertEqual(target.close(),['private session root cleanup unavailable'])
+        self.assertEqual(target.cleanup_doubts,['private session root cleanup unavailable'])
+        # The folder is gone before anybody cleaned it up.
+        target.execute=execute;shutil.rmtree(target.root)
+        said,=target.close()
+        self.assertRegex(said,r'^private session root cleanup refused \(line \d+, FileNotFoundError\)$')
+        self.assertEqual(target.cleanup_doubts,[said])
 
     def test_what_keeps_put_gd_from_ending_is_a_doubt(self):
         target=Target.__new__(Target)
