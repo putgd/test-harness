@@ -732,9 +732,9 @@ def ruler_controls(ctx):
             with selectors._portal_scope(ctx):
                 _trigger_hotkey(ctx, page)
                 cur = _focus_tool(ctx, page, rect)
+                x0, y0 = _pt(ctx, cur[0], cur[1])
+                ctx.drag((x0, y0), (x0 + RULER_W, y0 + RULER_H))
                 if accept_on_rc[0]:
-                    x0, y0 = _pt(ctx, cur[0], cur[1])
-                    ctx.drag((x0, y0), (x0 + RULER_W, y0 + RULER_H))
                     ctx.keys('Return')
                 else:
                     ctx.click_at(*_pt(ctx, cur[0] + cur[2] * .5, cur[1] + cur[3] * .5), button='right')
