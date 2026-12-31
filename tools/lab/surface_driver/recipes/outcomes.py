@@ -271,6 +271,20 @@ def _scene_proof(ctx, data, **oracle):
     ctx.note('Scene proof sha256='+hashlib.sha256(path.read_bytes()).hexdigest())
 
 
+def _settled(ctx, scene, before):
+    """The frozen pattern as the screen shows it now, if it is BEFORE but for the last step of its window's opening.
+
+    KWin grows a new window to its size. Once BEFORE was taken one step too early: 0.01 % too small, so that every edge was
+    mixed with a little of the color beside it, by 12 of 255 at most (Kubuntu, #137). Nothing else may differ from BEFORE."""
+    now = ctx.target.capture_image()
+    _, ImageChops, _ = image_modules()
+    if now.size != before.size or not pattern_visible(now, scene.rect):
+        return None
+    most = max(high for _, high in ImageChops.difference(now.convert('RGB'), before.convert('RGB')).getextrema())
+    ctx.note('the frozen pattern on the screen changed by %d of 255 since its first picture' % most)
+    return now if most <= 16 else None
+
+
 def _capture(ctx, scope, service, kind):
     if kind == 'region':
         _clipboard_reader(scope)  # Missing tools are infrastructure, before capture.
@@ -301,6 +315,9 @@ def _capture(ctx, scope, service, kind):
             _auto_copy(ctx, scope, detail)
     Image, _, _ = image_modules()
     actual = Image.open(io.BytesIO(data))
+    if not pixels_equal(actual, expected):
+        now = _settled(ctx, scene, oracle)
+        expected = expected if now is None else now.crop(rect) if kind == 'region' else now
     ctx.expect(pixels_equal(actual, expected), kind + ' pixels equal independent frozen pattern (tolerance=0)')
     if kind == 'region' and ctx.out.name.startswith('region_upload-'):
         _scene_proof(ctx, data, pixelOracle=True)
