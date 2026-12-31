@@ -758,8 +758,8 @@ SHARP = 'the clip shows what was on the screen, as sharp as it was'
 FULL_SIZE = "the clip has one pixel for each of the screen's"
 
 
-def _away(ctx, clip, look):
-    """In a red run: the clip as a wrong recording would have it, the same picture made smaller, or smaller and large again, by LOOK."""
+def _spoiled(ctx, clip, look):
+    """For a red run: CLIP as a wrong recording would have it. LOOK, an FFmpeg filter, makes the picture smaller, or smaller and large again."""
     done = ctx.shell('$(command -v ffmpeg-full || command -v ffmpeg) -nostdin -v error -y -i %s -vf %s -c:v libx264 -crf 12 -pix_fmt yuv420p %s'
                      % (shlex.quote(clip), look, shlex.quote(clip + '.other.mp4')))
     if done['returncode']:
@@ -822,7 +822,7 @@ def region_scaled(ctx):
             ctx.expect(off is not None and off < blurred / 2, SHARP)
 
         def spoiled(filters):
-            clip[0] = _away(ctx, right, filters)
+            clip[0] = _spoiled(ctx, right, filters)
 
         def whole():
             clip[0] = right
