@@ -2,7 +2,8 @@
 """Coverage inventory across test-harness checks, desktops and put.gd-evidence.
 
 Reuses evidence_results.load(), proven.not_here(), automated.claims() and suite_plan.classify().
-Container results are grouped by (check, desktop) across package and scale.
+Container results are grouped by (check, desktop) across package and scale; expired (>14d), voided,
+held or `ours`-dismissed results with no other current result count as never_run.
 """
 from __future__ import annotations
 

@@ -17,14 +17,14 @@ EARLIER = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime('%
 
 def _row(recipe, desktop, result, build='v26.1230.12563-nightly', at=TODAY, **extra):
     return {'key': 'desktop.probe', 'recipe': recipe, 'interactions': ['dialog.portal'], 'desktop': desktop,
-            'package': 'deb', 'scale': 100, 'placement': 'container', 'result': result, 'build': build,
-            'commit': COMMIT[:7], 'at': at, 'sentence': 'ok', 'source': {'commit': COMMIT, 'changed': False},
-            'code': 'b' * 12, **extra}
+            'package': 'deb', 'placement': 'container', 'result': result, 'build': build,
+            'commit': COMMIT[:7], 'at': at, 'sentence': 'ok',
+            'source': {'commit': COMMIT, 'changed': False, 'files': 'c' * 64},
+            'code': 'tools/lab/surface_driver/recipes/a.py@' + 'b' * 40, **extra}
 
 
 def _fact(recipe, desktop, build='v26.1230.12563-nightly', at=TODAY):
-    return {'recipe': recipe, 'desktop': desktop, 'package': 'deb', 'scale': 100,
-            'placement': 'container', 'build': build, 'at': at}
+    return {'recipe': recipe, 'desktop': desktop, 'package': 'deb', 'placement': 'container', 'build': build, 'at': at}
 
 
 class CoverageInventoryTest(unittest.TestCase):
@@ -81,7 +81,8 @@ class CoverageInventoryTest(unittest.TestCase):
             (root / 'source.json').write_text(json.dumps({'commit': COMMIT, 'files': []}), encoding='utf-8')
             lab = root / 'lab.json'
             lab.write_text(json.dumps({'desktops': {'kubuntu': {'checks': 'kubuntu-kde-wayland'}}}), encoding='utf-8')
-            report = inv.build_inventory(root, lab)
+            with mock.patch.object(proven, 'agreed', return_value=[]):
+                report = inv.build_inventory(root, lab)
             self.assertEqual(report['counts']['never_run'], report['counts']['local_pairs'])
             self.assertGreater(report['counts']['local_checks'], 0)
             self.assertIn('| kubuntu-kde-wayland |', inv.render_markdown(report))
