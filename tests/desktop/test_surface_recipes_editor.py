@@ -552,6 +552,10 @@ class Names(unittest.TestCase):
         names, budgie = load_profile('mint-cinnamon-x11')['control_names'], load_profile('ubuntu-budgie-x11')
         self.assertEqual({name: budgie['control_names'].get(name) for name in names}, names)
         self.assertEqual(budgie['windows'], load_profile('fedora-budgie-wayland')['windows'])
+        # A slider and the number beside it have the same words there: only the number takes typed text.
+        for desktop in ('ubuntu-gnome-x11', 'ubuntu-budgie-x11'):
+            for control in ('blurStrengthValue', 'textSize'):
+                self.assertEqual(load_profile(desktop)['live_controls'][control], load_profile('mint-cinnamon-x11')['live_controls'][control])
 
     def test_keyboard_help_is_a_button_by_its_new_name_too(self):
         """Newer desktops call the role "button"."""
