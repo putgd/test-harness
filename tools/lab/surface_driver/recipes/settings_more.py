@@ -1,10 +1,9 @@
 """What the rest of Settings does: redaction list, annotation defaults, preview storage,
-hotkey delay, auto-scroll from the top, AppImage command-line tools, version count and
-recording names.
+hotkey delay, auto-scroll from the top, version count and recording names.
 
 Every choice is made through the Settings window with real input and judged by what a person
-gets afterward (saved pixels, disk files, measured wait, stitched rows, executable shims or
-saved recording filenames), never by put.gd's word alone.
+gets afterward (saved pixels, disk files, measured wait, stitched rows or saved recording
+filenames), never by put.gd's word alone.
 """
 from __future__ import annotations
 
@@ -52,7 +51,6 @@ def _register_controls(ctx):
             ('captureDelayShortcuts', {'name': 'Also delay captures started by a hotkey', 'role': 'check box'}),
             ('scrollCaptureAutoScroll', {'name': 'Start with auto-scroll', 'role': 'check box'}),
             ('scrollCaptureFromTop', {'name': 'Auto-scroll goes to the top first', 'role': 'check box'}),
-            ('commandLineTools', {'name': 'Add putgd and putgd-cli to ~/.local/bin', 'role': 'check box'}),
             ('sendVersionCount', {'name': 'Send an anonymous version count', 'role': 'check box'}),
             ('versionCountDetails', {'name': 'What the count sends', 'role': 'push button'}),
             ('customFileNamePatternToggle', {'name': 'Custom file-name pattern', 'role': 'push button'}),
@@ -62,7 +60,6 @@ def _register_controls(ctx):
     live = ctx.profile.get('live_controls')
     if live is not None:
         live.setdefault('versionCountFields', {'name': 'Daily for app.put.gd/versions*', 'role': 'label'})
-        live.setdefault('commandLineToolsStatus', {'name': '*~/.local/bin*', 'role': 'label'})
 
 
 def _at_or_default(document, path, default):
@@ -664,134 +661,7 @@ def scroll_from_top(ctx):
     in_turn.end(ctx)
 
 
-# --- 6. Command line tools (General, AppImage only)
-
-SHIM_CHECK = '''import json, os, pathlib, stat, subprocess, sys
-bin_dir = pathlib.Path(sys.argv[1])
-assert bin_dir.is_absolute() and bin_dir.resolve() != (pathlib.Path.home() / '.local' / 'bin').resolve()
-out = {}
-for name in ('putgd', 'putgd-cli'):
-    p = bin_dir / name
-    if not p.exists() and not p.is_symlink():
-        out[name] = {'exists': False}
-        continue
-    st = p.lstat()
-    data = p.read_bytes() if stat.S_ISREG(st.st_mode) else b''
-    out[name] = {
-        'exists': True,
-        'regular': stat.S_ISREG(st.st_mode),
-        'executable': bool(st.st_mode & 0o111),
-        'managed': b'# X-putgd-Managed=true' in data and (b'# X-putgd-CliShim=' + name.encode()) in data,
-    }
-cli = bin_dir / 'putgd-cli'
-if out['putgd-cli'].get('executable'):
-    proc = subprocess.run([str(cli), 'capabilities'], capture_output=True, text=True, timeout=20)
-    try:
-        parsed = json.loads(proc.stdout)
-    except ValueError:
-        parsed = {}
-    out['cli_run'] = {'returncode': proc.returncode, 'ok': parsed.get('ok') is True}
-print(json.dumps(out))
-'''
-
-
-@recipe('settings.command-line-tools', timeout=420, red=in_turn.red)
-@in_turn.check
-def command_line_tools(ctx):
-    """In an AppImage session with a private HOME and PUTGD_CLI_PATH_ALLOW_ISOLATED=1, enabling
-    Add putgd and putgd-cli to ~/.local/bin creates working managed shims in that private bin
-    directory, and unchecking it removes both shims.
-    Red: put.gd uses the opposite commandLineTools setting behind the page."""
-    if ctx.package != 'appimage':
-        ctx.blocked('Command line tools shims only apply to the AppImage package; native packages install /usr/bin/putgd directly')
-    _register_controls(ctx)
-    ctx.fixture('app-profile')
-    scope = ctx._fixture_manager.scope
-    scope.initialize()
-
-    # Confirm the default isolated-session safety guard before switching to our private HOME.
-    isolated_state = (settings.call(ctx, 'diagnostics').get('commandLineTools') or {}).get('state')
-    ctx.note('default isolated session commandLineTools state: ' + str(isolated_state))
-
-    fake_home = scope.root + '/home'
-    fake_bin = fake_home + '/.local/bin'
-    scope.python(f'from pathlib import Path\nPath({fake_home!r}).mkdir(mode=0o700, exist_ok=True)\n')
-    current_path = ctx.shell('printf %s "$PATH"')['stdout']
-    env = {
-        'HOME': fake_home,
-        'PUTGD_CLI_PATH_ALLOW_ISOLATED': '1',
-        'PATH': fake_bin + ':' + current_path,
-    }
-    if ctx.profile.get('session') == 'x11':
-        xauth = ctx.shell('printf %s "${XAUTHORITY:-$HOME/.Xauthority}"')['stdout']
-        if xauth:
-            env['XAUTHORITY'] = xauth
-    scope.restart(env)
-
-    cli = ctx.wait(
-        lambda: c if (c := (settings.call(ctx, 'diagnostics').get('commandLineTools') or {})).get('state') not in (None, '', 'skipped_isolated') else None,
-        'command line tools status settled',
-        timeout=20,
-    )
-    if cli.get('state') == 'native_installed':
-        ctx.blocked('a native put.gd package is also installed on this desktop, so the AppImage backs off from ~/.local/bin')
-
-    def inspect_shims():
-        reply = ctx.shell('python3 -c ' + ' '.join(map(shlex.quote, (SHIM_CHECK, fake_bin))))
-        ctx.expect(reply['returncode'] == 0, 'private ~/.local/bin can be inspected')
-        return json.loads(reply['stdout'])
-
-    settings.opened(ctx, GENERAL, fixture='app-profile')
-    ctx.focus('settings', raise_window=True)
-
-    active_shows = 'managed putgd and putgd-cli shims exist in the private ~/.local/bin and putgd-cli runs'
-    removed_shows = 'turning off Command line tools removes both managed shims from the private ~/.local/bin'
-
-    def shims_active():
-        def ready():
-            info = inspect_shims()
-            return (
-                all(info[n].get('managed') and info[n].get('executable') for n in ('putgd', 'putgd-cli'))
-                and (info.get('cli_run') or {}).get('ok') is True
-            )
-
-        try:
-            ctx.wait(ready, active_shows, timeout=20)
-        finally:
-            in_turn.found(ctx, shims=inspect_shims(), status_line=_label_text(ctx, 'commandLineToolsStatus', '~/.local/bin'))
-
-    def shims_removed():
-        def gone():
-            info = inspect_shims()
-            return not info['putgd']['exists'] and not info['putgd-cli']['exists']
-
-        try:
-            ctx.wait(gone, removed_shows, timeout=20)
-        finally:
-            in_turn.found(ctx, shims=inspect_shims(), status_line=_label_text(ctx, 'commandLineToolsStatus', '~/.local/bin'))
-
-    _setting(ctx, {'preferences': {'commandLineTools': False}}, {'preferences': {'commandLineTools': True}}, shims_active, shows=active_shows)
-    settings.frame(ctx, 'cli-tools-on', GENERAL)
-
-    live_click(ctx, 'commandLineTools')
-    _saved(ctx, 'preferences.commandLineTools', False, GENERAL, default=True)
-    settings.frame(ctx, 'cli-tools-off', GENERAL)
-    _setting(ctx, {'preferences': {'commandLineTools': True}}, {'preferences': {'commandLineTools': False}}, shims_removed, shows=removed_shows)
-
-    live_click(ctx, 'commandLineTools')
-    _saved(ctx, 'preferences.commandLineTools', True, GENERAL, default=True)
-    _setting(ctx, {'preferences': {'commandLineTools': False}}, {'preferences': {'commandLineTools': True}}, shims_active, shows=active_shows)
-    in_turn.end(ctx)
-
-
-command_line_tools.made_for = (
-    lambda desktop, having: (having == 'appimage')
-    if having is not None
-    else desktop in ('aurora-kde-wayland', 'neon-kde-wayland', 'neon-unstable-kde-wayland', 'nixos-kde-wayland')
-)
-
-
-# --- 7. Version count (General -> Updates)
+# --- 6. Version count (General -> Updates)
 
 @recipe('settings.version-count', timeout=300, red=in_turn.red)
 @in_turn.check

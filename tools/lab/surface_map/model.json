@@ -359,7 +359,6 @@
   {"id": "settings.open-software-updates", "surface": "settings-general", "kind": "button", "label": "Open software updates (Update Manager / Discover / GNOME Software / Software Updater); on Omarchy, which has none of them, the terminal command with Copy", "titleSince": "2026-12-24", "method": "update.openSoftwareUpdates", "source": "src/ui/SettingsWindow.cpp"},
   {"id": "settings.update-links", "surface": "settings-general", "kind": "button", "label": "Release notes / Download <version>, both in the browser (browser feedback on failure)", "source": "src/ui/SettingsWindow.cpp"},
   {"id": "settings.update-commands", "surface": "settings-general", "kind": "button", "label": "Terminal command + Copy; other channel commands + Copy; How switching channels works", "source": "src/ui/SettingsWindow.cpp"},
-  {"id": "settings.command-line-tools", "surface": "settings-general", "kind": "button", "label": "Command line: Add putgd and putgd-cli to ~/.local/bin (AppImage)", "method": "settings.patch", "source": "src/app/CommandLineTools.cpp"},
   {"id": "settings.version-count", "surface": "settings-general", "kind": "button", "label": "Updates: Send an anonymous version count and What the count sends", "control": ["sendVersionCount", "versionCountDetails"], "method": "settings.patch", "source": "src/app/VersionCountService.cpp"},
   {"id": "settings.footer", "surface": "settings-general", "kind": "state", "label": "Status footer; conflict banner Reload from file…; Retry saving", "to": "confirm", "source": "src/ui/SettingsWindow.cpp"},
 
