@@ -110,7 +110,7 @@ def webdav(ctx):
         in_turn.found(ctx, the_folder_is_on_the_server=found)
         ctx.expect(found, made)
     _click(ctx, 'testDestination')
-    ctx.wait(lambda: ctx.accessible({'owned': True, 'objectName': 'webdavCreateFolder', 'visible': True, 'enabled': True}), 'put.gd offers Create folder', timeout=45)
+    ctx.wait(lambda: ctx.accessible({'owned': True, 'name': 'Create folder', 'role': 'push button', 'visible': True, 'enabled': True}), 'put.gd offers Create folder', timeout=45)
     _frame(ctx, 'no-folder-yet')
     in_turn.act(ctx, lambda: _click(ctx, 'webdavCreateFolder'), there, shows=made)
     _connected(ctx, label)

@@ -25,6 +25,7 @@ from tools.lab.editor_pixels import redactions_black
 from tools.lab.map_suite.proof import proves
 from tools.lab.surface_driver import hidden_data
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from tools.lab.surface_driver.recipes import history
 from tools.lab.surface_driver.recipes.selectors import _broken, _each, _in_turn, _proof, _tell, _turning, _without, recipe
 
@@ -2426,7 +2427,7 @@ def style_controls(ctx):
         ctx.expect(1.7 < _tall(large) / _tall(small) < 2.3, 'twice the size makes the letters twice as tall in the saved picture')
         font = _shape(ctx, op, label)['font']
         def next_font():
-            if ctx.profile.get('at_spi', {}).get('object_names') is False:
+            if ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx):
                 history._click_window_node(ctx, 'editor', {'role': 'combo box'})    # Qt 6.4 names it by its choice; it is the only list on the panel
             else:
                 ctx.click('textFont',window='editor')

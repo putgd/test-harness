@@ -77,6 +77,9 @@ def load_profile(desktop, directory=None):
         value = merge(base, value)
     if desktop in ('kubuntu-kde-x11', 'ubuntu-gnome-x11'):
         value = merge(value, _x11_selectors(directory, desktop))
+    if desktop == 'ubuntu-budgie-x11':
+        # Its windows are Budgie's own, but the words on the editor's buttons are the same as on the other X11 desktops.
+        value = merge({'control_names': _x11_selectors(directory, desktop)['control_names']}, value)
     fragments = {path.name: path for path in (directory / (desktop + '.d')).glob('*.json')}
     if desktop in OWN_WINDOWS_AS:
         for name in OWN_WINDOWS:
@@ -130,10 +133,11 @@ def _mint_settings():
 
 
 def settings_input(ctx, control):
-    """The Settings scripts and queries that find CONTROL: the desktop's own, or Mint's for a drop-down.
+    """The Settings scripts and queries that find CONTROL: the desktop's own, or Mint's for one that is known only by the words beside it.
 
     Ubuntu 24.04 has the same Qt as Mint, which leaves out put.gd's own names for its controls. A button is still known by
-    its text, but a drop-down only by the words beside it. Mint's profile lists those words, and so do some recipes.
+    its text, unless another one says the same (Test upload and link), but a drop-down only by the words beside it. Mint's
+    profile lists those words, and so do some recipes.
     """
     own = ctx.profile.get('settings', {})
     if own.get('foreground_script') or not allow_missing_object_names(ctx) or settings_alias(ctx, control):

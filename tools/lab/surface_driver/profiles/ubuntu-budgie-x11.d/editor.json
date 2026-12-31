@@ -1,0 +1,6 @@
+{
+  "live_controls": {
+    "blurStrengthValue": {"name": "Blur radius", "role": "spin button"},
+    "textSize": {"name": "Text size in image pixels", "role": "spin button"}
+  }
+}

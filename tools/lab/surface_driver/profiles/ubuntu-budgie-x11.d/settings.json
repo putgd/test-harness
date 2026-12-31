@@ -1,4 +1,8 @@
 {
+  "live_controls": {
+    "sftpPassword": {"name": "Password", "role": "password text"},
+    "sftpTrustKey": {"name": "Trust the host key *", "role": "push button"}
+  },
   "settings_aliases": {
     "capture_routes.default_destination": {
       "defaultCaptureDestination": {"page": "Save & share", "role": "combo box", "under": "Capture output",

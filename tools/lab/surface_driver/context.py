@@ -870,7 +870,7 @@ class DriverContext(Context):
             if not (isinstance(live, dict) and isinstance(live.get('name'), str) and live['name']
                     and isinstance(live.get('role'), str) and live['role']):
                 raise RecipeBlocked('profile live_controls entry for '+repr(selector)+' needs a name and a role')
-            query.update(selector='text:'+live['name'], role=live['role'], candidates=[])
+            query.update(selector=('text-glob:' if '*' in live['name'] else 'text:')+live['name'], role=live['role'], candidates=[])
         owner = self.profile.get('windows', {}).get(window, {}).get('owner', window)
         if owner == 'history' and self._history_display_pid and query['pid'] == self._history_display_pid:
             return self._history_probe('control', query)

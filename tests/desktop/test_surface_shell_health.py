@@ -153,6 +153,12 @@ class RawAccessibility(unittest.TestCase):
         put('/4l', 'label', 'Encrypted links', 440)
         put('/4c', 'combo box', 'Off', 440)
         self.assertEqual(ask(label='Encrypted links'), ['Off'])
+        # A message under the test's description makes its row taller, and the button stays in the middle of the row.
+        put('/5l', 'label', 'Connection test', 600)
+        put('/5b', 'combo box', 'Test upload', 625)
+        put('/6b', 'combo box', 'Another row', 720)
+        self.assertEqual(ask(label='Connection test'), [])
+        self.assertEqual(ask(label='Connection test', reach=60), ['Test upload'])
         put('/3h', 'label', 'Capture output', 500)
         with self.assertRaisesRegex(RuntimeError, 'ambiguous Settings section heading'):
             ask(under='Capture output')

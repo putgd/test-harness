@@ -2960,6 +2960,37 @@ def intersect(a, b):
     return a['x'] < b['x']+b['width'] and b['x'] < a['x']+a['width'] and a['y'] < b['y']+b['height'] and b['y'] < a['y']+a['height']
 
 
+PANEL_SHADOW = 8     # pixels; Budgie's panel has five
+
+
+def x11_beside_panel(panel, window):
+    """Whether only the shadow of PANEL lies over WINDOW, which ends where the strip begins that this panel keeps free.
+
+    Budgie's panel window is five pixels larger than its strip, and those lie over every maximized window. A panel that keeps nothing
+    free, that slid out over the window or that the window reaches under really covers it. _NET_WORKAREA can't tell: it is one
+    rectangle for all monitors together."""
+    overlap = [min(panel[at] + panel[size], window[at] + window[size]) - max(panel[at], window[at]) for at, size in (('x', 'width'), ('y', 'height'))]
+    if min(overlap) > PANEL_SHADOW:
+        return False
+    try:
+        about = run('xprop', '-id', panel['window_id'], '_NET_WM_WINDOW_TYPE', '_NET_WM_STRUT_PARTIAL')
+    except subprocess.CalledProcessError:
+        return False        # closed since it was listed
+    kept = re.search(r'_NET_WM_STRUT_PARTIAL\(CARDINAL\) = ([\d, ]+)', about)
+    strut = [int(v) for v in kept[1].split(',')] if kept else []
+    if '_NET_WM_WINDOW_TYPE_DOCK' not in about or len(strut) != 12 or not any(strut[:4]):
+        return False
+    screen = re.search(r'_NET_DESKTOP_GEOMETRY\(CARDINAL\) = (\d+), (\d+)', run('xprop', '-root', '_NET_DESKTOP_GEOMETRY'))
+    if not screen:
+        return False
+    left, top, right, bottom = window['x'], window['y'], window['x'] + window['width'], window['y'] + window['height']
+    # Left, right, top, bottom: how far the window reaches into the strip along that edge of the whole screen, and its side along it.
+    reach = (strut[0] - left, right - (int(screen[1]) - strut[1]), strut[2] - top, bottom - (int(screen[2]) - strut[3]))
+    along = ((top, bottom), (top, bottom), (left, right), (left, right))
+    return not any(strut[edge] and reach[edge] > 0 and start <= strut[5 + 2 * edge] and strut[4 + 2 * edge] < end
+                   for edge, (start, end) in enumerate(along))
+
+
 def x11_hit(point):
     """Server stacking hit-test, including override-redirect menus/notifications.
 
@@ -3163,7 +3194,7 @@ def x11_foreground(query):
     if wid in stack:
         for above in reversed(stack[stack.index(wid)+1:]):
             w = by_id.get(above)
-            if w and (intersect(w, target) if point is None else
+            if w and (intersect(w, target) and not x11_beside_panel(w, target) if point is None else
                       w['x'] <= point[0] < w['x']+w['width'] and w['y'] <= point[1] < w['y']+w['height']):
                 obstruction = w
                 break
@@ -4640,8 +4671,11 @@ def live_controls(query):
                 raise RuntimeError('ambiguous Settings section heading')
             anchors = sorted((a for a in anchors if headings and a[1] >= headings[0]), key=lambda a: a[1])[:1]
         # A heading can have the words of a row below it (Encrypted links): nothing stands beside a heading.
+        # A row that grows by a message moves its button down, away from the label on its first line: REACH says how far (Connection test).
+        reach = wanted.get('reach', 0)
         beside = [found for x, y, width, height in anchors if (found := [
-            row for row in rows if row['rect'][0] >= x + width and row['rect'][1] <= y + height / 2 < row['rect'][1] + row['rect'][3]])]
+            row for row in rows if row['rect'][0] >= x + width and
+            row['rect'][1] - reach <= y + height / 2 < row['rect'][1] + row['rect'][3] + reach])]
         if len(beside) > 1:
             raise RuntimeError('ambiguous Settings row label')
         rows = beside[0] if beside else []

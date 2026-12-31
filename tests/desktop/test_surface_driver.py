@@ -963,6 +963,40 @@ class InputFoundations(unittest.TestCase):
             result=probe.x11_foreground({'geometry':self.g})
         self.assertFalse(result['ok']);self.assertEqual(result['obscuring_window'],'Settings')
 
+    def test_x11_the_shadow_of_a_panel_covers_no_window(self):
+        from tools.lab.surface_driver import probe
+        def front(window=(0, 0, 1920, 1044), panel=(0, 1039, 1920, 41), strut='0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0, 1919', kind='DOCK', screen='1920, 1080'):
+            told = {'_NET_ACTIVE_WINDOW': '_NET_ACTIVE_WINDOW(WINDOW): window id # 0xa',
+                    '_NET_CLIENT_LIST_STACKING': '_NET_CLIENT_LIST_STACKING(WINDOW): window id # 0xa, 0x14',
+                    '_NET_DESKTOP_GEOMETRY': '_NET_DESKTOP_GEOMETRY(CARDINAL) = ' + screen,
+                    '_NET_WM_STRUT_PARTIAL': '_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_' + kind + '\n_NET_WM_STRUT_PARTIAL' +
+                                             ('(CARDINAL) = ' + strut if strut else ':  not found.')}
+            box = lambda values, **more: dict(zip(('x', 'y', 'width', 'height'), values), **more)
+            window, panel = box(window, pid=7, window_id='10', name='Editor'), box(panel, pid=9, window_id='20', name='panel')
+            with patch.object(probe, 'run', side_effect=lambda *args: told[args[-1]]), patch.object(probe, 'x11_windows', return_value=[window, panel]):
+                return probe.x11_foreground({'geometry': window})['ok']
+        self.assertTrue(front())                                # Budgie: the panel's window is five pixels taller than the strip it keeps free
+        self.assertFalse(front(window=(0, 0, 1920, 1047)))      # the editor really reaches under the panel
+        self.assertFalse(front(window=(0, 0, 1920, 1080)))
+        self.assertFalse(front(strut=''))                       # a panel that keeps nothing free lies over the window
+        self.assertFalse(front(strut='0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0'))
+        self.assertFalse(front(kind='NORMAL'))                  # any other window
+        self.assertFalse(front(panel=(0, 500, 1920, 580)))      # a panel that opened over half the editor
+        # A hidden panel keeps one pixel free and slides out over the window.
+        self.assertFalse(front(window=(0, 0, 1920, 1079), panel=(0, 1040, 1920, 40), strut='0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1919'))
+        # The other edges.
+        self.assertTrue(front(window=(0, 36, 1920, 1044), panel=(0, 0, 1920, 41), strut='0, 0, 36, 0, 0, 0, 0, 0, 0, 1919, 0, 0'))
+        self.assertFalse(front(window=(0, 34, 1920, 1046), panel=(0, 0, 1920, 41), strut='0, 0, 36, 0, 0, 0, 0, 0, 0, 1919, 0, 0'))
+        self.assertTrue(front(window=(48, 0, 1872, 1080), panel=(0, 0, 53, 1080), strut='48, 0, 0, 0, 0, 1079, 0, 0, 0, 0, 0, 0'))
+        self.assertFalse(front(window=(46, 0, 1874, 1080), panel=(0, 0, 53, 1080), strut='48, 0, 0, 0, 0, 1079, 0, 0, 0, 0, 0, 0'))
+        self.assertTrue(front(window=(0, 0, 1872, 1080), panel=(1867, 0, 53, 1080), strut='0, 48, 0, 0, 0, 0, 0, 1079, 0, 0, 0, 0'))
+        self.assertFalse(front(window=(0, 0, 1874, 1080), panel=(1867, 0, 53, 1080), strut='0, 48, 0, 0, 0, 0, 0, 1079, 0, 0, 0, 0'))
+        # A smaller second monitor: its panel ends 360 pixels above the bottom of the whole screen, and only counts below that monitor.
+        second = dict(panel=(1920, 679, 1280, 41), strut='0, 0, 0, 396, 0, 0, 0, 0, 0, 0, 1920, 3199', screen='3200, 1080')
+        self.assertTrue(front(window=(1920, 0, 1280, 684), **second))
+        self.assertFalse(front(window=(1920, 0, 1280, 687), **second))
+        self.assertFalse(front(window=(1920, 0, 1280, 720), **second))
+
     def test_x11_inventory_retains_unmanaged_obscurer_without_pid(self):
         from tools.lab.surface_driver import probe
         from types import SimpleNamespace
