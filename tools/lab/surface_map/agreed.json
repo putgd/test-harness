@@ -43472,5 +43472,29 @@
   "at": "2026-12-26T19:53:08Z",
   "ours": "The check looked for the buttons of the header by names inside the program that Qt on Ubuntu 24.04 doesn't give out, so there it could never pass. Repaired, it passes.",
   "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "dialogs.diagnostics_folder_portal",
+  "desktop": "kubuntu-kde-x11",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:28:38Z",
+  "ours": "The folder window was open. KDE lists an empty second window beside it, and the check took that one for the folder window. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "dialogs.portal_portal",
+  "desktop": "kubuntu-kde-x11",
+  "build": "v26.1231.12605-nightly",
+  "at": "2026-12-31T02:28:59Z",
+  "ours": "The file window was open. KDE lists an empty second window beside it, and the check took that one for the file window. Repaired, it passes.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
+ },
+ {
+  "recipe": "tray.idle",
+  "desktop": "ubuntu-gnome-x11",
+  "build": "v26.1226.11860-nightly",
+  "at": "2026-12-26T18:39:38Z",
+  "ours": "The test desktop lacks librsvg2-common, so its top bar can't draw symbolic icons and shows coloured ones. The check looks at the bar, and there it could never pass. put.gd's icon is right.",
+  "by": "the agent that looked into the unexplained failures (test-harness #131), from the pictures and repeats on 26.1231.12657, 2026-12-31"
  }
 ]
