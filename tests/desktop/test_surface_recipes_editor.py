@@ -864,5 +864,38 @@ class PlainShell(unittest.TestCase):
                 self.assertNotIn(word, source, module.__name__)
 
 
+class MappedWindowLimit(unittest.TestCase):
+    def test_labwc_missing_window_capture_blocks_immediately_instead_of_timing_out(self):
+        def wait(fn, what):
+            for _ in range(3):
+                got = fn()
+                if got is not None:
+                    return got
+            raise AssertionError('timed out: ' + what)
+        ctx = SimpleNamespace(
+            geometry=mock.Mock(side_effect=RecipeBlocked('Wayland window cannot be placed on the desktop: labwc has no window capture and this is not the private Qt client')),
+            wait=wait,
+        )
+        with self.assertRaisesRegex(RecipeBlocked, 'labwc has no window capture'):
+            editor._mapped_window(ctx, 'askedDialog', 'the save dialog is on the screen')
+        self.assertEqual(ctx.geometry.call_count, 1)
+
+    def test_transient_unmapped_window_still_retries_until_mapped(self):
+        def wait(fn, what):
+            for _ in range(3):
+                got = fn()
+                if got is not None:
+                    return got
+            raise AssertionError('timed out: ' + what)
+        ctx = SimpleNamespace(
+            geometry=mock.Mock(side_effect=[RecipeBlocked('window not found yet'), {'x': 10, 'y': 20}]),
+            wait=wait,
+        )
+        self.assertEqual(editor._mapped_window(ctx, 'askedDialog', 'the save dialog is on the screen'), {'x': 10, 'y': 20})
+
+    def test_budgie_x11_profile_maps_editor_cancel_control_names(self):
+        self.assertEqual(load_profile('ubuntu-budgie-x11')['control_names']['editorCancel'], ['Cancel', 'Discard\u2026'])
+
+
 if __name__ == '__main__':
     unittest.main()

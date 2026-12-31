@@ -1901,7 +1901,11 @@ def _mapped_window(ctx, role, description):
     def mapped():
         try:
             return ctx.geometry(role)
-        except RecipeBlocked:
+        except RecipeBlocked as error:
+            # labwc 0.9 has no toplevel capture for non-put.gd windows (such as the desktop's portal file chooser).
+            # Surface that lab limit directly as couldnt-run instead of letting wait() time out as a put.gd failure.
+            if 'labwc has no window capture' in str(error):
+                raise
             return None
     return ctx.wait(mapped, description)
 

@@ -133,9 +133,7 @@ def _ready(ctx, inspect, backend, mode):
     if backend == 'portal':
         spec = {'title': '^' + re.escape(state['title']) + '$', 'owned': False}
         if ctx.profile.get('session') == 'x11' and ctx.host == 'container':
-            service = {('kubuntu-kde-x11', 'dialogs.portal_portal'): 'kde',
-                       ('kubuntu-kde-x11', 'dialogs.diagnostics_folder_portal'): 'kde',
-                       ('ubuntu-budgie-x11', 'dialogs.editor_save_copy_portal'): 'gtk'}.get((ctx.desktop, ctx.recipe.name))
+            service = {'kubuntu-kde-x11': 'kde', 'ubuntu-budgie-x11': 'gtk'}.get(ctx.desktop)
             if service:
                 parent = re.fullmatch(r'x11:([0-9a-fA-F]+)', state.get('parentWindow') or '')
                 if not parent or not int(parent[1], 16):
