@@ -129,19 +129,24 @@ class Filled(unittest.TestCase):
     def test_dark_outline_on_light_panel_does_not_fail_filled_icon_but_wrong_fill_still_fails(self):
         # On a light Plasma bar ([218, 225, 234]), Theme::trayOutline() adds dark plain border pixels around the filled icon.
         rows = (
-            "..pppp..",
-            ".pBBBBp.",
-            ".pBBBBp.",
-            ".pBBBBp.",
-            ".pGGGGp.",
-            ".pGGGGp.",
-            "..pppp..",
+            "..pppppp..",
+            ".pBBBBBBp.",
+            ".pBBBBBBp.",
+            ".pBBBBBBp.",
+            ".pBBBBBBp.",
+            ".pGGGGGGp.",
+            ".pGGGGGGp.",
+            ".pGGGGGGp.",
+            "..pppppp..",
         )
-        light_colours = {"B": BLUE, "G": GREEN, "p": (50, 50, 52), "y": (230, 200, 60), ".": (218, 225, 234)}
+        light_colours = {
+            "B": (45, 108, 223), "G": (31, 138, 91),
+            "p": (50, 50, 52), "y": (180, 145, 20), ".": (218, 225, 234),
+        }
         dark_colours = {"B": BLUE, "G": GREEN, "p": (210, 210, 212), ".": (29, 43, 51)}
 
         def make(palette, *grid):
-            image = Image.new("RGB", (16, len(grid) + 8), palette["."])
+            image = Image.new("RGB", (18, len(grid) + 8), palette["."])
             for y, row in enumerate(grid):
                 for x, name in enumerate(row):
                     image.putpixel((x + 4, y + 4), palette[name])
@@ -149,9 +154,15 @@ class Filled(unittest.TestCase):
 
         self.assertEqual(make(light_colours, *rows).tinted(), 1)
         self.assertLess(make(light_colours, *rows).share("green") + make(light_colours, *rows).share("blue"), .85)
-        # Plain or wrong-colour interior still fails on a light panel.
-        self.assertLess(make(light_colours, *[r.replace("BBBB", "BppB") for r in rows]).tinted(), .85)
-        self.assertLess(make(light_colours, *[r.replace("BBBB", "ByyB") for r in rows]).tinted(), .85)
+        # Plain or wrong-colour interior still fails on a light panel even when tint stays over half of solid.
+        interior_plain = list(rows)
+        interior_plain[2] = ".pBppppBp."
+        interior_plain[3] = ".pBpppBBp."
+        self.assertLess(make(light_colours, *interior_plain).tinted(), .85)
+        interior_other = list(rows)
+        interior_other[2] = ".pByyyyBp."
+        interior_other[3] = ".pByyyBBp."
+        self.assertLess(make(light_colours, *interior_other).tinted(), .85)
         self.assertEqual(make(light_colours, *[r.replace("B", "p").replace("G", "p") for r in rows]).tinted(), 0)
         # Dark panels never discount plain border pixels.
         self.assertLess(make(dark_colours, *rows).tinted(), .85)
