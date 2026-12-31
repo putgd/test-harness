@@ -1242,8 +1242,8 @@ while (live:=running('putgd')):
  if time.monotonic()>until:refused('still running: '+live,5)
  time.sleep(.1)
 info=root.lstat()
-if KEEP:raise SystemExit(0)
 if not(root.resolve()==root and stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700):refused('it is not the folder this run made',5)
+if KEEP:raise SystemExit(0)
 pending=sorted(p.name for p in root.glob('fx-*'))
 if pending:
  print(json.dumps(pending));raise SystemExit(3)
