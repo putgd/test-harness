@@ -1412,6 +1412,14 @@ class Menu:
     def _now(self):
         return self.ctx.target.capture_image(self.head)
 
+    def _card_in_place(self, image):
+        """The box of a shorter submenu that stands in the menu's place, or None. What changed around that place doesn't count: put.gd's window
+        behind loses the focus to the menu and draws its outline and header anew, right beside it (Omarchy, 2026-12-31)."""
+        left, top, right, bottom = self.place
+        cards = [b for b in tray_pixels.changed(self.bare.crop(self.place), image.crop(self.place), (0, 0, 0, 0))
+                 if b[1] == 0 and b[2] - b[0] >= (right - left) * .6 and b[3] < bottom - top]
+        return tuple(at + by for at, by in zip(cards[0], (left, top, left, top))) if len(cards) == 1 else None
+
     def _lines(self, gap=24, outlines=True):
         """The popup's text, read once it has stopped changing. Everything that changed since BEFORE is the popup;
         without a BEFORE it is all the monitor shows. Words further apart than GAP are two lines. OUTLINES False takes the lines around rows away.
@@ -1460,8 +1468,8 @@ class Menu:
                                 or replacement != self.replacement_box(one)):
                             if incomplete:
                                 return None
-                            replacement = None      # what the solid part holds is still read
-                        else:
+                            replacement = self._card_in_place(two)      # without one, what the solid part holds is still read
+                        if replacement:
                             changed = popups
             place = replacement or (self.box() if hasattr(self, 'box') else None)
             if self.alone and not place:

@@ -213,6 +213,16 @@ class OmarchyReplacementMenu(unittest.TestCase):
         self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
         self.assertEqual(ctx._tray_drawn.find('3 seconds')[1]['rect'], [433, 122, 58, 8])
 
+    def test_a_window_that_draws_its_outline_anew_beside_the_card_does_not_count(self):
+        # The window behind lost the focus to the menu, and its outline ran into the card's (2026-12-31).
+        ctx = self.opened()
+        self.card.paste((80, 80, 90), (396, 32, 626, 104))
+        self.card.paste('white', (433, 122, 439, 130))
+        self.card.paste('white', (200, 26, 640, 28))
+        menu = ctx._tray_drawn
+        self.assertNotEqual(menu.replacement_box(self.card)[:2], menu.place[:2])
+        self.assertEqual(tray._node(ctx, '3 seconds', 'menu item')['rect'], [433, 122, 58, 8])
+
     def test_dismiss_drawn_menu_closes_omarchy_card_even_with_tooltip_overlap(self):
         from PIL import Image
         box = (1672, 28, 1908, 452)
