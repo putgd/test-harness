@@ -1119,6 +1119,8 @@ class Here:
                 self.startup_problem = 'the Mint keyboard probe failed: ' + type(error).__name__
         if self.startup_problem:
             raise CouldntRun(self.startup_problem)
+        if guard.NOTED.exists():
+            self.whole()    # job() left it to this: the check gets its row now, without a start of put.gd that can prove nothing
         with run.session() as root:
             lock_args = ['--lock-session', self.lock.session] if self.lock.session else []
             yield (['--placement', 'native', '--host-profile', str(run.folder / 'host.json'), *lock_args,

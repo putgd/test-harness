@@ -14,7 +14,7 @@ import stat
 import subprocess
 import tempfile
 
-from tools.lab.map_suite import plain, results, source
+from tools.lab.map_suite import guard, plain, results, source
 from tools.lab.map_suite.api import COULDNT_RUN, PASSED, recipe_path
 from tools.lab.surface_driver import collect, redact
 from tools.lab.surface_driver.api import SCHEMA_VERSION
@@ -109,7 +109,8 @@ def _audit(run, plan, done, oldest):
         raise automated.ResultError('driver receipt disagrees with the run')
     verdict, _ = results.verdict(out, name, plan['commit'])
     # After a reset of the graphics chip the suite gives no verdict, whatever the driver saw. It can only take one away.
-    taken = done['result'] == COULDNT_RUN and done.get('graphicsReset') is True
+    taken = (done['result'] == COULDNT_RUN and done.get('graphicsReset') is True
+             and str(done.get('reason')).startswith(guard.WAS_RESET))
     if (verdict != done['result'] and not taken) or done.get('issue') != results.known_issue(out, name):
         raise automated.ResultError('driver verdict disagrees with the result')
     if done['result'] == COULDNT_RUN:

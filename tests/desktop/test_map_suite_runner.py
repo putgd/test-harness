@@ -655,11 +655,17 @@ class Batch(unittest.TestCase):
         noted, recipe = self.base / 'resets', dict(name='a.one', timeout=1)
         noted.touch()
         here, words = suite.Here(self.run_, mock.Mock(session='s'), self.base), suite.guard.WAS_RESET + 'x'
-        with mock.patch.object(suite.guard, 'graphics_reset', return_value=words), mock.patch.object(suite, 'enter_job'):
-            with mock.patch.object(suite.guard, 'NOTED', noted), here.job(recipe):
-                with self.assertRaisesRegex(CouldntRun, words), mock.patch.object(self.run_, 'session', return_value=contextlib.nullcontext(self.base / 'root')), \
-                        here.session(self.run_):
+        with mock.patch.object(suite.guard, 'graphics_reset', return_value=words) as asked, mock.patch.object(suite, 'enter_job'):
+            with mock.patch.object(suite.guard, 'NOTED', noted), here.job(recipe), \
+                    mock.patch.object(self.run_, 'session', side_effect=lambda: contextlib.nullcontext(self.base / 'root')) as private:
+                with self.assertRaisesRegex(CouldntRun, words), here.session(self.run_):
+                    self.fail('put.gd was started on a broken desktop')
+                private.assert_not_called()
+                asked.side_effect = [None, words]      # it comes while the check runs
+                with self.assertRaisesRegex(CouldntRun, words), here.session(self.run_):
                     pass
+                private.assert_called_once_with()
+                asked.side_effect = None
             with mock.patch.object(suite.guard, 'NOTED', self.base / 'none'), self.assertRaisesRegex(CouldntRun, words), here.job(recipe):
                 pass
 

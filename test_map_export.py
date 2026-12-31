@@ -115,16 +115,16 @@ class MapExportTests(unittest.TestCase):
             path = run / 'results.json'
             done, = json.loads(path.read_bytes())['results']
             for claimed in ('passed', 'failed', 'couldnt-run'):
-                for reset in (True, 'yes', None):
-                    with self.subTest(saw=saw, claimed=claimed, reset=reset):
-                        path.write_text(json.dumps(dict(results=[dict(done, result=claimed, reason=said, graphicsReset=reset)])))
-                        if claimed != saw and not (claimed == 'couldnt-run' and reset is True):
+                for reset, reason in (True, said), ('yes', said), (1, said), (None, said), (True, 'the window never opened'):
+                    with self.subTest(saw=saw, claimed=claimed, reset=reset, reason=reason):
+                        path.write_text(json.dumps(dict(results=[dict(done, result=claimed, reason=reason, graphicsReset=reset)])))
+                        if claimed != saw and not (claimed == 'couldnt-run' and reset is True and reason == said):
                             with self.assertRaisesRegex(automated.ResultError, 'driver verdict disagrees'):
                                 export([good, run], self.output)
                             continue
                         rows = self.record([good, run])['checks']
                         self.assertIn(('kubuntu-kde-wayland', 'passed'), {(r['desktop'], r['result']) for r in rows})   # the others go out
-                        if claimed == 'couldnt-run':
+                        if claimed == 'couldnt-run' and reason == said:
                             row, = (r for r in rows if r['desktop'] == 'debian-kde-wayland')
                             self.assertEqual(row['result'], 'couldnt-run')
                             self.assertIn('graphics chip was reset', row['sentence'])
