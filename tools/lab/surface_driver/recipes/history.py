@@ -348,8 +348,8 @@ def _cli(ctx, *args):
 
 
 def _page_says(ctx, said):
-    """The words beside Previous and Next are SAID. Mint's Qt 6.4 passes no ids on: there it is the one label that says so (#3184)."""
-    if ctx.profile.get('at_spi', {}).get('object_names') is False:
+    """The words beside Previous and Next are SAID. Some X11 desktops' Qt passes no ids on: there it is the one label that says so (#3184)."""
+    if ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx):
         return len(_nodes(ctx, name=said)) == 1
     return any(said in (node.get('name') or node.get('text') or '') for node in _nodes(ctx, objectName='historyPagePosition'))
 

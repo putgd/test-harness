@@ -282,7 +282,7 @@ def _icon_rows(ctx, selector):
         if there(buttons := ctx.accessible(button)):
             selector.update(button)     # clicks and the wheel look for it by the same words
             found = buttons
-    if not there(found) and not tier1:
+    if not there(found) and (not tier1 or _plasma(ctx)):
         # In some weeks put.gd's title is a greeting while it is idle ("put.gd - Happy Holidays!"), and a desktop may give that as the name.
         roles = ('menu',) if selector.get('role') == 'menu' else ('label', 'button')
         candidates = ({item.get('title') for item in ctx.tray()} | {'put.gd'})
@@ -597,6 +597,20 @@ def _menu_activity(ctx):
     if not isinstance(menu, dict) or not isinstance(menu.get('rows'), list):
         ctx.blocked('the resident reports no tray menu activity (diagnostics.trayMenu); this build predates it', 670)
     return menu
+
+
+SUBMENUS = ('Other captures', 'Edit image', 'Copy from region', 'Files & albums')     # the rows that open one
+
+
+def _served_rows(ctx):
+    """The rows put.gd told the desktop about, submenus' rows included. None where Qt's own tray icon keeps no such record (Kubuntu on X11)."""
+    if (ctx.call('ui.snapshot')['diagnostics'].get('trayMenu') or {}).get('native') is False:
+        return None
+    def every(rows):
+        for row in rows:
+            yield row
+            yield from every(row.get('children', []))
+    return list(every(_menu_activity(ctx)['rows']))
 
 
 def _asked(menu):
@@ -1122,10 +1136,6 @@ def _rows_by_pixels(ctx, name):
         """The beginning of a long row that Omarchy's card ends with …, or None. Without that mark it is another, shorter row."""
         start = re.sub(r'[^a-z0-9]+$', '', plain(line))
         return start if line['text'].rstrip().endswith(('…', '.')) and 12 <= len(start) < len(wanted) and wanted.startswith(start) else None
-    def served(rows):
-        for row in rows:
-            yield row
-            yield from served(row.get('children', []))
     for wheel in (0, -10, 10) if (_profile(ctx).get('pixels') or {}).get('scroll_menu') else (0,):
         box = menu.box()
         if wheel and box:       # Omarchy's card shows part of a long menu
@@ -1141,7 +1151,8 @@ def _rows_by_pixels(ctx, name):
         if found:
             break
     # What put.gd told the desktop about the row: a greyed row can't be read off its pixels for certain, nor every mark in its words.
-    told = [row for row in served(_menu_activity(ctx)['rows'] if found else ()) if row.get('visible', True) and (
+    record = _served_rows(ctx) if found else []
+    told = [row for row in record or [] if row.get('visible', True) and (
         tray_pixels.normal(row.get('label', '')).startswith(wanted) if name.endswith('*') else tray_pixels.normal(row.get('label', '')) == wanted)]
     rows = []
     for line in found:
@@ -1154,7 +1165,7 @@ def _rows_by_pixels(ctx, name):
         enabled = {row.get('enabled') for row in same}
         rows.append({'name': same[0]['label'] if name.endswith('*') and len(same) == 1 else line['text'] if name.endswith('*') else name,
                      'role': 'menu item', 'rect': line['rect'], 'by_pixels': True,
-                     'submenu': any(row.get('children') for row in same), **({'enabled': enabled.pop()} if len(enabled) == 1 else {})})
+                     'submenu': any(row.get('children') for row in same) or record is None and name in SUBMENUS, **({'enabled': enabled.pop()} if len(enabled) == 1 else {})})
     return rows
 
 
@@ -1722,11 +1733,7 @@ def _submenu_row(ctx, name, rects, plain):
 
 def _told_enabled(ctx, fits):
     """{'enabled': ...} as put.gd told the desktop for the row whose words FIT, or {} if no row does or they differ."""
-    def served(rows):
-        for row in rows:
-            yield row
-            yield from served(row.get('children', []))
-    enabled = {row.get('enabled') for row in served(_menu_activity(ctx)['rows']) if row.get('visible', True) and fits(row.get('label', ''))}
+    enabled = {row.get('enabled') for row in _served_rows(ctx) or [] if row.get('visible', True) and fits(row.get('label', ''))}
     return {'enabled': enabled.pop()} if len(enabled) == 1 else {}
 
 
