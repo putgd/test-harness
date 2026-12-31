@@ -260,11 +260,22 @@ class TopBar(Mint):
 
     def __init__(self, out, red):
         super().__init__(out, red)
-        self.desktop = 'ubuntu-gnome-x11'
+        self.desktop, self.lit = 'ubuntu-gnome-x11', False
 
-    def drag_drawn(self, start, *how):
+    def looks(self):
+        screen = super().looks()
+        if self.lit:
+            screen.paste((250, 250, 250), (276, 0, 316, 30))
+        return screen
+
+    def drag_drawn(self, start, end, *how):
         self.expect(start[1] > 30, 'the drag starts below the bar')
-        super().drag_drawn(start, *how)
+        super().drag_drawn(start, end, *how)
+        self.lit = end[1] < 30          # the pointer stays on an icon of the bar
+
+    def click_drawn(self, *how, **more):
+        super().click_drawn(*how, **more)
+        self.lit = False
 
 
 class OverTheMenu(unittest.TestCase):
@@ -374,7 +385,8 @@ class OverTheMenu(unittest.TestCase):
                 self.assertEqual(menu_shortcut.stays_open(SimpleNamespace(desktop=desktop)), desktop in kept)
 
     def test_the_drag_starts_away_from_the_panel(self):
-        self.assertEqual(menu_shortcut.drag_over((1652, 16, 1900, 616), 1080), ((1900, 616), (1652, 16)))
+        for box in ((1652, 16, 1900, 616), (1300, 16, 1900, 1064)):      # the second one is as tall as the screen
+            self.assertEqual(menu_shortcut.drag_over(box, 1080), (box[2:], box[:2]))
         self.assertEqual(menu_shortcut.drag_over((1400, 440, 1700, 1040), 1080), ((1400, 440), (1700, 1040)))
 
     def test_gnome_asks_to_close_the_menu_and_then_the_shortcut_works(self):

@@ -33,9 +33,9 @@ def inner(box):
 
 
 def drag_over(box, height):
-    """Where a drag over BOX starts and ends: it starts at the corner away from the panel the menu hangs on. HEIGHT is the screen's. On
-    GNOME's X11 session a drag that starts on the top bar never reaches put.gd (putgd/put.gd-desktop#4467); one may end there."""
-    return (box[2:], box[:2]) if box[1] + box[3] < height else (box[:2], box[2:])
+    """Where a drag over BOX, the place of a menu, starts and ends. HEIGHT is the screen's. A menu near the top may hang on a top bar, and
+    on GNOME's X11 session a drag that starts there never reaches put.gd (putgd/put.gd-desktop#4467). So that drag only ends there."""
+    return (box[2:], box[:2]) if box[1] < height // 4 else (box[:2], box[2:])
 
 
 def shared(saved, shown):
@@ -158,6 +158,8 @@ def closes_tray_menu(ctx):
             time.sleep(1)
         if stays_open(ctx):
             ctx._try_clear_screen()
+        off_the_icon(ctx)       # the drag may have ended on the bar, and an icon that lights up there would pass for the menu
+        time.sleep(.5)
         if is_open(before, box):
             tray._dismiss_menu(ctx, keys=False)
             time.sleep(1)
