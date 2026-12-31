@@ -32,6 +32,12 @@
       "role": "check box"
     }
   },
+  "control_names": {
+    "editorCancel": [
+      "Cancel",
+      "Discard\u2026"
+    ]
+  },
   "dialogs": {
     "backends": {
       "portal": {

@@ -288,6 +288,21 @@ def test_kde_lists_an_empty_window_beside_its_folder_window(portal_x11):
     assert ctx.profile['windows']['portalFileDialog']['x11_portal']['pin'] == [8, '20']
 
 
+@pytest.mark.parametrize('desktop,recipe,service', [
+    ('ubuntu-budgie-x11', 'dialogs.edit_image_portal', 'gtk'),
+    ('ubuntu-budgie-x11', 'dialogs.cancel_portal', 'gtk'),
+    ('kubuntu-kde-x11', 'dialogs.mcp_file_dialogs_portal', 'kde'),
+    ('kubuntu-kde-x11', 'dialogs.cancel_portal', 'kde'),
+])
+def test_every_x11_portal_dialog_recipe_uses_x11_portal_matching(portal_x11, desktop, recipe, service):
+    x, state, context = portal_x11
+    x.active, x.service = '20', service
+    ctx = context(desktop, recipe)
+    dialogs._ready(ctx, lambda: state, 'portal', state['mode'])
+    assert ctx.profile['windows']['portalFileDialog']['x11_portal']['service'] == service
+    assert ctx.profile['windows']['portalFileDialog']['x11_portal']['pin'] == [8, '20']
+
+
 def test_asked_for_the_reason_the_probe_says_what_the_file_window_lacks(portal_x11):
     x, state, _ = portal_x11
     x.active, x.drawn = '20', 0
