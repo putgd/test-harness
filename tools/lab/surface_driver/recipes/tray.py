@@ -3753,7 +3753,8 @@ def shortcut_suffix(ctx):
         in_turn.look(ctx, lambda: hotkeys({action: 'Ctrl+Shift+F%d' % n for n, action in enumerate(CHORDS, 2)}), shown,
                      lambda: hotkeys(CHORDS), shows=words)
     in_turn.end(ctx)
-# suite.py asks. Omarchy's menu draws words and arrows only (2026-12-31), so there it can only stop.
+# suite.py asks. Omarchy's bar (Quickshell) never reads the hotkeys of any program's tray menu, so there it can only stop (2026-12-31).
+# agreed.json has the reason for the map.
 shortcut_suffix.made_for = lambda desktop, having: not desktop.startswith('omarchy')
 
 
