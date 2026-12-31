@@ -90,10 +90,7 @@ def _replace_field(ctx, control, value):
     ctx.keys('Ctrl+A')
     if not value:
         ctx.keys('BackSpace')
-    elif any(ch in value for ch in '\\{}') and (
-        ctx.profile.get('settings', {}).get('clipboard_write_command')
-        or ctx.profile.get('desktop') == 'ubuntu-gnome-x11'
-    ):
+    elif any(ch in value for ch in '\\{}'):
         breaks.write_clipboard(ctx, value)
         ctx.wait(lambda: ctx.clipboard_matches(value), 'the clipboard holds the text to paste')
         ctx.keys('Ctrl+A', 'Ctrl+V')
