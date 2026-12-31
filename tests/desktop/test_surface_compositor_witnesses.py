@@ -892,6 +892,7 @@ class PixelWitness(unittest.TestCase):
                 return {'ok': False, 'error': 'RuntimeError: Wayland window cannot be placed on the desktop: put.gd: '+str(error)}
             return {'ok': True, 'result': dict(zip(('x', 'y', 'width', 'height'), frame), pid=42)}
         ctx.target.probe = geometry
+        ctx.geometry = ctx._geometry      # each single look is counted here
         with patch.object(probe, 'owned', return_value=True), patch.object(probe, 'app_id_names', return_value=True), \
              patch.object(probe, 'wlr_outputs', return_value=[[0, 0, 320, 200]]) as outputs, \
              patch.object(probe, 'grim', side_effect=lambda wid=None: self.window if wid else stale) as capture:

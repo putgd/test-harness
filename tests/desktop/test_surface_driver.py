@@ -508,6 +508,7 @@ class StartedBeforeInput(unittest.TestCase):
         self.ctx.target.capture_image=lambda head:None
         self.ctx.target.events=lambda *_:None
         self.answers=['initializing']
+        self.enterContext(patch('tools.lab.surface_driver.context.STARTING_SECONDS',1))
         for name,act in ways.items():
             self.begin()
             with self.subTest(way=name),self.assertRaisesRegex(RecipeBlocked,'had not finished starting'):

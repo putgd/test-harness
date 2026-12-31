@@ -112,7 +112,8 @@ class DriverContext(Context):
             self.__dict__.pop(kept, None)   # and what else it noted about its own run
         self.profile.update(self._tier1_policy if recipe is None or recipe.name.startswith('outcomes') else self._map_policy)
         self._current_window, self._popup, self._input_head = None, None, 0
-        self._app_ready, self._while_starting, self._places = False, False, {}
+        # What each check asks for itself, before its first input. Setting up the run waits for nothing.
+        self._app_ready, self._while_starting, self._places = recipe is None, False, {}
         self._recording_bar_before = None
         self._history_display_pid = None
         self.frames, self.notes, self.reviews = [], [], []
@@ -519,7 +520,7 @@ class DriverContext(Context):
     def geometry(self, window):
         """Where WINDOW is, once it stays there: two looks in a row have to agree. The look before counts too, so a window that
         rests is read once. While it opens, or another one opens beside it, its place and size change for a moment (Omarchy, 2026-12-31)."""
-        if window == 'editor.canvas' or self._press_open:
+        if window == 'editor.canvas' or getattr(self, '_press_open', False):
             return self._geometry(window)       # the canvas follows its window; a drag moves what it holds
         places, until = self.__dict__.setdefault('_places', {}), time.monotonic()+SETTLE_SECONDS
         while True:
