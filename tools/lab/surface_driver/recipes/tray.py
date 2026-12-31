@@ -356,7 +356,8 @@ def _icon_node(ctx, timeout=10):
         return None
 
 
-TRAY_TITLES = ('Capturing', 'Processing', 'Uploading', 'Upload complete', 'Saved', 'Last action failed')
+FAILED_TITLE = 'Last action failed'
+TRAY_TITLES = ('Capturing', 'Processing', 'Uploading', 'Upload complete', 'Saved', FAILED_TITLE)
 
 
 def _glyphs_of(ctx, item):
@@ -390,8 +391,13 @@ def _published_glyphs(ctx, busy=False):
     first = read()
     time.sleep(1.5)
     item = read()
-    for _ in range(10 if busy else 0):      # how the last capture went shows for a moment
-        if [p['sha256'] for p in item['icon_pixmaps']] == [p['sha256'] for p in first['icon_pixmaps']]:
+    def passing():
+        # How the last capture went shows for a moment. The mark of a failed one stays long enough to be read twice the same,
+        # and is gone when the bar is searched for it (Fedora Budgie, 2026-12-31).
+        return ([p['sha256'] for p in item['icon_pixmaps']] != [p['sha256'] for p in first['icon_pixmaps']]
+                or item.get('tooltip', {}).get('title', '').startswith(FAILED_TITLE))
+    for _ in range(10 if busy else 0):
+        if not passing():
             break
         first = item
         time.sleep(1.5)

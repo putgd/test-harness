@@ -521,6 +521,27 @@ class TheNextBannerComes(unittest.TestCase):
             looks('gnome-shell*', 9)
 
 
+class TheIconOfAFailedCapture(unittest.TestCase):
+    """menu_shortcut.closes_tray_menu on Fedora Budgie, 2026-12-31: put.gd shows its failure mark for eight seconds."""
+
+    def test_the_menu_is_looked_for_at_the_icon_that_stays(self):
+        def item(sha, title):
+            return [{'icon_pixmaps': [{'width': 24, 'height': 24, 'sha256': sha}], 'tooltip': {'title': title}}]
+        failed, idle = item('mark', 'Last action failed'), item('tree', 'put.gd - Happy Holidays!')
+
+        def read(*rows, busy=True):
+            rows = list(rows)
+            ctx = SimpleNamespace(tray=lambda pixels: rows.pop(0) if len(rows) > 1 else rows[0], note=lambda text: None,
+                                  call=lambda method: {'diagnostics': {}}, blocked=mock.Mock(side_effect=RecipeBlocked))
+            with mock.patch.object(tray, '_glyphs_of', side_effect=lambda ctx, item: item['icon_pixmaps'][0]['sha256']), mock.patch('time.sleep') as slept:
+                return tray._published_glyphs(ctx, busy)[0], slept.call_count
+        self.assertEqual(read(failed, failed, failed, idle), ('tree', 4))
+        self.assertEqual(read(idle), ('tree', 1))
+        self.assertEqual(read(failed), ('mark', 11), 'one that never goes is looked for as it is')
+        with self.assertRaises(RecipeBlocked):
+            read(failed, busy=False)
+
+
 class WhichWindow(unittest.TestCase):
     """put.gd 26.1230.12579 began to ask on Hyprland which window "Capture window" in the tray means."""
 
