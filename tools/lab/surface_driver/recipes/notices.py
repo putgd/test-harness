@@ -42,11 +42,15 @@ def _card(part):
     """The banner alone, where it is a box of one colour in PART of the screen, or None. The lines of a wallpaper beside it cost the reader
     its words (Hyprland on NixOS, 2026-12-31). A bar is lower than a banner, and a wallpaper or a window doesn't end within PART."""
     _, ImageChops, _ = image_modules()
-    from PIL import Image
+    from PIL import Image, ImageFilter
     part = part.convert('RGB')
     for count, colour in sorted(part.getcolors(part.width * part.height), reverse=True)[:6]:
         red, green, blue = ImageChops.difference(part, Image.new('RGB', part.size, colour)).split()
-        box = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 0 if v else 255).getbbox()
+        mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 0 if v else 255)
+        box = mask.filter(ImageFilter.MinFilter(5)).getbbox()       # single dots of the colour lie in the bar's words too
+        if not box:
+            continue
+        box = max(0, box[0] - 2), max(0, box[1] - 2), min(part.width, box[2] + 2), min(part.height, box[3] + 2)
         width, height = box[2] - box[0], box[3] - box[1]
         if width >= 200 and 40 <= height <= part.height * .7 and count >= width * height * .6:
             return part.crop(box)
@@ -67,10 +71,11 @@ def _drawn(ctx, words):
     ctx.note('%d different pictures of the place of the banners' % len(parts))
     # One way of reading can take a 0 for a 6, and does so in every picture of the same banner (Hyprland on NixOS, 2026-12-31).
     # So the numbers count once two ways read the same; what only one way ever read is the answer when nothing else is.
-    ways = (lambda part: tray._ocr(ctx, part, layout=6), lambda part: tray._ocr(ctx, part, layout=11, uneven=True),
-            lambda part: tray._ocr(ctx, tray._dark_on_light(part), layout=6),
-            lambda part: (card := _card(part)) and tray._ocr(ctx, card, layout=6) or [],
-            lambda part: (card := _card(part)) and tray._ocr(ctx, tray._dark_on_light(card), layout=6) or [])
+    # The banner alone comes first: there 34 of 36 readings on NixOS were right, and with the wallpaper around it 6 of 72.
+    ways = (lambda part: (card := _card(part)) and tray._ocr(ctx, card, layout=6) or [],
+            lambda part: (card := _card(part)) and tray._ocr(ctx, tray._dark_on_light(card), layout=6) or [],
+            lambda part: tray._ocr(ctx, part, layout=6), lambda part: tray._ocr(ctx, part, layout=11, uneven=True),
+            lambda part: tray._ocr(ctx, tray._dark_on_light(part), layout=6))
     read_by, instead = {}, ''
     # The last ones first would be those from after the banner; in the middle it is drawn in full.
     for part in sorted(parts[:14], key=lambda part: abs(parts.index(part) - len(parts) // 2)):

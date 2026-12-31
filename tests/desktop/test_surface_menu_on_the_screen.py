@@ -94,5 +94,6 @@ def test_a_banner_is_cut_out_of_the_wallpaper_beside_it():
     assert notices._card(corner) is None
     draw.rectangle((210, 40, 509, 104), fill=(40, 85, 119), outline=(68, 119, 153), width=2)
     draw.rectangle((217, 66, 480, 78), fill='white')     # its words
+    corner.putpixel((300, 10), (40, 85, 119))       # in the bar
     card = notices._card(corner)
     assert card.size == (296, 61) and card.getpixel((0, 0)) == (40, 85, 119)
