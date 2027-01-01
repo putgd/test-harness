@@ -128,7 +128,7 @@ def native_viewport(ctx, control, geometry, attempt):
     if len(rows) > 1:
         ctx.blocked('Native Settings viewport target is ambiguous: ' + control, issue=856)
     if not rows or not rows[0].get('rect'):
-        # Save & share with all its capture routes is four windows long: the second half of the looks takes bigger steps.
+        # Save & share with all its capture routes is about three windows long: the second half of the looks takes bigger steps.
         return 60 if attempt == 0 else SEARCH if attempt < 10 else 2 * SEARCH
     row = rows[0]
     if row.get('enabled') is False:
