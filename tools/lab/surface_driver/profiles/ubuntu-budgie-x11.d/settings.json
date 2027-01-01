@@ -27,6 +27,9 @@
     "everyday.retry_local_copy": {
       "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry local copy"]}
     },
+    "everyday.copy_again": {
+      "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Copy again"]}
+    },
     "error_log.unlock": {
       "errorLogStep_retry": {"page": "Error log", "role": "push button", "names": ["Retry upload"]}
     },

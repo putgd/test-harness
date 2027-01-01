@@ -206,7 +206,7 @@ def redact_and_upload(ctx):
         ctx.text.open = False
         service, page = _panel_lane(ctx, scope)
         asked, wrong, more, proofs = [], [], [], text.Proofs(ctx)
-        words = 'the picture on the server hides the address and nothing else'
+        words = 'the picture on the server hides the address and leaves the other lines, with an empty one between, unchanged'
         older = _earlier(ctx, scope, page, service, 'Redact and upload')
         for way in ('button', 'Return'):
             if ctx.text.open and way == 'Return':
@@ -340,7 +340,7 @@ def edit_and_false_alarm(ctx):
         ctx.keys('Ctrl+Return')
         got = text.pixels(download(ctx, scope, link_of(uploaded(ctx, previous))))
         text.keep_picture(ctx, 'edited-on-the-server.png', got)
-        words = 'the picture uploaded from the editor hides the address and nothing else'
+        words = 'the picture uploaded from the editor hides the address and leaves the other lines, with an empty one between, unchanged'
         proofs.nothing(judged(shown, got), 'sensitive.edit', words, 'compared/edited-on-the-server.png')
         proofs.refuses(older, lambda picture: judged(shown, picture), 'sensitive.edit')
         proofs.end()
@@ -1874,7 +1874,7 @@ def private_item(ctx):
         link = ctx.wait(lambda: (c if (c := text.clipboard(scope)) not in (None, mark) else None), 'the album link', timeout=45).decode()
         got = shared(ctx, scope, link)
         proofs = text.Proofs(ctx)
-        proofs.nothing(judged(shown, text.pixels(got['items'][0]['data'])), 'sensitive.page-item', 'the picture in the shared album hides the address and nothing else',
+        proofs.nothing(judged(shown, text.pixels(got['items'][0]['data'])), 'sensitive.page-item', 'the picture in the shared album hides the address and leaves the other lines, with an empty one between, unchanged',
                        'compared/album-1-item-1.png')
         ctx.expect(got['items'][0]['caption'] == 'who to ask', 'the album keeps its caption')
 

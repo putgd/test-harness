@@ -42,6 +42,16 @@ class WordsOffTheScreen(unittest.TestCase):
             moved.assert_called_once_with(52, 338, head=0)      # the corner of the window: the pointer would lie on the words
             drawn.assert_called_once_with(ctx, 'album', {'name': 'Encrypted*', 'role': 'label'}, 6)
 
+    def test_the_category_button_goes_by_its_words_only_where_qt_tells_no_object_names(self):
+        system = lambda release: {'target': {'session_type': 'x11', 'os': {'ID': 'ubuntu', 'VERSION_ID': release}}}
+        words = {'name': 'Show history items'}
+        for profile, release, sought in (({'desktop': 'ubuntu-budgie-x11'}, '24.04', words), ({'desktop': 'mint-cinnamon-x11', 'at_spi': {'object_names': False}}, '24.04', words),
+                                         ({'desktop': 'ubuntu-gnome-wayland'}, '26.04', 'historyCategoryMenu')):
+            ctx = mock.Mock(profile=profile, package='deb', environment=system(release))
+            with mock.patch.object(history, '_drawn_words', return_value='Images') as drawn:
+                self.assertEqual(history._button_says(ctx), 'Images')
+            drawn.assert_called_once_with(ctx, 'history', sought, 7)
+
     def drawn(self, rect, **box):
         """What is read of a label at RECT, with the real look for it and a tesseract that always reads something."""
         def accessible(query):

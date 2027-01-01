@@ -494,6 +494,20 @@ class SettingsWithoutIds(unittest.TestCase):
         with patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04'):
             self.assertFalse(uses_alias())
 
+    def test_the_buttons_of_the_hotkeys_page_are_found_as_on_mint(self):
+        from tools.lab.surface_driver.profiles import _mint_settings, settings_input
+        ctx, mint = self.ctx, _mint_settings()
+        for action in ('Region', 'Window', 'Desktop', 'Edit', 'Record', 'Clipboard'):
+            for control in ('record%sShortcut' % action, 'clear%sShortcut' % action):
+                options = settings_input(ctx, control)
+                self.assertEqual(options['live_controls'], {control: mint['live_controls'][control]})
+                self.assertEqual(options['foreground_script'], mint['input_state_script'])      # only looks which window is in front
+                for change in (patch.object(ctx, 'package', 'appimage'), patch.dict(ctx.profile, desktop='kubuntu-kde-x11'),
+                               patch.dict(ctx.environment['target']['os'], VERSION_ID='26.04')):
+                    with change:
+                        self.assertNotIn('foreground_script', settings_input(ctx, control))
+        self.assertNotIn('foreground_script', settings_input(ctx, 'settingsSection2'))
+
     def test_a_drop_down_without_an_entry_of_its_own_is_found_by_the_words_beside_it(self):
         from tools.lab.surface_driver.profiles import settings_input
         ctx = self.ctx

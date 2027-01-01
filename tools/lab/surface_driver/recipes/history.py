@@ -461,7 +461,9 @@ def _shorten(ctx, address):
 
 def _button_says(ctx):
     """The words on the category button, read off the screen: a screen reader hears another text."""
-    return _drawn_words(ctx, 'history', 'historyCategoryMenu', 7)
+    # Only the name: Qt 6.8 calls a button with a menu by another role than Qt 6.4.
+    nameless = ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx)     # Ubuntu 24.04's Qt (Budgie X11, 2027-01-01)
+    return _drawn_words(ctx, 'history', {'name': 'Show history items'} if nameless else 'historyCategoryMenu', 7)
 
 
 def _drawn_words(ctx, window, name, layout):

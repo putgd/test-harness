@@ -205,7 +205,7 @@ CONTROLS = {
 }
 
 
-def _press(ctx, name, role=None, button='left'):
+def _press(ctx, name, role=None, button='left', stay=False):
     name = CONTROLS.get(name, name)
     node = _node(ctx, name, role)
     ctx.expect(node.get('enabled', True), 'desktop control is enabled: ' + name)
@@ -217,7 +217,8 @@ def _press(ctx, name, role=None, button='left'):
         # Without what a reading can get wrong: the dots at the end, the value after the name.
         ctx._tray_drawn.press('Output:' if name.startswith('Output: ') else name.rstrip('…*'),
                               opens=bool(node.get('submenu')) and (
-                                  'cinnamon' in ctx.environment['desktop'] or 'budgie' in ctx.environment['desktop'] or _plasma(ctx)))
+                                  'cinnamon' in ctx.environment['desktop'] or 'budgie' in ctx.environment['desktop'] or _plasma(ctx)),
+                              **({'stay': True} if stay else {}))
         return node
     # Preserve shell/application ownership through the independent hit-test.
     with_shortcut = node.get('name', '').startswith(name + '\t')
@@ -1807,7 +1808,11 @@ def _row_names(ctx, names, labels):
     """The names of the open menu's rows that fit NAMES. Where the desktop keeps the old name of a renamed row, the words
     drawn in the menu count: whichever of put.gd's LABELS they are."""
     if not _profile(ctx).get('menu', {}).get('names_can_be_old'):
-        return [n['name'] for name in names for n in _nodes(ctx, name, 'menu item')]
+        found = [n['name'] for name in names for n in _nodes(ctx, name, 'menu item')]
+        if _by_pixels(ctx) or getattr(ctx, '_tray_rows_drawn', False):
+            # Read off the screen, the row's icon can be a letter or two: "1 Show recording (live)" (Budgie on X11, 2027-01-01).
+            found = [rest if (rest := re.sub(r'^\S{1,2} ', '', text)) in labels else text for text in found]
+        return found
     said = {_plain(text) for _, text in _rows_said(ctx)}
     return [label for label in labels if _plain(label) in said]
 

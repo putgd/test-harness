@@ -137,6 +137,19 @@ class SuitePlanTests(unittest.TestCase):
         every = {d['id'] for d in json.loads((automated.HERE / 'model.json').read_text(encoding='utf-8'))['desktops']}
         self.assertEqual(every - {'omarchy-hyprland-wayland'}, told)
 
+    def test_checks_stay_away_from_desktops_that_lack_what_they_need(self):
+        every = {path.stem for path in (Path(planner.__file__).parent / 'tools/lab/surface_driver/profiles').glob('*.json')} - {'control-names'}
+        self.assertLessEqual(set(planner.CHROME), every)
+        recipes = {r.name: r for r in planner._recipes()}
+        for name, here, elsewhere in (('scroll.long_page', sorted(every - set(planner.CHROME)), planner.CHROME),
+                                      ('history.minimize', ['fedora-gnome-wayland', 'fedora45-gnome-wayland'], ['ubuntu-gnome-wayland', 'fedora45-kde-wayland']),
+                                      ('tray.resident_close', ['neon-unstable-kde-wayland', 'ubuntu-gnome-x11', 'fedora-budgie-wayland'],
+                                       ['mint-cinnamon-x11', 'omarchy-hyprland-wayland', 'nixos-hyprland-wayland'])):
+            for desktop in here:
+                self.assertEqual(planner.classify(recipes[name], desktop)[0], 'gated', (name, desktop))
+            for desktop in elsewhere:
+                self.assertEqual(planner.classify(recipes[name], desktop)[0], 'local', (name, desktop))
+
     def test_new_or_unbounded_checks_fail_closed(self):
         ordinary = run.discover('editor.undo')[0]
         for timeout in (0, -1, None, math.inf, math.nan, planner.MAX_SECONDS + 1):

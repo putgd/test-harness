@@ -76,7 +76,34 @@ class BesideTheTaskbar(unittest.TestCase):
         self.assertEqual(self.find(self.bar(red=[340]), 'RED')['rect'], [341, 9, 18, 18])
 
 
-class HotkeysInTheMenu(unittest.TestCase):
+class BesideTheNextIcon(unittest.TestCase):
+    """The dot of a recording ends 3 px before the next icon on Budgie's panel (X11, 2027-01-01)."""
+    PANEL, GREY = BesideTheTaskbar.PANEL, BesideTheTaskbar.GREY
+    bar = BesideTheTaskbar.bar
+
+    def mark(self, colour):
+        icon = BesideTheTaskbar.mark(self, colour)
+        ImageDraw.Draw(icon).ellipse((11, 0, 19, 8), fill=(229, 72, 77, 255))
+        return icon
+
+    def find(self, bar):
+        return tray_pixels.locate(bar, (0, 0, *bar.size), [tray_pixels.glyph(self.mark(self.GREY))])['rect']
+
+    def test_the_icon_is_told_from_its_neighbour(self):
+        bar = self.bar(grey=[340])
+        alone = self.find(bar)
+        ImageDraw.Draw(bar).rectangle((alone[0] + alone[2] + 3, 10, 380, 26), fill=(150, 170, 220))
+        self.assertEqual(self.find(bar), alone)
+
+    def test_neighbours_alone_are_not_the_icon(self):
+        bar = self.bar()
+        ImageDraw.Draw(bar).rectangle((340, 10, 357, 26), fill=(150, 170, 220))
+        ImageDraw.Draw(bar).rectangle((360, 10, 380, 26), fill=(150, 170, 220))
+        with self.assertRaisesRegex(tray_pixels.NoMatch, 'no drawn panel glyph'):
+            self.find(bar)
+
+
+class WordsBesideTheMenu(unittest.TestCase):
     def read(self, *rows):
         menu = Mock()
         menu._lines.return_value = None, [{'text': text, 'rect': [x, y, 90, 12]} for text, x, y in rows]
@@ -389,7 +416,7 @@ class SubmenuThatStaysAway(unittest.TestCase):
 class SubmenuThatOpensUnderThePointer(unittest.TestCase):
     """Mint, 2026-12-23: resting on the row had opened the submenu, and the click after it, more than a second later, closed it again."""
 
-    def press(self, submenu, opens=True):
+    def press(self, submenu, opens=True, moved=None, **more):
         plain, clicks, noted = Image.new("RGB", (1920, 1080), "white"), [], []
         lit = plain.copy()
         lit.paste((225, 225, 225), (1681, 757, 1883, 783))      # the row under the pointer
@@ -397,13 +424,13 @@ class SubmenuThatOpensUnderThePointer(unittest.TestCase):
         if submenu:
             lit.paste((250, 250, 250), (1480, 757, 1680, 840))
             lit.paste((0, 0, 0), (1500, 765, 1600, 830))
-        ctx = SimpleNamespace(note=noted.append, target=SimpleNamespace(capture_image=lambda head: lit, pointer=lambda *a, **k: None),
+        ctx = SimpleNamespace(note=noted.append, target=SimpleNamespace(capture_image=lambda head: lit, pointer=lambda *a, **k: None if moved is None else moved.append(len(clicks))),
                               click_drawn=lambda x, y, *a: clicks.append((x, y)), environment={"desktop": "mint-cinnamon-x11"})
         menu = monitors.Menu.__new__(monitors.Menu)
         menu.ctx, menu.head, menu.row, menu.before = ctx, 0, None, None
         menu.find = lambda label: (plain, {"text": label, "rect": [1709, 763, 63, 14]})
         with patch.object(monitors.time, "sleep"):
-            menu.press("Edit image", opens=opens)
+            menu.press("Edit image", opens=opens, **more)
         return clicks, menu.before is plain, len(noted)
 
     def test_an_open_submenu_is_not_clicked_shut(self):
@@ -414,6 +441,11 @@ class SubmenuThatOpensUnderThePointer(unittest.TestCase):
 
     def test_every_other_row_is_clicked(self):
         self.assertEqual(self.press(True, opens=False), ([(1740, 770)], True, 0))
+
+    def test_the_pointer_rests_beside_the_row_after_the_click_unless_it_is_to_stay(self):
+        for stay, after in ((False, 1), (True, 0)):
+            self.press(True, opens=False, moved=(moved := []), stay=stay)
+            self.assertEqual(moved.count(1), after)     # moves made after the click
 
 
 class ASubmenuUnderThePointer(unittest.TestCase):
@@ -616,6 +648,14 @@ class WaybarsRowsAreReadOffTheScreen(unittest.TestCase):
             self.assertEqual(tray._row_read(ctx, 'Failed uploads (1)')['rect'], [1693, 20, 213, 25])
             self.assertIsNone(tray._row_read(ctx, 'Failed uploads (2)'))
             self.assertEqual(tray._row_names(ctx, ('Show recording*', 'Record screen'), recording.RECORDING_ROWS), ['Show recording (live)'])
+
+    def test_an_icon_read_as_a_letter_is_no_part_of_the_row(self):
+        ctx = SimpleNamespace(_tray_by_pixels=True)
+        names = lambda text: tray._row_names(ctx, ('Show recording*',), recording.RECORDING_ROWS)
+        for text, said in (('1 Show recording (live)', 'Show recording (live)'), ('Show recording (live)', 'Show recording (live)'),
+                           ('1 Show recording (ive)', '1 Show recording (ive)'), ('Not Show recording (live)', 'Not Show recording (live)')):
+            with patch.object(tray, '_profile', return_value={}), patch.object(tray, '_nodes', return_value=[{'name': text}]):
+                self.assertEqual(names(text), [said])
 
     def test_a_row_that_had_no_words_at_first_is_read_too(self):
         """NixOS, 2026-12-23: "Uploading 1 file…" stood in the menu, and screen readers knew that row by its first name, which was empty (#3646)."""
@@ -2065,9 +2105,11 @@ class ShowRecording(unittest.TestCase):
             if not right:
                 raise RecipeFailed(words)
 
-        def press(*_):
+        def press(*_, stay):
             if answers:
                 front[0] = 'review'
+            if omarchy and not stay:        # the pointer goes back over the other window, and there the keyboard follows it
+                front[0] = 'other'
         other = SimpleNamespace(role='own', focus=lambda: front.__setitem__(0, 'other'))
 
         def fixture(name):

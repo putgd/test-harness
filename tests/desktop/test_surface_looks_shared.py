@@ -124,6 +124,14 @@ class Places(unittest.TestCase):
         self.assertIsNone(settings_input.native_viewport(ctx, 'errorLogClear', {'x': 100, 'y': 100, 'width': 1000, 'height': 800, 'pid': 5}, 0))
 
 
+    def test_the_second_half_of_the_looks_takes_bigger_steps(self):
+        window = {'x': 100, 'y': 100, 'width': 1000, 'height': 800, 'pid': 5}
+        ctx = mock.Mock(profile={}, catalog=mock.Mock(inventories={}))
+        ctx.catalog.candidates.return_value, ctx.accessible.return_value = [], []
+        steps = [settings_input.native_viewport(ctx, 'categoryFoldersToggle', window, attempt) for attempt in range(20)]
+        self.assertEqual(steps, [60] + [-5] * 9 + [-10] * 10)
+
+
 class LateActivation(unittest.TestCase):
     def test_a_late_answer_is_looked_for_again(self):
         # Mint: xdotool waited two seconds for an activation that came a moment later.
