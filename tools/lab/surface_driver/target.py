@@ -391,6 +391,7 @@ def desktop_transport(function):
 class Target:
     before_key = None       # what the driver has to wait for before a key, set by it
     _virtual_outputs = None
+    _mouse_is_new = False     # connected, and not yet moved
     _in_gesture = False
     _kwin_buttons = False
     _kwin_mouse = None
@@ -1030,7 +1031,8 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
                 raise RecipeBlocked('unsupported KWin button press')
             return self._kwin_input('button', button, down)
         if self.physical and not (self.run / 'qmp.sock').exists():
-            self.vnc().pointer_button(x,y,button,down)
+            screen = self.vnc() if down is False else self._vnc_mouse(x, y)
+            screen.pointer_button(x,y,button,down)
         elif self.info.get("heads"):
             import math
             # The unbound QMP tablet spans the combined framebuffer. Display-
@@ -1125,7 +1127,7 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
         button = 'wheel-up' if clicks>0 else 'wheel-down'
         for _ in range(abs(clicks)):
             try:
-                self.vnc().pointer_button(x,y,button,True)
+                self._vnc_mouse(x, y).pointer_button(x,y,button,True)
             finally:
                 with input_release():
                     self.vnc().pointer_button(x,y,button,False)
@@ -1135,7 +1137,21 @@ print(json.dumps({'hostname':platform.node(),'kernel':platform.release(),'machin
             self.before_picture()       # and never held again in this recording: this connection stays open
         if self._rfb is None:
             self._rfb = rfb.RFB(self.physical.config['vnc_port'])
+            self._mouse_is_new = True
         return self._rfb
+
+    def _vnc_mouse(self, x, y):
+        """The connection, for a move, a press or the wheel at this point.
+
+        The desktop has this mouse only from its first move. Hyprland then tells an open window that the pointer is at -1, -1, and
+        where it really is only at the next move, so a selection that began at once began off the screen (Omarchy, 2027-01-01)."""
+        screen = self.vnc()
+        if self._mouse_is_new:
+            screen.pointer_button(x - 1 if x else 1, y, 'left', None)
+            time.sleep(.1)
+            screen.pointer_button(x, y, 'left', None)
+            self._mouse_is_new = False
+        return screen
 
     def screen_resized(self):
         """A check has just given the screen another size. A server that hung up over it gets a new connection for the next input.

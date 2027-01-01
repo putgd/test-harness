@@ -231,6 +231,28 @@ class PhysicalPointerSafety(unittest.TestCase):
                     action()
             connect.assert_not_called()
 
+    def test_a_new_mouse_moves_twice_before_its_first_use(self):
+        """Hyprland gives a window the place of a mouse that has just appeared only at its second move (Omarchy, 2027-01-01)."""
+        moved = lambda x, y=390: call(x, y, 'left', None)  # noqa: E731
+        press = [call(650, 390, 'left', True)]
+        wheel = [call(650, 390, 'wheel-up', True), call(650, 390, 'wheel-up', False)]
+        for use, x, then in ((lambda: self.target.pointer(650, 390, 1920, 1080), 650, [moved(650)]),
+                             (lambda: self.target.pointer(0, 390, 1920, 1080), 0, [moved(0)]),
+                             (lambda: self.target.pointer(650, 390, 1920, 1080, True), 650, press),
+                             (lambda: self.target.scroll_vnc(650, 390, 1), 650, wheel)):
+            self.target._rfb = None
+            with patch('tools.lab.surface_driver.target.rfb.RFB') as connect, patch('tools.lab.surface_driver.target.time.sleep') as sleep:
+                sent = connect.return_value.pointer_button
+                beside = moved(x - 1 if x else 1)
+                sleep.side_effect = lambda seconds: self.assertEqual(sent.call_args_list, [beside])
+                use()
+                sleep.assert_called_once_with(.1)
+                self.assertEqual(sent.call_args_list, [beside, moved(x), *then])
+                sent.reset_mock()
+                use()       # the same connection: nothing more than what was asked for
+                sleep.assert_called_once()
+                self.assertEqual(sent.call_args_list, then)
+
     def test_only_a_server_that_hung_up_over_a_new_screen_size_gets_a_new_connection(self):
         """Mint's, 2026-12-24: "Client does not support desktop size changes" (#3673)."""
         for hung_up in (False, True):
