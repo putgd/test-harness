@@ -421,11 +421,10 @@ def _input(ctx, backend, path, mode, inspect, *, paste=True):
         # The dialog of Plasma's development version goes to the folder on Return and takes no Alt+O there (Neon unstable, 2027-01-01).
         try:
             ctx.wait(lambda: not inspect()['open'], 'the accept key closes the dialog', timeout=3)
-        except Stopped:
+        except DriverFailed:
             raise
         except RecipeFailed:
-            _portal_content(ctx, path, mode)        # still the folder that was asked for
-            _click_portal(ctx, '*Open*')
+            _click_portal(ctx, '*Open*')        # the caller compares the folder that was chosen with PATH
 
 
 def _review_filename(ctx, title):
