@@ -113,7 +113,8 @@ def _exposed(ctx, pid, logical, pixels, picture):
         if (left < width / 2 + dx and left + w > width / 2 - dx
                 and top < height / 2 + dy and top + h > height / 2 - dy):
             require(type(other.get('stack')) is int, 'unknown stacking over the Firefox content')
-            ctx.expect(other['stack'] < viewer['stack'], 'the Firefox content is uncovered')
+            # X11 also lists Firefox's own inner windows, which have the place of the window they're in.
+            ctx.expect(other['stack'] <= viewer['stack'], 'the Firefox content is uncovered')
     return viewer['id'], tuple(viewer['rect'])
 
 

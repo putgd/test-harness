@@ -464,6 +464,13 @@ class FirefoxPicture(unittest.TestCase):
                                                                else self.answer(c, action, *a, **kw))
         self.assertRaisesRegex(RecipeFailed, 'survived capture', show)
 
+    def test_firefox_own_inner_x11_window_covers_nothing(self):
+        inner = dict(pid=None, owned=False, id='inner', rect=[0, 0, 1280, 720], stack=2, focus=False, minimized=False)
+        self.ctx._layout.return_value = [self.history, self.viewer, inner]
+        self.assertEqual(self.show()['frames'][0]['path'], 'kept.png')
+        with patch.dict(inner, stack=3), self.assertRaisesRegex(RecipeFailed, 'uncovered'):
+            self.show()
+
     def test_desktop_focus_and_stacking_are_required_even_with_a_perfect_picture(self):
         for change in (dict(focus=False), dict(owned=False), dict(pid=77), dict(minimized=True), dict(rect=[0, 0, 640, 360])):
             with self.subTest(change=change), patch.dict(self.viewer, change), self.assertRaises(RecipeFailed):
