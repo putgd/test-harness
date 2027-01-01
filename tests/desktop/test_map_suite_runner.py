@@ -1,5 +1,6 @@
 """The map suite's runner: what counts as failed, what a stopped run keeps, and what may be published."""
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -878,9 +879,27 @@ class McpLibraries(unittest.TestCase):
             with self.assertRaisesRegex(CouldntRun, r'b1a45d2eb0b2 .*share_mcp/strings\.py'):
                 self.helper(files, base)
 
+    def test_without_this_builds_helper_no_other_one_is_used(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = base / 'builds/tag' / (suite.APPIMAGE + '.bin')
+        (folder / 'image/squashfs-root').mkdir(parents=True)
+        for name in ('putgd-mcp-python', 'putgd-mcp'):
+            (folder / name).write_text('an older one')
+        def programs(**helper):
+            with (mock.patch.multiple(suite, BASE=base, found=lambda _: True, keyring=dict, media_programs=dict, whole_ffmpeg=lambda: 'ffmpeg', **helper),
+                  contextlib.redirect_stderr(io.StringIO())):
+                return suite.programs('tag', suite.APPIMAGE, base / 'test.AppImage', helper=COMMIT)[0]
+        tools = programs(mcp_helper=mock.Mock(side_effect=CouldntRun("GitHub has no 'server.py' there")))
+        for name in ('putgd-mcp-python', 'putgd-mcp'):
+            said = subprocess.run([tools / name, '-'], input='', capture_output=True, text=True, timeout=5)
+            self.assertEqual((said.returncode, said.stderr), (69, "this build's MCP helper is missing: GitHub has no 'server.py' there\n"))
+        tools = programs(mcp_helper=lambda commit: base / commit, mcp_libraries=lambda helper: base / 'libraries')
+        said = subprocess.check_output([tools / 'putgd-mcp-python', '-c', 'import os; print(os.environ["PYTHONPATH"])'], text=True, timeout=5)
+        self.assertEqual(said, '%s:%s\n' % (base / 'libraries', base / COMMIT))
+
     def test_a_short_network_failure_is_tried_again_but_a_missing_file_is_not(self):
         missing = urllib.error.HTTPError('u', 404, 'Not Found', {}, None)
-        for answers, tries in (([OSError(), io.BytesIO(b'x')], 2), ([OSError()] * 3, 3), ([missing], 1)):
+        for answers, tries in (([http.client.IncompleteRead(b''), io.BytesIO(b'x')], 2), ([OSError(), io.BytesIO(b'x')], 2), ([OSError()] * 3, 3), ([missing], 1)):
             with mock.patch.object(suite.urllib.request, 'urlopen', side_effect=answers) as opened, mock.patch.object(suite.time, 'sleep'):
                 if tries == 2:
                     self.assertEqual(suite.fetched('u'), b'x')

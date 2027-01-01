@@ -29,6 +29,7 @@ from contextlib import contextmanager
 import datetime as dt
 import fnmatch
 import hashlib
+import http.client
 import inspect
 import io
 import json
@@ -285,11 +286,11 @@ def wheel_for(package, version):
 def fetched(url):
     for wait in (2, 5, None):
         try:
-            with urllib.request.urlopen(url, timeout=60) as reply:
+            with urllib.request.urlopen(url, timeout=20) as reply:
                 return reply.read()
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:   # the second: the connection ended in the middle
             if wait is None or getattr(error, 'code', None) == 404:
-                raise
+                raise OSError(str(error) or type(error).__name__) from error
             time.sleep(wait)
 
 
@@ -315,13 +316,12 @@ def mcp_helper(commit):
             have.add(name)
             try:
                 data = fetched('https://raw.githubusercontent.com/%s/%s/tools/mcp/%s' % (REPOSITORY, commit, name))
-            except OSError as error:
+                wanted += relative_imports(name, data) if name.endswith('.py') else []
+            except (OSError, SyntaxError, ValueError) as error:
                 raise CouldntRun("put.gd's MCP helper of commit %s could not be fetched: GitHub has no %s there, or did not answer"
                                  % (commit[:12], name)) from error
             (fresh / name).parent.mkdir(parents=True, exist_ok=True)
             (fresh / name).write_bytes(data)
-            if name.endswith('.py'):
-                wanted += relative_imports(name, data)
         fresh.rename(root)
         print("fetched put.gd's MCP helper of commit " + commit[:12], flush=True)
     return root
@@ -343,8 +343,7 @@ def mcp_libraries(helper, version=None):
             wheel = wheel_for(package, version)
             if not wheel:
                 raise CouldntRun('no %s for this Python' % package['name'])
-            with urllib.request.urlopen(wheel['url'], timeout=60) as reply:
-                data = reply.read()
+            data = fetched(wheel['url'])
             if 'sha256:' + hashlib.sha256(data).hexdigest() != wheel['hash']:
                 raise CouldntRun('%s is not the file uv.lock names' % package['name'])
             zipfile.ZipFile(io.BytesIO(data)).extractall(fresh)
@@ -545,7 +544,10 @@ def programs(tag, asset, package, *, helper=None):
             shims['putgd-mcp-python'] = python + ' "$@"\n'
             shims['putgd-mcp'] = python + ' -c "from share_mcp.server import main; main()" "$@"\n'
         except (OSError, CouldntRun, subprocess.SubprocessError) as error:
+            # In its place, so that no other helper this computer may have is used. context.py's mcp() knows the 69.
             print('checks of the MCP helper will not run: %s' % error, file=sys.stderr)
+            shims['putgd-mcp-python'] = shims['putgd-mcp'] = '#!/bin/sh\necho %s >&2\nexit 69\n' % shlex.quote(
+                "this build's MCP helper is missing: %s" % error)
     for name, body in shims.items():
         (folder / name).write_text(body)
         (folder / name).chmod(0o755)
