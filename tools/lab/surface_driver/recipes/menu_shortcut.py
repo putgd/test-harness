@@ -57,9 +57,13 @@ def needs_shortcut(ctx, action):
     ctx.expect(bound, 'the shortcut is bound: ' + action)
 
 
+# Budgie with labwc, on all its systems: put.gd's selection ends there with an error that says how to go on.
+BUDGIE_WAYLAND = ('fedora-budgie-wayland', 'fedora44-budgie-wayland', 'ubuntu-budgie-wayland')
+
+
 def stays_open(ctx):
     """This desktop draws the tray menu itself and keeps it open when the area shortcut is pressed. put.gd then asks to close it."""
-    return 'cinnamon' in ctx.desktop or ctx.desktop in ('fedora-budgie-wayland', 'ubuntu-budgie-x11', 'ubuntu-gnome-x11', 'kubuntu-kde-x11')
+    return 'cinnamon' in ctx.desktop or ctx.desktop in (*BUDGIE_WAYLAND, 'ubuntu-budgie-x11', 'ubuntu-gnome-x11', 'kubuntu-kde-x11')
 
 
 def _begin(ctx):
@@ -219,18 +223,18 @@ def closes_tray_menu(ctx):
             _press(ctx, 'region')
             operation = tray._new_operation(ctx, previous, 'region')
             ctx._operation = operation['id']
-            words = tray.BUDGIE_MENU_GUIDANCE if ctx.desktop == 'fedora-budgie-wayland' else MESSAGE
+            words = tray.BUDGIE_MENU_GUIDANCE if ctx.desktop in BUDGIE_WAYLAND else MESSAGE
 
             def message():
                 return next((n for n in ctx.notifications() if n.get('id') not in known and words in n.get('body', '')), None)
             notice = ctx.wait(message, ASKS, timeout=10)
             tray._drawn_notice(ctx, notice)
-            if ctx.desktop == 'fedora-budgie-wayland':
+            if ctx.desktop in BUDGIE_WAYLAND:
                 tray._budgie_menu_guidance_drawn(ctx)
             in_turn.picture(ctx, 'put-gd-asks', seen.screen(ctx))
             in_turn.found(ctx, message=notice['body'], menu_open=is_open(before, box))
             ctx.expect(is_open(before, box), ASKS)
-            if ctx.desktop == 'fedora-budgie-wayland':
+            if ctx.desktop in BUDGIE_WAYLAND:
                 failed = tray._settled(ctx, operation)
                 ctx.expect(failed['state'] == 'failed' and failed['error']['code'] == 'region_input_held',
                            'the blocked selection ended with its input-focus error')
