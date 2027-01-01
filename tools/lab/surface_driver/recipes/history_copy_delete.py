@@ -1,4 +1,4 @@
-"""History copies a picture and deletes an upload: the release check, and Copy image by itself."""
+"""History copies a picture and deletes an upload: the release check, and Copy image by itself. Delete… moves a saved item to the trash."""
 from __future__ import annotations
 
 import glob
@@ -353,4 +353,107 @@ def day_sections(ctx):
     yesterday(1)
     in_turn.look(ctx, lambda: yesterday(0), seen, lambda: yesterday(1), shows=words)
     ctx.frame('days', window='history')
+    in_turn.end(ctx)
+
+
+# --- Delete…: an item that is only on this computer
+
+LOCAL_QUESTION = 'delete-from-this-computer'
+LOCAL_DELETE, LOCAL_CANCEL = 'Delete', 'Cancel'
+TRASHED = '''import hashlib, json, sys, urllib.parse
+from pathlib import Path
+path, trash = Path(sys.argv[1]), Path(sys.argv[2])
+def digest(file):
+    try:
+        return hashlib.sha256(file.read_bytes()).hexdigest()
+    except (FileNotFoundError, IsADirectoryError):
+        return None    # it may be on its way to the trash right now
+held = {}
+for info in sorted((trash / 'info').glob('*.trashinfo')) if trash.is_dir() else []:
+    fields = dict(line.split('=', 1) for line in info.read_text().splitlines() if '=' in line)
+    if 'Path' in fields:    # it is empty for a moment while it is written
+        held[urllib.parse.unquote(fields['Path'])] = digest(trash / 'files' / info.name[:-len('.trashinfo')])
+print(json.dumps({'here': digest(path), 'trash': held.get(str(path))}))
+'''
+
+
+def _here_and_trash(ctx, path):
+    """What is at PATH, and what the trash would put back there."""
+    scope = ctx._fixture_manager.scope
+    return json.loads(scope.python('import sys\nsys.argv[1:] = ' + repr([path, scope.root + '/data/Trash']) + '\n' + TRASHED))
+
+
+def _choose_saved(ctx, row):
+    history._open(ctx)
+    history._search(ctx, history._distinct_text(ctx, row))
+    ctx.wait(lambda: history._state(ctx)['rows'] == 1, 'the item is the one row shown')
+    history._searched_row(ctx)
+    ctx.wait(lambda: history._state(ctx)['selectedIds'] == [row['id']], 'the item is selected with real input')
+
+
+@recipe('history.delete-local', 'confirm.delete-local', needs=('history-row',), timeout=420, red=in_turn.red)
+@in_turn.check
+def delete_local(ctx):
+    """Delete… in the menu of a saved item, and the Delete key on another one, name the file and ask. After Cancel all is as it was; after Delete the item is gone from History and the file is in the trash, whole. Red: the picture is moved away after Cancel, and Delete is looked at before it is pressed."""
+    from ..fixtures.uploads import submit
+    scope = ctx._fixture_manager.scope
+    other = ctx.fixture('history-row').row
+    ctx.profile['windows'] = {**ctx.profile.get('windows', {}), LOCAL_QUESTION: {'title': '^Delete from this computer \u2014 put\\.gd$'}}
+    listed = lambda row: row['id'] in [item['id'] for item in history._result(ctx.call('history.list', {'limit': 50}))['records']]
+    asks = lambda: bool(ctx.windows({'title': '^Delete from this computer'}))
+
+    def by_menu():
+        history._searched_row(ctx, button='right')
+        history._wait_menu(ctx, 'Delete…')
+        ctx.frame('menu', window='history')
+        ctx.click('text:Delete…', window='historyRowMenu')
+
+    def by_key():
+        history._focus_items(ctx)
+        ctx.keys('Delete')
+
+    for way, ask in (('menu', by_menu), ('key', by_key)):
+        item = submit(scope)
+        row, whole = item.row, _here_and_trash(ctx, item.path)
+        ctx.expect(whole['here'] and not whole['trash'], 'the saved picture is in its folder and not in the trash')
+        shows = 'the item is gone from History and its picture is whole in the trash (' + way + ')'
+        _choose_saved(ctx, row)
+        ctx.frame('before-' + way, window='history')
+        ask()
+        history._wait_window(ctx, LOCAL_QUESTION)
+        ctx.wait(lambda: ctx.accessible({'owned': True, 'visible': True, 'showing': True, 'name': '*' + row['name'] + '*from this computer*'}), 'the question names the file')
+        ctx.frame('question-' + way, window=LOCAL_QUESTION)
+        history._confirm_button(ctx, LOCAL_QUESTION, LOCAL_CANCEL)
+        ctx.wait(lambda: not asks(), 'the question closes')
+        time.sleep(2)    # whatever Cancel would wrongly delete is gone by then
+        kept = 'after Cancel the item and its picture are as they were (' + way + ')'
+
+        def untouched():
+            in_turn.found(ctx, History_lists_it=listed(row), the_files=_here_and_trash(ctx, item.path))
+            ctx.expect(listed(row) and _here_and_trash(ctx, item.path) == whole, kept)
+        # Red: the picture is no longer in its folder.
+        path = shlex.quote(item.path)
+        moved = lambda *names: ctx.expect(ctx.shell('mv -n -- %s %s' % names)['returncode'] == 0, 'the picture is moved')
+        in_turn.look(ctx, lambda: moved(path, path + '.away'), untouched, lambda: moved(path + '.away', path), shows=kept, names=['confirm.delete-local'])
+
+        def delete():
+            _choose_saved(ctx, row)
+            ask()
+            history._wait_window(ctx, LOCAL_QUESTION)
+            history._confirm_button(ctx, LOCAL_QUESTION, LOCAL_DELETE)
+
+        def deleted():
+            now = {}
+
+            def gone():
+                window = history._state(ctx)
+                now.update(History_lists_it=listed(row), the_files=_here_and_trash(ctx, item.path), rows_shown=window['rows'], the_question_is_open=asks())
+                return not window['busy'] and list(now.values()) == [False, {'here': None, 'trash': whole['here']}, 0, False]
+            try:
+                ctx.wait(gone, shows, timeout=5 if ctx.red and ctx.broken else 20)
+            finally:
+                in_turn.found(ctx, **now)
+            ctx.expect(listed(other), 'the item beside it is still in History')
+        in_turn.act(ctx, delete, deleted, shows=shows, names=['history.delete-local'])
+        ctx.frame('deleted-' + way, window='history')
     in_turn.end(ctx)
