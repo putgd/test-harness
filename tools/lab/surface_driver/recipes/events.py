@@ -468,21 +468,7 @@ PYFEED'''.replace('PID', str(pid)).replace('__FEED_URL__', repr(f['url']))
     if not status['build']['supported']:
         ctx.blocked('Update flow needs tagged package bytes: ' + status['build'].get('reason', 'unsupported'), issue=682)
     ctx.expect(status['channel'] == f['channel'], 'fixture feed matches active channel')
-    # Keep serving separate from this lane: the core owns server startup/teardown.
-    feed = {'schema': 1, 'channel': f['channel'], 'release': {'version': f['version'], 'tag': 'v' + f['version'], 'assets': {}}}
-    script = '''python3 - <<'PYWRITE'
-import json, os, pathlib, tempfile
-root = pathlib.Path(ROOT)
-assert root.resolve().is_relative_to(pathlib.Path(os.environ['XDG_STATE_HOME']).resolve())
-fd, name = tempfile.mkstemp(prefix='.feed-', dir=root)
-try:
-    with os.fdopen(fd, 'w') as out: json.dump(FEED, out)
-    os.replace(name, root / CHANNEL)
-finally:
-    if os.path.exists(name): os.unlink(name)
-PYWRITE'''.replace('ROOT', repr(f['root'])).replace('FEED', repr(feed)).replace('CHANNEL', repr(f['channel'] + '.json'))
-    _shell(ctx, script, 'publish synthetic feed inside guest')
-    return f
+    return f    # its server has the newer version already
 
 
 def _available(ctx: Context, f):
@@ -519,6 +505,7 @@ def update_found(ctx: Context):
 
 @recipe('shell.app-menu-check-updates', needs=('events.update-feed',))
 def app_menu_check_updates(ctx: Context):
+    from . import history
     f = _feed(ctx)
     _show_window(ctx, 'history')
     status = _result(ctx, 'update.status')
@@ -526,8 +513,9 @@ def app_menu_check_updates(ctx: Context):
     available = status['supported'] and (status['result'] or {}).get('updateAvailable')
     ctx.frame('before', window='history')
     ctx.click('applicationMenu', window='history')
-    ctx.click_accessible({'owned': True, 'pid': ctx.geometry('history')['pid'],
-                          'role': 'menu item', 'name': 'Update available' if available else 'Check for updates'})
+    entry = 'Update available' if available else 'Check for updates'
+    history._wait_menu(ctx, entry)
+    ctx.click('text:' + entry, window='applicationMenuPopup')
     ctx.wait(lambda: _result(ctx, 'update.status').get('attemptedAt') != before, 'menu triggers a new check')
     ctx.wait(lambda: not _result(ctx, 'update.status')['checking'], 'menu check finishes', timeout=60)
     _available(ctx, f)
@@ -537,14 +525,15 @@ def app_menu_check_updates(ctx: Context):
 
 @recipe('shell.update-available-link', needs=('events.update-feed',))
 def update_available_link(ctx: Context):
+    from . import history
     f = _feed(ctx)
     _result(ctx, 'update.check')
     _available(ctx, f)
     _show_window(ctx, 'history')
     ctx.frame('before', window='history')
     ctx.click('applicationMenu', window='history')
-    ctx.click_accessible({'owned': True, 'pid': ctx.geometry('history')['pid'],
-                          'role': 'menu item', 'name': 'Update available'})
+    history._wait_menu(ctx, 'Update available')
+    ctx.click('text:Update available', window='applicationMenuPopup')
     _result(ctx, 'ui.viewState')
     ctx.frame('after', window='settings')
     ctx.review('Saved frame must show Updates scrolled into view; ui.viewState has no scroll-position assertion.')

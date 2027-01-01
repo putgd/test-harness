@@ -7,6 +7,18 @@ from ..api import RecipeBlocked
 from .base import Fixture
 
 
+def offered(document,target):
+    """DOCUMENT, whose release also has the package of this build, as in put.gd's own feed.
+    Without one put.gd's download link ends in the bare name of the package, such as fedora45. Every part of a link
+    counts as a secret, and fedora45-gnome-wayland names the run's folder and its receipt."""
+    release=document.get('release')
+    if not release or not target or target in release.get('assets',{}):
+        return document
+    name='putgd-'+release['version']+'-'+target
+    return {**document,'release':{**release,'assets':{**release.get('assets',{}),target:{
+        'name':name,'url':'https://github.com/putgd/put.gd-desktop/releases/download/'+release['tag']+'/'+name}}}}
+
+
 def feed(scope, older=False):
     ctx=scope.ctx
     ctx.fixture('app-profile')
@@ -28,6 +40,7 @@ def feed(scope, older=False):
     def publish(document):
         if document.get('schema')!=1 or document.get('channel') not in ('nightly','stable'):
             raise ValueError('publish needs a schema-1 stable/nightly update feed')
+        document=offered(document,status.get('build',{}).get('packageTarget'))
         scope.python('''import json,os,tempfile
 from pathlib import Path
 p=Path(ROOT)/CHANNEL

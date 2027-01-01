@@ -67,13 +67,15 @@ class UpdateMenu(unittest.TestCase):
             with self.subTest(result=result), patch.object(events, '_feed', return_value={'version': 'v2'}):
                 ctx = Mock()
                 ctx.geometry.return_value = {'pid': 123}
+                ctx.accessible.return_value = [{'name': label}]
                 ctx.wait.side_effect = lambda check, *args, **kwargs: self.assertTrue(check())
                 after = {'attemptedAt': 'now', 'checking': False, 'result': {'latest': 'v2', 'updateAvailable': True}}
                 ctx.call.side_effect = [{'supported': True, 'result': result}, after, after, after, {}]
                 events.app_menu_check_updates(ctx)
-                ctx.click.assert_called_once_with('applicationMenu', window='history')
-                ctx.click_accessible.assert_called_once_with(
-                    {'owned': True, 'pid': 123, 'role': 'menu item', 'name': label})
+                # As an entry of put.gd's own menu: GNOME's check of what is under the pointer doesn't know such a menu.
+                self.assertEqual(ctx.click.call_args_list, [call('applicationMenu', window='history'),
+                                                            call('text:' + label, window='applicationMenuPopup')])
+                ctx.click_accessible.assert_not_called()
 
 
 class Mapping(unittest.TestCase):

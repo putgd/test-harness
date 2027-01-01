@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -171,6 +172,45 @@ class Secrets(unittest.TestCase):
         self.assertEqual(receipt['environment']['package'], 'appimage')
         self.assertEqual(receipt['interactions'][0]['package'], 'appimage')
         self.assertEqual(json.loads(coverage.read_text())['entries'], receipt['interactions'])
+
+    def test_an_update_feed_does_not_make_a_secret_of_the_desktops_own_name(self):
+        from tools.lab.surface_driver.fixtures import updates
+        from tools.lab.surface_driver.run import finish_evidence
+
+        bare = {'schema': 1, 'channel': 'nightly', 'release': {'version': '99.1231.999-nightly', 'tag': 'v99.1231.999-nightly', 'assets': {}}}
+        # The server's own start and publish(), with its files in a folder here in place of the desktop.
+        root = Path(self.temp.name)/'desktop'
+        (root/'state').mkdir(parents=True)
+        status = {'channel': 'nightly', 'build': {'packageTarget': 'fedora45', 'supported': True}}
+        ctx = SimpleNamespace(target=SimpleNamespace(root=str(root), socket='unused'), fixture=lambda name: None, call=lambda method: status,
+                              shell=lambda command: {'stdout': '4711'}, wait=lambda check, *_, **__: check())
+        scope = SimpleNamespace(ctx=ctx, token='0123456789', root=str(root), python=lambda code: exec(code, {}), defer=lambda *_: None,
+                                write=lambda *_: None, launch=lambda *_, **__: None, restart=lambda env: None, json=lambda code: {'pid': 2, 'start': '1'})
+        feed = updates.feed(scope)
+        served = lambda channel='nightly': json.loads((root/'state/feed-01234567'/(channel+'.json')).read_text())
+        link = 'https://github.com/putgd/put.gd-desktop/releases/download/v99.1231.999-nightly/putgd-99.1231.999-nightly-fedora45'
+        own = {'name': link.rpartition('/')[2], 'url': link}
+        self.assertEqual(served()['release'], {**bare['release'], 'assets': {'fedora45': own}})
+        other = {'name': 'putgd.AppImage', 'url': 'https://github.com/putgd/put.gd-desktop/releases/download/v1/putgd.AppImage'}
+        feed.publish({**bare, 'release': {**bare['release'], 'assets': {'appimage': other}}})
+        self.assertEqual(served()['release']['assets'], {'appimage': other, 'fedora45': own})
+        for kept in ({**bare, 'release': {**bare['release'], 'assets': {'fedora45': other}}}, {**bare, 'channel': 'stable', 'release': None}):
+            feed.publish(kept)
+            self.assertEqual(served(kept['channel']), kept)
+        self.assertEqual(updates.offered(bare, None), bare)
+        env = dict(self.env, desktop='fedora45-gnome-wayland', package='rpm')
+        # The second is put.gd's link when its feed has no package for this build. The audit stays as strict about it.
+        for name, url, passes in (('package', link, True), ('bare', 'https://app.put.gd/dl/nightly/fedora45', False)):
+            with self.subTest(name):
+                evidence, coverage = Evidence(self.out/name), Path(self.temp.name)/name/'20270101-fedora45-gnome-wayland-1c2a/coverage.json'
+                coverage.parent.mkdir(parents=True)
+                evidence.redactor.remember({'result': {'packageTarget': 'fedora45', 'downloadUrl': url}})
+                self.assertIn(url, evidence.redactor.audit_literals)
+                row = ReceiptRow('mcp.updates', env['desktop'], 'rpm', 'passed', recipe='events.mcp_updates')
+                self.assertEqual(finish_evidence(evidence, self.out/name, env, [row], 'safe', coverage)['passed'], passes)
+                receipt = json.loads((self.out/name/'receipt.json').read_text())
+                self.assertEqual(receipt['environment']['desktop'] == env['desktop'], passes)
+                self.assertEqual(coverage.exists(), passes)
 
     def test_escaped_errors_and_symlink_directories_fail_closed(self):
         redactor = Redactor()
