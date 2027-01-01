@@ -13,7 +13,7 @@ from tests.desktop.offline import setUpModule, tearDownModule  # noqa: F401
 from tools.lab.surface_driver import probe, profiles
 from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed
 from tools.lab.surface_driver.context import DriverContext
-from tools.lab.surface_driver.recipes import outcomes, tray
+from tools.lab.surface_driver.recipes import outcomes, recording, tray
 
 
 def node(name, role, rect, **more):
@@ -197,6 +197,44 @@ class PanelInput(unittest.TestCase):
                    'operation.recent': dict(operations=[])}
         ctx.call = Mock(side_effect=lambda method, *args: replies[method])
         return ctx
+
+    def test_the_row_of_a_copied_picture_is_found_with_the_hotkey_its_check_sets(self):
+        self.ctx.begin(SimpleNamespace(name='text.copy_image', timeout=30))
+        label = 'Copy image from region'
+        for text, found in ((label, 1), (label + '\tCtrl+Shift+7', 1), (label + '\tCtrl+Shift+1', 0), (label + ' and edit', 0)):
+            self.row['name'] = text
+            with self.subTest(text):
+                self.assertEqual(len(tray._nodes(self.ctx, label, 'menu item')), found)
+
+    def test_the_page_is_known_by_what_it_shows_where_qt_does_not_say_which_tab_is_chosen(self):
+        self.ctx.environment['target'] = dict(session_type='x11', os=dict(ID='ubuntu', VERSION_ID='24.04'))
+        self.ctx.begin(SimpleNamespace(name='tray.tray_menu_settings', timeout=30))
+        self.ctx.wait = lambda test, words, **_: self.assertTrue(test(), words)
+        tab = node('Settings', 'page tab', [400, 20, 60, 30], states={})
+        tab['states'] = {'selected': False, 'checked': False}
+        on_page = {'Settings': node('Settings categories', 'list', [300, 60, 90, 90]), 'History': node('Show history items', 'list', [300, 60, 90, 90])}
+        for shown in ('Settings', 'History'):
+            self.nodes[:] = [tab, on_page[shown]]
+            with self.subTest(shown), patch('tools.lab.surface_driver.recipes.history._nodes',
+                                            side_effect=lambda ctx, **query: [n for n in self.nodes if probe.matches(n, query)]):
+                if shown == 'Settings':
+                    tray._page(self.ctx, 'Settings')
+                else:
+                    with self.assertRaises(AssertionError):
+                        tray._page(self.ctx, 'Settings')
+
+    def test_the_icon_gets_a_double_click_to_open_the_window(self):
+        self.assertEqual(tray._profile(self.ctx)['activation_clicks'], 2)
+
+    def test_the_recording_controls_are_known_by_their_words_where_qt_gives_no_names(self):
+        asked = []
+        self.ctx.accessible = lambda query: asked.append(query) or []
+        for release, key in (('24.04', 'name'), ('26.04', 'objectName')):
+            self.ctx.environment['target'] = dict(session_type='x11', os=dict(ID='ubuntu', VERSION_ID=release))
+            recording.on_the_bar(self.ctx)
+            with self.subTest(release):
+                self.assertIn(key, asked[-1])
+                self.assertEqual(asked[-1].get('name', 'Start recording'), 'Start recording')
 
     def test_exact_edit_label_still_requires_the_selector_and_foreground_editor(self):
         ctx = self.local('tray.tray_menu_capture_region_edit')

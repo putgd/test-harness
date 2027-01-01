@@ -10,6 +10,7 @@
       "role": "menu",
       "application": "gnome-shell*"
     },
+    "activation_clicks": 2,
     "notification_server": "gnome-shell",
     "resident_notifications": false,
     "shortcut_channel": "x11",

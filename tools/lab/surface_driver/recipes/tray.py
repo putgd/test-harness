@@ -26,6 +26,7 @@ from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFail
 from tools.lab.surface_driver.browser import default_browser
 from tools.lab.surface_driver.catalog import image_modules
 from tools.lab.surface_driver.fixtures import checks_burst, hotkeys, shell_checks
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from tools.lab.surface_driver.target import input_release, qcodes
 from . import in_turn
 
@@ -41,6 +42,9 @@ CHORDS = {
     'desktop': 'Ctrl+Shift+3', 'edit': 'Ctrl+Shift+4',
     'record': 'Ctrl+Shift+5', 'clipboard': 'Ctrl+Shift+6',
 }
+TEXT_CHORD = 'Ctrl+Shift+7'     # the one that text.py gives to the row it tests
+ROW_CHORDS = {**{label: CHORDS[action] for action, label in LABELS.items()},
+              'Copy text from region': TEXT_CHORD, 'Copy image from region': TEXT_CHORD}
 FIXTURE_TITLE = 'put.gd independent synthetic paint / paste fixture'
 
 
@@ -112,9 +116,9 @@ def _nodes(ctx, name, role=None):
                 and not (menu_policy.get('reject_origin') and x == 0 and y == 0))
     # A trailing * matches a prefix (accessible() matches names as globs).
     exact = (lambda n: n.get('name', '').startswith(name[:-1])) if name.endswith('*') else (lambda n: n.get('name') == name)
-    chord = next((CHORDS.get(action) for action, label in LABELS.items() if label == name), None)
+    chord = ROW_CHORDS.get(name)
     if is_menu and menu_policy.get('enabled_from_parent') and chord:
-        # _local sets these shortcuts. If one is part of the label, require the
+        # _local and text.py set these shortcuts. If one is part of the label, require the
         # entire pair. Keep both forms in one query so a duplicate blocks.
         query['name'] = glob.escape(name) + '*'
         exact = lambda n: n.get('name') in (name, name + '\t' + chord)
@@ -268,8 +272,8 @@ def _page(ctx, name):
             return node['selected']
         if 'selected' not in states and 'checked' not in states:
             ctx.blocked('AT-SPI needs the selected state to prove page navigation', 670)
-        if ctx.profile.get('at_spi', {}).get('object_names') is False:
-            from .history import _selected_page     # Mint's Qt 6.4 doesn't always say which tab is chosen, so what the page has on it counts too
+        if ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx):
+            from .history import _selected_page     # Qt 6.4 (Mint, Ubuntu 24.04) doesn't always say which tab is chosen, so what the page has on it counts too
             return _selected_page(ctx, name)
         return bool(states.get('selected') or states.get('checked'))
     ctx.wait(selected, 'selected main page: ' + name)
