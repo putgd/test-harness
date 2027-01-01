@@ -1,5 +1,4 @@
 """Settings-only input checks; core transports remain owned by the core lane."""
-import contextlib
 import json
 import re
 import shlex
@@ -181,7 +180,6 @@ def click(ctx, control, *, after_window=None):
         section = None
         alias = settings_alias(ctx, control) if ctx.profile.get('settings_aliases') else None
         under = (alias or {}).get('under')
-        missed = ''
         for attempt in range(20):
             try:
                 if ctx.profile.get('session') == 'wayland' and not control.startswith('settingsSection'):
@@ -206,7 +204,6 @@ def click(ctx, control, *, after_window=None):
                     raise
                 if control.startswith('settingsSection'):
                     raise
-                missed = error.reason
                 if attempt == 0 and alias:
                     # The final wheel search hides the first rejection. Keep only counts or a fixed reason.
                     miss = re.search(r'Settings control \(0 matches\) among [0-9]{1,5} of the expected role, [0-9]{1,5} with IDs', error.reason)
@@ -221,11 +218,7 @@ def click(ctx, control, *, after_window=None):
                 # identify its section even on a short Settings page.
                 direction = -3 if under else SEARCH
                 native_wheel(ctx, geometry, 60 if attempt == 0 else direction, control)
-        # So that the next reader sees what the buttons are called there.
-        with contextlib.suppress(RecipeBlocked):
-            shown = ctx.accessible({'owned': True, 'pid': geometry['pid'], 'visible': True, 'showing': True})
-            ctx.note('no %s; buttons of this window: %s' % (control, json.dumps([[row.get('name'), row['role'], row.get('rect')] for row in shown if 'button' in row['role']][:40])))
-        ctx.blocked('Settings control remains clipped or absent after bounded wheel search: ' + control + (' (%s)' % missed if missed else ''), issue=856)
+        ctx.blocked('Settings control remains clipped or absent after bounded wheel search: ' + control, issue=856)
     query = options.get('live_controls', {}).get(control)
     if not query:
         ctx.blocked('Settings live control query missing: ' + control)

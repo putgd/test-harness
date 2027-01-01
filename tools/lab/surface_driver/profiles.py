@@ -2,6 +2,7 @@
 import copy
 import functools
 import json
+import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -99,11 +100,6 @@ def load_profile(desktop, directory=None):
             for key in ('mcp_python', 'mcp_helper'):    # where Kubuntu's guest has them
                 theirs.pop(key, None)
             value = merge(theirs, value)
-    if desktop in ('ubuntu-gnome-x11', 'ubuntu-budgie-x11'):
-        # The Qt of Ubuntu 24.04 and of Mint tells no object names, and the page has one button for each hotkey.
-        theirs = json.loads((directory / 'mint-cinnamon-x11.d/settings.json').read_text())['settings']['live_controls']
-        value = merge({'live_controls': {name: query for name, query in theirs.items()
-                                         if name.startswith(('record', 'clear')) and name.endswith('Shortcut')}}, value)
     if value.get('desktop') != desktop:
         raise ValueError('profile desktop does not match requested desktop')
     tolerance = value.get('catalog_tolerance')
@@ -143,6 +139,8 @@ def settings_input(ctx, control):
     Ubuntu 24.04 has the same Qt as Mint, which leaves out put.gd's own names for its controls. A button is still known by
     its text, unless another one says the same (Test upload and link), but a drop-down only by the words beside it. Mint's
     profile lists those words, and so do some recipes.
+    The hotkeys page has a button for each action, and the usual look finds none of them there (GNOME and Budgie on X11,
+    2027-01-01). Mint's look does, so they go the same way.
     """
     own = ctx.profile.get('settings', {})
     if own.get('foreground_script') or not allow_missing_object_names(ctx) or settings_alias(ctx, control):
@@ -150,7 +148,7 @@ def settings_input(ctx, control):
     mint = _mint_settings()
     for table in (own.get('live_controls', {}), mint['live_controls']):
         query = table.get(control)
-        if query and 'label' in query:
+        if query and ('label' in query or re.fullmatch(r'(record|clear)[A-Z]\w*Shortcut', control)):
             # Only look which window is in front. Mint's other script would push away another program's window without a word.
             return {**mint, 'foreground_script': mint['input_state_script'], 'live_controls': {control: query}}
     return own
