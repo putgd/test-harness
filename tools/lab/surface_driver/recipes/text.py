@@ -27,7 +27,7 @@ from tools.lab.surface_driver.fixtures.base import on_physical_desktop, Scope, r
 from tools.lab.surface_driver.recipes import history, selectors, tray
 
 WORDS = ('QUARTZ', 'HARBOR', 'VIOLET', 'MESA', 'LANTERN', 'COPPER', 'MEADOW', 'TIMBER', 'ORCHARD', 'PEBBLE', 'SADDLE', 'WILLOW')
-CHORD = 'Ctrl+Shift+7'
+CHORD = tray.TEXT_CHORD
 CODE_TEXT = 'https://example.invalid/corpus'     # What the published code pictures of version 10 hold.
 EDGE = 24     # Drawn around the content on every side.
 

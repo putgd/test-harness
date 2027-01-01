@@ -16,6 +16,7 @@ from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFail
 from tools.lab.surface_driver.clips import RATE, Picture
 from tools.lab.surface_driver.fixtures.recordings import grade, grade_source, keep_source, pointer_beside, recording, shown as at_the_ends, take, while_shown, whole_again
 from tools.lab.surface_driver.fixtures.uploads import track
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from tools.lab.surface_driver.recipes import in_turn, tray
 from tools.lab.surface_driver.recipes.selectors import (
     _broken, _each, _in_turn, _new, _proof, _requester_hidden, _runs, _stand_in, _stands, _tell, _without, bar_beside, recipe)
@@ -153,9 +154,9 @@ def _witness(ctx, rid, pauses, sound=False, issue=None):
 
 
 def on_the_bar(ctx, button='record'):
-    """The recording controls' BUTTON while it is on the screen. Mint's Qt gives no ids, but the words."""
+    """The recording controls' BUTTON while it is on the screen. The Qt of Mint and Ubuntu 24.04 gives no ids, but the words."""
     shown = {'owned': True, 'visible': True, 'showing': True}
-    if ctx.profile.get('at_spi', {}).get('object_names') is False:
+    if ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx):
         return ctx.accessible({**shown, 'role': 'push button', 'name': {'record': 'Start recording', 'stop': 'Stop recording'}[button]})
     return ctx.accessible({**shown, 'objectName': button})
 
