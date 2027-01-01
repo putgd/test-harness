@@ -100,13 +100,11 @@ def gone(ctx, role, what):
 # ------------------------------------------------------------------ the sensitive text panel
 
 def private_lines():
-    """An ordinary line, a made-up address alone on its line, an ordinary line."""
+    """An ordinary line, a made-up address alone on its line, an ordinary line; an empty line between each two, see apart()."""
     first, last = text.fresh_lines(2)
-    while 'Q' in first:     # The only capital that reaches below its line, into the edge of what covers the next one: #3101.
-        first, = text.fresh_lines(1)
     pick = random.SystemRandom()
-    return [first, '%s.%s%d@%s' % (pick.choice(('jane', 'omar', 'lena')), pick.choice(('doe', 'roe')), pick.randrange(10, 99),
-                                   'mail.example.net'), last]
+    return apart([first, '%s.%s%d@%s' % (pick.choice(('jane', 'omar', 'lena')), pick.choice(('doe', 'roe')), pick.randrange(10, 99),
+                                         'mail.example.net'), last])
 
 
 def _turn_check_off(ctx):
@@ -148,14 +146,19 @@ def apart(lines):
     return [shown for line in lines for shown in (line, '')][:-1]
 
 
-def judged(original, saved, lines=3, private=1):
-    """What is wrong with SAVED: every pixel of the private line must be covered and every other line untouched."""
+def judged(original, saved):
+    """What is wrong with SAVED, a picture of `private_lines`: every pixel of the private one, the third of the five, must be covered and
+    every other line untouched."""
     if saved.size != original.size:
         return ['the uploaded picture has another size']
     wrong = []
-    for index, band in enumerate(bands(original.size, lines)):
+    for index, band in enumerate(bands(original.size, 5)):
         ink = _ink(original, band)
-        if index == private:
+        if ink is None:
+            if index % 2 == 0:
+                wrong.append('line %d is not in the picture that was on the screen' % (index + 1))
+            continue        # an empty line
+        if index == 2:
             if max(high for _, high in saved.crop(ink).getextrema()) > MARK:
                 wrong.append('the address is not fully covered')
         elif saved.crop(ink).tobytes() != original.crop(ink).tobytes():
@@ -2236,7 +2239,7 @@ def written(scope, name, lines, private):
     """A picture of LINES with one private line, and its pixels."""
     from PIL import Image, ImageDraw, ImageFont
     font = scope.python('import subprocess\nprint(subprocess.run(["fc-match","-f","%{file}","DejaVu Sans"],capture_output=True,text=True).stdout)')
-    image = Image.new('RGB', (760, 3 * 60 + 2 * text.EDGE), 'white')
+    image = Image.new('RGB', (760, len(lines) * 60 + 2 * text.EDGE), 'white')
     draw = ImageDraw.Draw(image)
     face = ImageFont.truetype(io.BytesIO(text.read_file(scope.ctx, font.strip())), 30)
     for index, line in enumerate(lines):

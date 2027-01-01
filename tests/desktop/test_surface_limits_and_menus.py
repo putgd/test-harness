@@ -379,7 +379,7 @@ class OverTheMenu(unittest.TestCase):
 
     def test_the_desktops_that_keep_the_menu_open(self):
         """GNOME and Plasma on X11, 2026-12-31: the menu stayed, put.gd asked to close it, and the check wanted a selection."""
-        kept = ('mint-cinnamon-x11', 'fedora-budgie-wayland', 'ubuntu-budgie-x11', 'ubuntu-gnome-x11', 'kubuntu-kde-x11')
+        kept = ('mint-cinnamon-x11', 'fedora-budgie-wayland', 'fedora44-budgie-wayland', 'ubuntu-budgie-wayland', 'ubuntu-budgie-x11', 'ubuntu-gnome-x11', 'kubuntu-kde-x11')
         for desktop in (*kept, 'ubuntu-gnome-wayland', 'kubuntu-kde-wayland'):
             with self.subTest(desktop):
                 self.assertEqual(menu_shortcut.stays_open(SimpleNamespace(desktop=desktop)), desktop in kept)

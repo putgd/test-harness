@@ -109,6 +109,7 @@ def _repeat(ctx, press):
     # The same place shows something else by the time of the repeat.
     tray._other_colours(ctx)
     previous.add(first['id'])
+    tray._focus(ctx, 'settings')    # the selector is gone, and the next keys must not wait for it
     press()
     again = _saved(ctx, tray._new_operation(ctx, previous, 'region'))   # put.gd records a repeat as a region capture
     ctx.expect(again.size == original.size, 'the repeated capture has the first one\'s size')

@@ -18,7 +18,7 @@ import time
 from pathlib import PurePosixPath
 
 from tools.lab.surface_driver import review_input
-from tools.lab.surface_driver.api import RecipeFailed, Stopped, beside_the_failure
+from tools.lab.surface_driver.api import RecipeBlocked, RecipeFailed, Stopped, beside_the_failure
 from tools.lab.surface_driver.clips import RATE, Picture
 from tools.lab.surface_driver.fixtures.recordings import grade, on_disk, recording, take
 from tools.lab.surface_driver.profiles import allow_missing_object_names
@@ -76,15 +76,16 @@ def _changed(ctx, rid, revision):
                     'resident accepts the real-input edit')
 
 
-def _point(ctx, state, rect, fx=.5, fy=.5):
+def _point(ctx, state, rect, fx=.5, fy=.5, exact=False):
     g = ctx.geometry('review')
     if g.get('head', 0) != 0:
         ctx.blocked('Context.click_at/drag cannot select a non-primary head (#672)', issue=672)
     sx, sy = g['width'] / state['size'][0], g['height'] / state['size'][1]
     x, y, w, h = rect
     scale = g.get('scale', 1)
-    return (round((g['x'] - g.get('screen_x', 0) + (x + w * fx) * sx) * scale),
-            round((g['y'] - g.get('screen_y', 0) + (y + h * fy) * sy) * scale))
+    place = ((g['x'] - g.get('screen_x', 0) + (x + w * fx) * sx) * scale,
+             (g['y'] - g.get('screen_y', 0) + (y + h * fy) * sy) * scale)
+    return place if exact else tuple(round(v) for v in place)
 
 
 def _video(ctx, rid, fx=.5, fy=.5):
@@ -131,8 +132,8 @@ def _strip(ctx, rid):
     s = _state(ctx, rid)
     strip, visible = s['timeline']['strip'], s['timeline']['visible']
     span = max(1, visible['end'] - visible['start'])
-    def at(time, fy=.5):
-        return _point(ctx, s, [strip[0] + (time - visible['start']) / span * strip[2], strip[1], 0, strip[3]], 0, fy)
+    def at(time, fy=.5, exact=False):
+        return _point(ctx, s, [strip[0] + (time - visible['start']) / span * strip[2], strip[1], 0, strip[3]], 0, fy, exact)
     return s, at
 
 
@@ -863,6 +864,25 @@ def key_timeline(ctx):
     _tell(ctx)
 
 
+def _past_a_frame(place, edge, us_per_pixel, own, duration, fps):
+    """(moment of a frame, where to let go): EDGE, dragged over that frame and let go there, is still held by the frame, and without
+    snapping it stands on a later one.
+
+    PLACE tells where a moment is on the screen, not rounded, and OWN how many pixels of the screen one of put.gd's has. An edge moves by
+    the pointer's travel, so what the press was beside it counts too. put.gd holds a snapped edge for 9 of its pixels. An edge always
+    stands on a frame, so less than half a frame beside one it is that same moment: 5 px were, where the window fills Omarchy's screen
+    (2027-01-01).
+    """
+    least, most = .53 * 1_000_000 / fps / us_per_pixel, 8.8 * own
+    for step in range(30):
+        moment = _nominal_frame_time(duration // 2, fps, step)
+        there = round(place(edge)) + place(moment) - place(edge)      # the pointer, when the edge is exactly on the frame
+        release = round(there + (least + most) / 2)
+        if least < release - there < most:
+            return moment, release
+    raise RecipeBlocked('half a frame is wider than the reach of snapping in this window')
+
+
 def _switches(ctx, about):
     rid = _open(ctx)
     info = _inspect(ctx, rid)
@@ -873,7 +893,7 @@ def _switches(ctx, about):
     zero = _counter(ctx, rid, 'first-picture')
     _picture(ctx, rid)
     _shown(ctx, rid, _seek(ctx, rid, .3)['playheadUs'])
-    _, at = _strip(ctx, rid)
+    state, at = _strip(ctx, rid)
 
     def switch(name, key, button, on):
         for press, what in ((lambda: ctx.keys(key), key), (lambda: ctx.click(button, window='review'), 'the button')):
@@ -897,13 +917,19 @@ def _switches(ctx, about):
         switch('skimming', 'S', 'skimToggle', skims)
         return _frame(ctx, 'after', None)
 
+    place = lambda time: at(time, exact=True)[0]
+    wide = (place(duration) - place(0)) / duration      # pixels of the screen for each us
+    strip, visible = state['timeline']['strip'], state['timeline']['visible']
+    own = wide * (visible['end'] - visible['start']) / strip[2]     # pixels of the screen for each of put.gd's own
+
     def released_near_playhead():
-        """Drag the end of a selection to 5 px beside the playhead: how far from the playhead it stays."""
+        """Drag the end of a selection over the playhead and a little past it: how far from the playhead it stays."""
         ctx.drag(at(duration * .15), at(duration * .3))
         chosen = ctx.wait(lambda: _state(ctx, rid)['selection'], 'a drag selects time')
-        playhead = _drive(ctx, rid, 'seek', time=_nominal_frame_time(duration // 2, fps))['playheadUs']
+        stands, release = _past_a_frame(place, chosen['end'], 1 / wide, own, duration, fps)
+        playhead = _drive(ctx, rid, 'seek', time=stands)['playheadUs']
         (x, y), (to, _) = at(chosen['end']), at(playhead)
-        ctx.drag((x, y), (to + 5, y))
+        ctx.drag((x, y), (release, y), through=((to, y),))
         ended = ctx.wait(lambda: (s if (s := _state(ctx, rid)['selection']) and s['end'] != chosen['end'] else None), 'its end moves')
         _drive(ctx, rid, 'clearSelection')
         ctx.note('the end stays %d us from the playhead' % (ended['end'] - playhead))

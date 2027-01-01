@@ -3134,6 +3134,8 @@ def _diagnostics(ctx, *, reveal=False, denied=False, read=False, cards=None):
         folder = ctx._tray_folder = root + '/diagnostics'
         _shell(ctx, 'mkdir -m ' + ('500' if denied else '700') + ' -- ' + shlex.quote(folder))
         _patch(ctx, {'preferences': {'diagnostics': {'debugLogging': False, 'packageFolder': folder}}})
+        if _plasma(ctx):
+            _earlier_banners_away(ctx)      # the next one stands above them and comes down when they end, away from the click (Aurora, 2027-01-01)
         previous = _local_input(ctx, notification_only=True, before_keys=cards.arm if cards else None)
         notice = cards.notice('Local save failed') if cards else _notice(ctx, 'Local save failed')
         if denied:
@@ -3778,12 +3780,13 @@ def _hotkeys_drawn(ctx, menu, actions):
     for action in actions:
         label = plain(LABELS[action])
         for row in lines:
-            text = plain(row['text'])
-            # "Capture region" is a row of its own beside "Capture region & edit".
-            if text != label and not re.match(re.escape(label) + 'ctrl', text):
+            # "Capture region" is a row of its own beside "Capture region & edit". What the wallpaper has beside the menu can be read as
+            # words before its first row (HML, 2027-01-01).
+            found = re.search(re.escape(label) + '((?:ctrl.*)?)$', plain(row['text']))
+            if not found:
                 continue
             beside = [line for line in lines if line is not row and line['rect'][0] > row['rect'][0] and abs(middle(line) - middle(row)) < row['rect'][3] / 2]
-            read[action] = text[len(label):] + ''.join(plain(line['text']) for line in sorted(beside, key=lambda line: line['rect'][0]))
+            read[action] = found[1] + ''.join(plain(line['text']) for line in sorted(beside, key=lambda line: line['rect'][0]))
     return read
 
 
