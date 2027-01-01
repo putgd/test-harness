@@ -1577,9 +1577,10 @@ class Menu:
         now = self.ctx.target.capture_image(self.head)
         return any(x1 - x0 >= 60 and y1 - y0 >= 40 for x0, y0, x1, y1 in tray_pixels.changed(before, now, (0, max(0, y - 8), now.width, y + h + 8)))
 
-    def press(self, label, evidence=None, opens=False):
+    def press(self, label, evidence=None, opens=False, stay=False):
         """Click the row that reads LABEL. OPENS: resting on the row opens its submenu, and then it isn't clicked: GTK closes a submenu
-        on a click that comes more than a second after it opened, and over the lab's connection to a real Mint it does (2026-12-23)."""
+        on a click that comes more than a second after it opened, and over the lab's connection to a real Mint it does (2026-12-23).
+        STAY: leave the pointer where the click or put.gd's window put it."""
         ctx = self.ctx
         _, ImageChops, _ = image_modules()
         # GNOME scrolls an opened submenu when the menu is taller than the monitor, and remembers how far.
@@ -1621,6 +1622,8 @@ class Menu:
         ctx.click_drawn(x + w // 2, y + h // 2, self.head, lambda now: ImageChops.difference(
             now.convert('RGB').crop(box), image.convert('RGB').crop(box)).getbbox() is None)
         time.sleep(.3)   # Plasma may take a click that moves on at once for one on the row it moves to
+        if stay:
+            return
         # Rest beside the words, where the pointer can't cover the row that is read next.
         ctx.target.pointer(max(1, x - 24), y + h // 2, image.width, image.height, head=self.head)
 

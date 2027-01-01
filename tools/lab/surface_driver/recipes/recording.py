@@ -747,7 +747,9 @@ def tray_menu_status(ctx):
 
         def show():
             tray._menu(ctx)
-            tray._press(ctx, 'Show recording (review)', 'menu item')
+            # The keyboard follows the pointer on Hyprland: put.gd's window gets both, and the pointer going back beside the menu would take
+            # the keyboard to the window there (Omarchy, 2027-01-01).
+            tray._press(ctx, 'Show recording (review)', 'menu item', stay=(ctx.profile.get('compositor') or {}).get('kind') == 'hyprctl')
         _each(ctx, show, lambda: ctx.wait(in_front, 'the click brings the review window to the front',
                                           known=lambda: tray.kept_back(ctx)))
         ctx.expect(_inspect(ctx, rid)['state'] == 'reviewing', 'the recording is still there to review')

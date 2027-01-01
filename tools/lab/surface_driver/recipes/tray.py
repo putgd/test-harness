@@ -205,7 +205,7 @@ CONTROLS = {
 }
 
 
-def _press(ctx, name, role=None, button='left'):
+def _press(ctx, name, role=None, button='left', stay=False):
     name = CONTROLS.get(name, name)
     node = _node(ctx, name, role)
     ctx.expect(node.get('enabled', True), 'desktop control is enabled: ' + name)
@@ -217,7 +217,8 @@ def _press(ctx, name, role=None, button='left'):
         # Without what a reading can get wrong: the dots at the end, the value after the name.
         ctx._tray_drawn.press('Output:' if name.startswith('Output: ') else name.rstrip('…*'),
                               opens=bool(node.get('submenu')) and (
-                                  'cinnamon' in ctx.environment['desktop'] or 'budgie' in ctx.environment['desktop'] or _plasma(ctx)))
+                                  'cinnamon' in ctx.environment['desktop'] or 'budgie' in ctx.environment['desktop'] or _plasma(ctx)),
+                              **({'stay': True} if stay else {}))
         return node
     # Preserve shell/application ownership through the independent hit-test.
     with_shortcut = node.get('name', '').startswith(name + '\t')
