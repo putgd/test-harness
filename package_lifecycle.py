@@ -289,9 +289,9 @@ class Profile:
         # Right after its start put.gd refuses with "initializing" until it has read its history. Any other refusal counts at once.
         # The limit covers the whole call, and until() doesn't try again after it.
         begun = time.monotonic()
+        left = START_LIMIT
         refused = False
         while True:
-            left = begun + START_LIMIT - time.monotonic()
             try:
                 output = subprocess.check_output([*self.cli, method, json.dumps(params)], timeout=left, **self.user)
                 break
@@ -299,8 +299,9 @@ class Profile:
                 if not starting(error.output):
                     raise
             refused = True
-            require(time.monotonic() + 0.3 < begun + START_LIMIT, f'put.gd was still starting after {START_LIMIT} s: {method}')
             time.sleep(0.3)
+            left = begun + START_LIMIT - time.monotonic()
+            require(left > 0, f'put.gd was still starting after {START_LIMIT} s: {method}')
         if refused:
             self.waited.append({'method': method, 'seconds': round(time.monotonic() - begun, 1)})
         body = json.loads(output)

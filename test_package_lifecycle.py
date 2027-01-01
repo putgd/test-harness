@@ -157,7 +157,8 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(kwargs['user'], 1000)
         if self.clock is not None:
             self.timeouts.append(kwargs['timeout'])
-            self.clock += min(self.takes, max(0, kwargs['timeout']))
+            self.assertGreater(kwargs['timeout'], 0)
+            self.clock += min(self.takes, kwargs['timeout'])
             if self.takes > kwargs['timeout']:
                 raise subprocess.TimeoutExpired(args, kwargs['timeout'])
         if self.refusals.get(args[-2]):
@@ -241,11 +242,11 @@ class Lifecycle(unittest.TestCase):
             self.check_format('pacman')
         self.assertIn('XferCommand = /usr/bin/false', (self.root / 'pacman.conf').read_text())
 
-    def stop_clock(self, takes):
+    def stop_clock(self, takes, oversleep=0):
         """A clock that only moves when the check sleeps or asks put.gd something, which takes this many seconds."""
         self.clock, self.takes, self.timeouts = 0.0, takes, []
         self.enterContext(patch.object(life.time, 'monotonic', lambda: self.clock))
-        self.enterContext(patch.object(life.time, 'sleep', lambda seconds: setattr(self, 'clock', self.clock + seconds)))
+        self.enterContext(patch.object(life.time, 'sleep', lambda seconds: setattr(self, 'clock', self.clock + seconds + oversleep)))
 
     def test_waits_while_putgd_starts(self):
         self.stop_clock(0.1)
@@ -264,13 +265,14 @@ class Lifecycle(unittest.TestCase):
 
     def test_one_limit_for_the_whole_call(self):
         ends = 'still starting after 15 s: history.list'
-        for takes, error, reason in ((0, RuntimeError, ends), (14.9, RuntimeError, ends), (1, subprocess.TimeoutExpired, 'timed out')):
-            self.stop_clock(takes)
+        for takes, oversleep, error, reason in ((0, 0, RuntimeError, ends), (0, 0.02, RuntimeError, ends), (14.69, 0.02, RuntimeError, ends),
+                                                (1, 0, subprocess.TimeoutExpired, 'timed out')):
+            self.stop_clock(takes, oversleep)
             self.refusals = {'history.list': ['initializing'] * 1000}
-            with self.subTest(takes=takes), self.assertRaisesRegex(error, reason):
+            with self.subTest(takes=takes, oversleep=oversleep), self.assertRaisesRegex(error, reason):
                 life.until(lambda: self.profile.call('history.list'), 'history')
-            self.assertLessEqual(round(self.clock, 6), 15)
-            self.assertLessEqual(self.timeouts[0], 15)
+            self.assertLess(self.clock, 15.4)      # the last sleep may end after the limit, but nothing is asked then
+            self.assertEqual(self.timeouts[0], 15)
             self.assertEqual(self.timeouts, sorted(self.timeouts, reverse=True))
             self.assertEqual(self.profile.waited, [])
 
