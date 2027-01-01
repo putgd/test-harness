@@ -90,6 +90,7 @@ class Lifecycle(unittest.TestCase):
         self.enterContext(patch.object(life, 'manager', self.manager))
         self.enterContext(patch.object(subprocess, 'run', self.run_user))
         self.fault = None
+        self.refusals = {}
         self.dist = '.fc45'
 
     def manager(self, *args):
@@ -153,6 +154,9 @@ class Lifecycle(unittest.TestCase):
 
     def output(self, args, **kwargs):
         self.assertEqual(kwargs['user'], 1000)
+        if self.refusals.get(args[-2]):
+            code = self.refusals[args[-2]].pop(0)
+            raise subprocess.CalledProcessError(1, args, json.dumps(dict(ok=False, error=dict(code=code))) if code else '')
         if args[-1] == '--version-json':
             return json.dumps(dict(version=self.installed.version, gitCommit=self.installed.commit, dirty=False))
         return json.dumps(dict(ok=True, result=self.reply(args[-2], json.loads(args[-1]))))
@@ -230,6 +234,29 @@ class Lifecycle(unittest.TestCase):
         with patch.object(Path, 'read_text', lambda p: '[options]\n' if p == Path('/etc/pacman.conf') else read(p)):
             self.check_format('pacman')
         self.assertIn('XferCommand = /usr/bin/false', (self.root / 'pacman.conf').read_text())
+
+    def test_waits_while_putgd_starts(self):
+        self.enterContext(patch.object(life.time, 'sleep'))
+        self.refusals = {'editor.open': ['initializing'] * 2, 'history.list': ['initializing'] * 2}
+        self.check_format('deb')
+        self.assertEqual(self.refusals, {'editor.open': [], 'history.list': []})
+        self.assertEqual([w['method'] for w in self.profile.waited], ['editor.open', 'history.list'])
+
+    def test_stops_waiting(self):
+        now = iter(range(0, 1000, 5))
+        self.enterContext(patch.object(life.time, 'sleep'))
+        self.enterContext(patch.object(life.time, 'monotonic', lambda: next(now)))
+        self.refusals = {'history.list': ['initializing'] * 50}
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.check_format('deb')
+
+    def test_any_other_refusal_counts_at_once(self):
+        self.enterContext(patch.object(life.time, 'sleep'))
+        for code in ('database_error', ''):
+            self.refusals = {'history.list': [code, 'initializing']}
+            with self.subTest(code=code), self.assertRaises(subprocess.CalledProcessError):
+                self.profile.call('history.list', limit=100)
+            self.assertEqual(self.refusals, {'history.list': ['initializing']})
 
     def test_manual_appimage_replacement(self):
         self.profile.app = self.profile.home / 'Applications/putgd.AppImage'

@@ -229,6 +229,14 @@ def until(read, description):
     raise RuntimeError(f'timed out waiting for {description}')
 
 
+def starting(output):
+    """Whether put.gd's answer OUTPUT only says that it is still starting."""
+    try:
+        return json.loads(output)['error']['code'] == 'initializing'
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def user_dir(path):
     path.mkdir(mode=0o700)
     os.chown(path, 1000, 1000)
@@ -244,6 +252,7 @@ class Profile:
         self.entry = home / '.config/autostart/putgd.desktop'
         self.app = home / 'Applications/putgd.AppImage' if portable else APP
         self.cli = [CLI]
+        self.waited = []
         self.env = dict(PATH='/usr/bin:/bin', HOME=str(home), XDG_RUNTIME_DIR=str(home / 'run'),
                         QT_QPA_PLATFORM='offscreen', PUTGD_VERSION_COUNT='0')
         self.user = dict(user=1000, group=1000, extra_groups=[], stdin=subprocess.DEVNULL,
@@ -274,7 +283,20 @@ class Profile:
         self.cli = ['/usr/bin/env', f'APPDIR={root}', f'APPIMAGE={self.app}', root / 'AppRun', '--cli']
 
     def call(self, method, **params):
-        output = subprocess.check_output([*self.cli, method, json.dumps(params)], timeout=15, **self.user)
+        # Right after its start put.gd refuses with "initializing" until it has read its history. Any other refusal counts at once.
+        begun = time.monotonic()
+        refused = False
+        while True:
+            try:
+                output = subprocess.check_output([*self.cli, method, json.dumps(params)], timeout=15, **self.user)
+                break
+            except subprocess.CalledProcessError as error:
+                if not starting(error.output) or time.monotonic() - begun > 15:
+                    raise
+            refused = True
+            time.sleep(0.3)
+        if refused:
+            self.waited.append({'method': method, 'seconds': round(time.monotonic() - begun, 1)})
         body = json.loads(output)
         require(body['ok'] is True, f'{method} failed')
         return body['result']
@@ -415,7 +437,8 @@ def lifecycle(kind, builds, profile):
     require(profile.stopped(rows) == files, 'login cleanup changed saved files')
     return dict(scope='private-headless', package=kind, removedPaths=len(owned),
                 builds=[dict(version=b.version, commit=b.commit, sha256=b.digest) for b in builds],
-                settingsSha256=settings, history=rows, preservedFiles=files, managedLoginRemoved=True)
+                settingsSha256=settings, history=rows, preservedFiles=files, managedLoginRemoved=True,
+                waitedWhileStarting=profile.waited)
 
 
 def main():
