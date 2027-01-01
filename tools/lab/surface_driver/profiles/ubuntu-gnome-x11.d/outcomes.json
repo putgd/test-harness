@@ -1,0 +1,12 @@
+{
+  "file_manager": {
+    "process": "nautilus",
+    "command": ["nautilus", "--new-window"],
+    "quit": ["nautilus", "-q"],
+    "view_keys": ["Ctrl+1"],
+    "files": "drawn",
+    "click_first": true,
+    "show_banners": true,
+    "menu": "drawn"
+  }
+}

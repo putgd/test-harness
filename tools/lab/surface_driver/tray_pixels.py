@@ -401,6 +401,18 @@ def label_score(label, text):
     return SequenceMatcher(None, want, got).ratio()
 
 
+def without_icon(labels, lines):
+    """LINES without the letters an icon was read as: at most three in front of words that are exactly one of LABELS.
+
+    Plasma's menu draws the region glyph beside "Pixel ruler", which was read as "cts Pixel ruler": too much for so short a label.
+    """
+    known = {normal(label.rstrip('*')) for label in labels}
+    def words(text):
+        first, _, rest = text.strip().partition(' ')
+        return rest if len(first) <= 3 and normal(text) not in known and normal(rest) in known else text
+    return [dict(line, text=words(line['text'])) for line in lines]
+
+
 def unknown_lines(labels, lines, *, threshold=.85):
     """Lines read in a menu that are none of LABELS: a row the host added, or text OCR couldn't place.
 

@@ -804,13 +804,13 @@ def _drawn_file(ctx, scope, role, name, manager):
     attempts = []
     whitelist = ''.join(sorted(set('abcdefghijklmnopqrstuvwxyz0123456789-._') | set(name)))
 
-    def ocr(prepared):
+    def ocr(prepared, layout=6):
         stream = io.BytesIO()
         prepared.save(stream, format='PNG')
         attempts.append(None)
         path = scope.root + '/file-' + tag + '-' + str(len(attempts)) + '.png'
         scope.write(path, stream.getvalue())
-        read = ctx.shell('tesseract ' + shlex.quote(path) + ' - --psm 6 -c '
+        read = ctx.shell('tesseract ' + shlex.quote(path) + ' - --psm %d -c ' % layout
                          + shlex.quote('tessedit_char_whitelist=' + whitelist) + ' tsv')
         if read['returncode']:
             ctx.blocked('tesseract could not read the drawn file list')
@@ -831,7 +831,8 @@ def _drawn_file(ctx, scope, role, name, manager):
                 if exact is not None:
                     return exact
                 tsvs.append(tsv)
-        return _unique_fuzzy_center(tsvs, name)
+        # With the wallpaper around the window in the picture, a name can come out as "1..txt" (Files on X11, 2027-01-01).
+        return _exact_word(ocr(prepared, 11), name, allow_lookalikes=False) or _unique_fuzzy_center(tsvs, name)
 
     line = ctx.wait(read_file, 'the file is visible in ' + manager['process'], timeout=30)
     return box, (x0 + line[0] // 3, y0 + line[1] // 3)
@@ -853,6 +854,8 @@ def _right_click_file(ctx, role, name, manager, select_all=False, scope=None):
     ctx.focus(role, raise_window=False)
     if select_all:
         # The file is listed, so the view is ready: select every file in the folder.
+        if manager.get('click_first'):     # another view was chosen, and the keys would still go nowhere
+            ctx.click_at(*point, head=box.get('head', 0))
         ctx.keys('Ctrl+A')
         ctx.frame('file-manager-selection')
         return box, point
@@ -870,14 +873,18 @@ def _drawn_entry(ctx, scope, box, entry=ENTRY, near=None):
     inside its file manager window, where GTK4 draws it.
     """
     from ..probe import POPUP_WINDOW_TYPES
-    if ctx.profile['compositor'].get('kind') in ('hyprctl', 'toplevel-pixels'):
+    x11 = ctx.profile.get('session') == 'x11'
+    if x11 or ctx.profile['compositor'].get('kind') in ('hyprctl', 'toplevel-pixels'):
         # The popover opens at the right-click (head pixels): read the window around it.
         scale = _head_scale(ctx, box)
         x0, y0 = (round((box[k] - box.get(origin, 0)) * scale) for k, origin in (('x', 'screen_x'), ('y', 'screen_y')))
         w0, h0 = (round(box[k] * scale) for k in ('width', 'height'))
+        if x11:     # there the popover is a window of its own and reaches past the file manager's
+            x0, y0, (w0, h0) = 0, 0, ctx._dimensions(box.get('head', 0))
         if near:
-            left, top = max(x0, round(near[0]) - 360), max(y0, round(near[1]) - 300)
-            frame = [left, top, min(x0 + w0, round(near[0]) + 360) - left, min(y0 + h0, round(near[1]) + 400) - top]
+            above, below = (h0, h0) if x11 else (300, 400)
+            left, top = max(x0, round(near[0]) - 360), max(y0, round(near[1]) - above)
+            frame = [left, top, min(x0 + w0, round(near[0]) + 360) - left, min(y0 + h0, round(near[1]) + below) - top]
         else:
             frame = [x0, y0, w0, h0]
         # The input guard compares this rectangle with the click in desktop coordinates.
@@ -1644,6 +1651,7 @@ def _tray_menu_on_the_screen(ctx, layout):
             # Every second look takes words closer together as two rows: Plasma draws a submenu over the end of the menu's own.
             lines = menu._lines(gap=10 if len(read) % 2 else 24)[1]
             read_now = [line['text'] for line in lines]
+            lines = tray_pixels.without_icon([*wanted, *beside], lines)
             # The lit row itself, "Copy from region", would count as a second "Copy text from region".
             lines = [line for line in lines if tray_pixels.normal(line['text']) not in map(tray_pixels.normal, beside)]
             found = tray_pixels.align(wanted, lines)
