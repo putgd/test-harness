@@ -21,7 +21,7 @@ from tools.lab.surface_driver.fixtures.keyring import OWNER
 from . import monitors, tray
 
 KEY = 'Ctrl+Shift+F7'
-LOCKED = "Your system keychain is locked, so put.gd can't read the saved Proton session. Unlock the keychain and try again."
+LOCKED = "Your system keychain is locked, so put.gd can't read the saved Proton session."    # the advice after it has changed once
 SECRETS = '''import re, time
 from gi.repository import Gio, GLib
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -503,7 +503,7 @@ def locked_keyring(ctx):
             ctx.blocked('the keyring did not stay locked until the upload had ended')
         with monitors._proves(ctx, 'the notice says that the keyring is locked and to unlock it', 'message'):
             ctx.expect(tells_locked(words), 'the notice says that the keyring is locked and to unlock it' + ('' if tells_locked(words) else '; the screen reads: ' + words[:400]))
-        right = error.get('code') == 'keychain_unavailable' and error['message'].startswith(LOCKED)
+        right = error.get('code') == 'keychain_unavailable' and error['message'].startswith(LOCKED) and tells_locked(error['message'])
         ctx.expect(right, 'put.gd says that the keyring is locked' + ('' if right else ', not ' + json.dumps({key: error.get(key) for key in ('code', 'message')})))
         _unlocked(ctx)
         if container:

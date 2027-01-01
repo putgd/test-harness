@@ -564,8 +564,11 @@ class ChecksJob(unittest.TestCase):
              mock.patch.object(Path, 'read_text', lambda path: files[str(path)]), mock.patch.object(checks, 'check_seed') as seed:
             checks.guard(self.run, self.target)
             seed.assert_called_once_with(Path('/home/lab/.local/share/keyrings'))
+            with mock.patch.dict(files, {'/lab-test/settings.json': json.dumps(dict(settings, collectionSeconds=300))}):
+                checks.guard(self.run, self.target)      # a published build: its job also has a time limit for the results
             seed.reset_mock()
             for where, key, wrong in [
+                (files, '/lab-test/settings.json', json.dumps(dict(settings, collectionSeconds=1321))),
                 (files, checks.MARK, 'providers'), (files, '/etc/resolv.conf', 'search nightly-providers.svc.cluster.local'),
                 (files, '/lab-test/settings.json', json.dumps(dict(settings, recipes=checks.RECIPE + ',other.live'))),
                 (files, '/lab-test/settings.json', json.dumps(dict(settings, recipes='*'))),
@@ -826,7 +829,7 @@ class EmptyService(unittest.TestCase):
                     self.assertRegex(profile['credentials']['reference'], '^surface-nobody-[0-9a-f]{32}$')
                     self.assertEqual(doc['actions']['desktop']['shortcut'], keyring.KEY)
                     uses.append((profile['credentials']['reference'], self.locked))
-                    return {'code': 'keychain_unavailable', 'message': keyring.LOCKED} if self.locked else {'code': 'authentication_required'}
+                    return {'code': 'keychain_unavailable', 'message': keyring.LOCKED + ' Unlock the keychain from your desktop, then try again.'} if self.locked else {'code': 'authentication_required'}
 
                 ctx.call = call
                 with mock.patch.object(checks, 'guard') as guard, mock.patch.object(checks, 'TemporaryKeyring', return_value=self.ring), \
