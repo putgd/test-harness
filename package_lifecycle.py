@@ -1,6 +1,6 @@
-r"""Private, headless stable-to-nightly check. Run once as root in a fresh lab pod.
+r"""Private, headless check of an update from the current stable. Run once as root in a fresh lab pod.
 
-Use Debian 13 (deb), Fedora 44 (rpm), Omarchy (pacman) or Ubuntu (appimage).
+Use Debian 13 (deb), Fedora 44 or 45 (rpm), Omarchy (pacman) or Ubuntu (appimage).
 Use an amd64 lab desktop image with cached dependencies, no volumes,
 no host namespaces, no service account token, RuntimeDefault seccomp, Never
 restart and a deadline. Use generateName pkg-life-, command ["/bin/sleep",
@@ -9,6 +9,9 @@ metadata.namespace and spec.nodeName. Stage both preverified files in the pod.
 
 python3 -IB package_lifecycle.py deb --stable FILE SHA256 VERSION COMMIT \
     --nightly FILE SHA256 VERSION-nightly COMMIT
+
+For a stable candidate, give --candidate FILE SHA256 VERSION COMMIT in place of
+--nightly.
 
 Keep stdout private. Discard the whole pod on success or failure. This covers
 local package transactions and manual AppImage replacement, without testing
@@ -80,14 +83,14 @@ class Build:
                 and identity['dirty'] is False, 'unexpected runtime build')
 
 
-def stage(kind, directory, stable, nightly):
+def stage(kind, directory, stable, new, phase='nightly'):
     suffix = dict(deb='.deb', rpm='.rpm', pacman='.pkg.tar.zst', appimage='.AppImage')[kind]
     builds = []
-    for phase, (name, digest, version, commit) in [('stable', stable), ('nightly', nightly)]:
+    for phase, (name, digest, version, commit) in [('stable', stable), (phase, new)]:
         source = Path(name)
         require(source.is_file() and not source.is_symlink() and source.name.endswith(suffix)
                 and re.fullmatch('[0-9a-f]{64}', digest) and re.fullmatch('[0-9a-f]{40}', commit)
-                and re.fullmatch(r'[0-9]{2}\.[0-9]{3,4}\.[0-9]+' + ('-nightly' if builds else ''), version),
+                and re.fullmatch(r'[0-9]{2}\.[0-9]{3,4}\.[0-9]+' + ('-nightly' if phase == 'nightly' else ''), version),
                 f'invalid {phase} package input')
         path = directory / (phase + suffix)
         shutil.copyfile(source, path)
@@ -97,7 +100,7 @@ def stage(kind, directory, stable, nightly):
     old, new = builds
     require(old.commit != new.commit and old.digest != new.digest
             and tuple(map(int, old.version.split('.'))) < tuple(map(int, new.version.split('-')[0].split('.'))),
-            'expected a newer nightly')
+            'expected a newer build')
     return builds
 
 
@@ -126,8 +129,10 @@ def registration(kind, version=None):
         require(not rows, 'package still registered')
         return
     native = version.replace('-nightly', '~nightly')
+    dist = manager('rpm', '-E', '%{?dist}').strip() if kind == 'rpm' else ''
+    require(kind != 'rpm' or dist in ('.fc44', '.fc45'), 'unexpected Fedora release')
     expected = dict(deb=f'putgd {native} amd64 installed',
-                    rpm=f'putgd {native}-1.fc44 x86_64',
+                    rpm=f'putgd {native}-1{dist} x86_64',
                     pacman='putgd ' + version.replace('-nightly', 'nightly') + '-1')
     require(rows == [expected[kind]], 'unexpected installed package identity')
 
@@ -416,13 +421,17 @@ def lifecycle(kind, builds, profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('kind', choices=('deb', 'rpm', 'pacman', 'appimage'))
-    for flag in ('--stable', '--nightly'):
-        parser.add_argument(flag, nargs=4, required=True, metavar=('FILE', 'SHA256', 'VERSION', 'COMMIT'))
+    build = dict(nargs=4, metavar=('FILE', 'SHA256', 'VERSION', 'COMMIT'))
+    parser.add_argument('--stable', required=True, **build)
+    new = parser.add_mutually_exclusive_group(required=True)
+    new.add_argument('--nightly', **build)
+    new.add_argument('--candidate', **build)
     args = parser.parse_args()
     guard()
     os.umask(0o022)
     root = Path(tempfile.mkdtemp(prefix='pl-', dir='/tmp'))
-    builds = stage(args.kind, root, args.stable, args.nightly)
+    builds = stage(args.kind, root, args.stable, args.nightly or args.candidate,
+                   'nightly' if args.nightly else 'candidate')
     root.chmod(0o755)
     profile = Profile(root / 'home', args.kind == 'appimage')
     print(json.dumps(lifecycle(args.kind, builds, profile), sort_keys=True))
