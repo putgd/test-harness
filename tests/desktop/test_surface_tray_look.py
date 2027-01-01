@@ -416,7 +416,7 @@ class SubmenuThatStaysAway(unittest.TestCase):
 class SubmenuThatOpensUnderThePointer(unittest.TestCase):
     """Mint, 2026-12-23: resting on the row had opened the submenu, and the click after it, more than a second later, closed it again."""
 
-    def press(self, submenu, opens=True):
+    def press(self, submenu, opens=True, moved=None, **more):
         plain, clicks, noted = Image.new("RGB", (1920, 1080), "white"), [], []
         lit = plain.copy()
         lit.paste((225, 225, 225), (1681, 757, 1883, 783))      # the row under the pointer
@@ -424,13 +424,13 @@ class SubmenuThatOpensUnderThePointer(unittest.TestCase):
         if submenu:
             lit.paste((250, 250, 250), (1480, 757, 1680, 840))
             lit.paste((0, 0, 0), (1500, 765, 1600, 830))
-        ctx = SimpleNamespace(note=noted.append, target=SimpleNamespace(capture_image=lambda head: lit, pointer=lambda *a, **k: None),
+        ctx = SimpleNamespace(note=noted.append, target=SimpleNamespace(capture_image=lambda head: lit, pointer=lambda *a, **k: None if moved is None else moved.append(len(clicks))),
                               click_drawn=lambda x, y, *a: clicks.append((x, y)), environment={"desktop": "mint-cinnamon-x11"})
         menu = monitors.Menu.__new__(monitors.Menu)
         menu.ctx, menu.head, menu.row, menu.before = ctx, 0, None, None
         menu.find = lambda label: (plain, {"text": label, "rect": [1709, 763, 63, 14]})
         with patch.object(monitors.time, "sleep"):
-            menu.press("Edit image", opens=opens)
+            menu.press("Edit image", opens=opens, **more)
         return clicks, menu.before is plain, len(noted)
 
     def test_an_open_submenu_is_not_clicked_shut(self):
@@ -441,6 +441,11 @@ class SubmenuThatOpensUnderThePointer(unittest.TestCase):
 
     def test_every_other_row_is_clicked(self):
         self.assertEqual(self.press(True, opens=False), ([(1740, 770)], True, 0))
+
+    def test_the_pointer_rests_beside_the_row_after_the_click_unless_it_is_to_stay(self):
+        for stay, after in ((False, 1), (True, 0)):
+            self.press(True, opens=False, moved=(moved := []), stay=stay)
+            self.assertEqual(moved.count(1), after)     # moves made after the click
 
 
 class ASubmenuUnderThePointer(unittest.TestCase):
@@ -2100,9 +2105,11 @@ class ShowRecording(unittest.TestCase):
             if not right:
                 raise RecipeFailed(words)
 
-        def press(*_):
+        def press(*_, stay):
             if answers:
                 front[0] = 'review'
+            if omarchy and not stay:        # the pointer goes back over the other window, and there the keyboard follows it
+                front[0] = 'other'
         other = SimpleNamespace(role='own', focus=lambda: front.__setitem__(0, 'other'))
 
         def fixture(name):
