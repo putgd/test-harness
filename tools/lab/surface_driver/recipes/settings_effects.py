@@ -1739,8 +1739,8 @@ def themes(ctx, fixture='settings', names=None):
         other = 'nixos'
     if not kde and not other:
         ctx.blocked('this check knows no switch for light and dark on this desktop')
-    if other and (ctx.placement not in ('boat', 'guest') or ctx.target.physical):
-        ctx.blocked('this check changes the colours of the desktop, and here it does that only in a guest')
+    if other and getattr(ctx, 'host', None) != 'container' and (ctx.placement not in ('boat', 'guest') or ctx.target.physical):
+        ctx.blocked('this check changes the colours of the desktop, and here it does that only in a guest or a lab container')
     # put.gd's private profile has no kdeglobals, so Qt would never hear of the desktop's colours. Show it the desktop's own file.
     # A link and not a copy: below the desktop changes its colours twice, and put.gd has to see each change. The file gets its own bytes back at the end.
     if kde:

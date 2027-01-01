@@ -206,9 +206,10 @@ Gio, GLib = SimpleNamespace(Settings=Settings), SimpleNamespace(Variant=Variant)
         def far():
             raise Far
         for desktop in ('ubuntu-gnome-wayland', 'mint-cinnamon-x11', 'omarchy-hyprland-wayland', 'fedora-budgie-wayland', 'nixos-hyprland-wayland'):
-            for physical in (False, True):
-                with self.subTest(desktop=desktop, physical=physical), self.assertRaises(RecipeBlocked if physical else Far):
-                    settings_effects.themes(Mock(profile={}, desktop=desktop, placement='physical' if physical else 'guest', target=Mock(physical=physical),
+            # a lab container has a "physical" target too; its desktop is thrown away after the run like a guest's
+            for host, placement, physical, wanted in (('guest', 'guest', False, Far), ('container', 'native', True, Far), ('f44', 'native', True, RecipeBlocked)):
+                with self.subTest(desktop=desktop, host=host), self.assertRaises(wanted):
+                    settings_effects.themes(Mock(profile={}, desktop=desktop, host=host, placement=placement, target=Mock(physical=physical),
                                                  clear_screen=far, blocked=Mock(side_effect=RecipeBlocked('only in a guest'))))
 
 
