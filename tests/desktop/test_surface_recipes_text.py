@@ -224,6 +224,13 @@ class OwnName(unittest.TestCase):
             text.redact_own(ctx)
         self.assertEqual([m.called for m in (used['lane'], used['on_target'], ctx.shell, ctx.call, ctx.fixture, ctx.frame)], [False] * 6)
 
+    def test_a_container_has_a_made_up_account_so_it_runs_there(self):
+        ctx = mock.Mock(red=False, placement='native', host='container')
+        ctx.target.physical = True
+        with mock.patch.object(text, 'lane', side_effect=StopIteration), self.assertRaises(StopIteration):
+            text.redact_own(ctx)
+        ctx.blocked.assert_not_called()
+
 
 class Accuracy(unittest.TestCase):
     PAGE = 'The quick brown fox jumps over the lazy dog near https://example.invalid/a and again.\n' * 5

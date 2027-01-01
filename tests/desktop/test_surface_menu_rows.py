@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.lab.surface_driver.tray_pixels import ocr_lines
+from tools.lab.surface_driver.tray_pixels import align, ocr_lines, unknown_lines, without_icon
 
 
 def tsv(*words):
@@ -27,6 +27,24 @@ class MenuRows(unittest.TestCase):
         doubtful = '\n'.join('\t'.join([*row.split('\t')[:10], '20', row.split('\t')[11]]) if row.startswith('5\t') else row for row in self.ROW.splitlines())
         self.assertLess(ocr_lines(doubtful)[0]['sure'], 0)
         self.assertTrue(all(len(rect) == 4 for _, rect in ocr_lines(self.ROW)[0]['words']))
+
+
+class IconsReadAsLetters(unittest.TestCase):
+    """Kubuntu 26.04 on X11, 2027-01-01: the glyph beside "Pixel ruler" was read as "cts"."""
+    LABELS = ['Pick screen color', 'Pixel ruler', 'Pin to screen']
+
+    def left(self, *texts):
+        return [line['text'] for line in without_icon(self.LABELS, [{'text': text, 'rect': [0, 0, 1, 1]} for text in texts])]
+
+    def test_the_letters_go_and_the_row_is_found(self):
+        lines = without_icon(self.LABELS, [{'text': text} for text in ('Pick screen color', 'cts Pixel ruler', '& Pin to screen')])
+        self.assertEqual([line['text'] for line in lines], self.LABELS)
+        self.assertNotIn(None, align(self.LABELS, lines))
+        self.assertEqual(unknown_lines(self.LABELS, lines), [])
+
+    def test_other_words_stay_as_they_were_read(self):
+        kept = ['New Pixel rulers', 'Open Pixel ruler', 'cts Pixel', 'Pin to screen', 'cts Settings']
+        self.assertEqual(self.left(*kept), kept)
 
 
 if __name__ == '__main__':

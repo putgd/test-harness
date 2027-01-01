@@ -23,7 +23,7 @@ from tools.lab.map_suite.proof import proves
 from tools.lab.surface_driver.api import DriverFailed, RecipeBlocked, RecipeFailed, recipe
 from tools.lab.surface_driver.catalog import image_modules
 from tools.lab.surface_driver.fixtures import text_truth as truth, token_pages
-from tools.lab.surface_driver.fixtures.base import on_physical_desktop, Scope, require_owned_session
+from tools.lab.surface_driver.fixtures.base import disposable, on_physical_desktop, Scope, require_owned_session
 from tools.lab.surface_driver.recipes import history, selectors, tray
 
 WORDS = ('QUARTZ', 'HARBOR', 'VIOLET', 'MESA', 'LANTERN', 'COPPER', 'MEADOW', 'TIMBER', 'ORCHARD', 'PEBBLE', 'SADDLE', 'WILLOW')
@@ -1366,9 +1366,9 @@ def _shorter_list(ctx):
 @recipe(checks=('text.redact-own',), timeout=420, red=_shorter_list)
 def redact_own(ctx):
     """The account's name, two saved words and three saved patterns are covered; look-alikes stay readable."""
-    if on_physical_desktop(ctx):
-        # put.gd takes the name from the system's list of accounts, so no made-up one can be given to it.
-        ctx.blocked("the machine's own account name stands in the editor and in the kept pictures, so this check only runs in a virtual machine")
+    if on_physical_desktop(ctx) and not disposable(ctx):
+        # put.gd takes the name from the system's list of accounts, so no made-up one can be given to it. A container's own is made up.
+        ctx.blocked("the machine's own account name stands in the editor and in the kept pictures, so this check only runs in a virtual machine or a container")
     terms = ['Zephyr Harbor', 'maplewort']
     patterns = [r'TICKET-[0-9]{4}', r'\bnode[0-9]+\.corp\.invalid\b', r'quick\sredact']
     with lane(ctx, quickRedactTerms=terms, quickRedactPatterns=patterns) as scope:
