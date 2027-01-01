@@ -217,6 +217,9 @@ def png(rgb):
             + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b''))
 
 
+START_LIMIT = 15  # seconds
+
+
 def until(read, description):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
@@ -227,6 +230,14 @@ def until(read, description):
             pass
         time.sleep(0.3)
     raise RuntimeError(f'timed out waiting for {description}')
+
+
+def starting(output):
+    """Whether this answer only says that put.gd is still starting."""
+    try:
+        return json.loads(output)['error']['code'] == 'initializing'
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def user_dir(path):
@@ -244,6 +255,7 @@ class Profile:
         self.entry = home / '.config/autostart/putgd.desktop'
         self.app = home / 'Applications/putgd.AppImage' if portable else APP
         self.cli = [CLI]
+        self.waited = []
         self.env = dict(PATH='/usr/bin:/bin', HOME=str(home), XDG_RUNTIME_DIR=str(home / 'run'),
                         QT_QPA_PLATFORM='offscreen', PUTGD_VERSION_COUNT='0')
         self.user = dict(user=1000, group=1000, extra_groups=[], stdin=subprocess.DEVNULL,
@@ -274,7 +286,24 @@ class Profile:
         self.cli = ['/usr/bin/env', f'APPDIR={root}', f'APPIMAGE={self.app}', root / 'AppRun', '--cli']
 
     def call(self, method, **params):
-        output = subprocess.check_output([*self.cli, method, json.dumps(params)], timeout=15, **self.user)
+        # Right after its start put.gd refuses with "initializing" until it has read its history. Any other refusal counts at once.
+        # The limit covers the whole call, and until() doesn't try again after it.
+        begun = time.monotonic()
+        left = START_LIMIT
+        refused = False
+        while True:
+            try:
+                output = subprocess.check_output([*self.cli, method, json.dumps(params)], timeout=left, **self.user)
+                break
+            except subprocess.CalledProcessError as error:
+                if not starting(error.output):
+                    raise
+            refused = True
+            time.sleep(0.3)
+            left = begun + START_LIMIT - time.monotonic()
+            require(left > 0, f'put.gd was still starting after {START_LIMIT} s: {method}')
+        if refused:
+            self.waited.append({'method': method, 'seconds': round(time.monotonic() - begun, 1)})
         body = json.loads(output)
         require(body['ok'] is True, f'{method} failed')
         return body['result']
@@ -415,7 +444,8 @@ def lifecycle(kind, builds, profile):
     require(profile.stopped(rows) == files, 'login cleanup changed saved files')
     return dict(scope='private-headless', package=kind, removedPaths=len(owned),
                 builds=[dict(version=b.version, commit=b.commit, sha256=b.digest) for b in builds],
-                settingsSha256=settings, history=rows, preservedFiles=files, managedLoginRemoved=True)
+                settingsSha256=settings, history=rows, preservedFiles=files, managedLoginRemoved=True,
+                waitedWhileStarting=profile.waited)
 
 
 def main():
