@@ -1585,6 +1585,8 @@ asyncio.run(main())
         self._check_time()
         with self._first_capture(tool, ' (the start of the MCP client is part of that)') as first:
             result = self.shell(shlex.quote(python)+" - <<'SD_MCP'\n"+code+'SD_MCP\n')
+            if result['returncode'] == 69:   # the map suite could not fetch this build's helper, and says why
+                raise RecipeBlocked(result['stderr'].strip())
             if result['returncode']:
                 raise RecipeBlocked('official MCP client/helper unavailable or failed; configure mcp_python and mcp_helper in profile')
             value = json.loads(result['stdout'])

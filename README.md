@@ -56,8 +56,8 @@ python3 -B -m unittest test_private_source test_bundle test_suite_plan test_map_
 /usr/bin/python3 -B -m unittest tests.desktop.test_surface_keyring_notice
 ```
 
-The MCP helper fixture and its dependency lock came from
-[the tested app revision](https://github.com/putgd/put.gd-desktop/tree/8dd91cc1a5889030fa2eb70e3f60c8d0f8a58033/tools/mcp).
-Update the entire fixture from the app when it changes. Verify its tree ID and run
-`history.mcp_inspect` on a fresh desktop. Keep the map's action IDs and release rules in sync
+No put.gd package has the MCP helper, so there is no copy of it here either: a run fetches the helper and
+its dependency lock from put.gd's repository, at the commit of the build that it tests
+(`mcp_helper()` in `tools/lab/map_suite/suite.py`). A private build needs its commit on GitHub for
+these checks. Keep the map's action IDs and release rules in sync
 with the reader before publishing new claims.

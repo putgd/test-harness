@@ -59,6 +59,12 @@ class Observations(unittest.TestCase):
         self.ctx.target.execute = lambda *a, **kw: {'returncode': 0, 'stdout': json.dumps(value), 'stderr': ''}
         return self.ctx.mcp('editor_view')
 
+    def test_a_missing_helper_blocks_the_check_with_its_reason(self):
+        for code, said in ((69, "^this build's MCP helper is missing: why$"), (1, '^official MCP client/helper unavailable')):
+            self.ctx.target.execute = lambda *a, **kw: {'returncode': code, 'stdout': '', 'stderr': "this build's MCP helper is missing: why\n"}
+            with self.assertRaisesRegex(RecipeBlocked, said):
+                self.ctx.mcp('inspect')
+
     def notifications(self, summary, body, actions=()):
         self.ctx.target.monitor_pid = 1
         self.ctx._notifications_since = 0

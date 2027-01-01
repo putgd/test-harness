@@ -1,5 +1,6 @@
 """The map suite's runner: what counts as failed, what a stopped run keeps, and what may be published."""
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -12,11 +13,11 @@ import sys
 import tempfile
 import threading
 import time
-import tomllib
 import traceback
 import types
 import unittest
 from unittest import mock
+import urllib.error
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -566,7 +567,7 @@ class Batch(unittest.TestCase):
             def __exit__(self, *_): pass
 
         with contextlib.ExitStack() as stack:
-            for name, value in dict(attempt=attempt, Lock=Desktop, published=lambda *_: (None, COMMIT), programs=lambda *_, helper=True: (None, {}),
+            for name, value in dict(attempt=attempt, Lock=Desktop, published=lambda *_: (None, COMMIT), programs=lambda *_, helper=None: (None, {}),
                                     tidy_desktop=lambda *_: None, parked=lambda name, *_: name in parked).items():
                 stack.enter_context(mock.patch.object(suite, name, value))
             if not guarded:
@@ -591,7 +592,7 @@ class Batch(unittest.TestCase):
             place, job = mock.Mock(), mock.Mock()
             place.session.return_value = contextlib.nullcontext(([], lent))
             self.run_.plan.update(mode=mode, catalog='c')
-            with mock.patch.object(suite, 'reads_albums', lambda: {'PYTHONPATH': Path('/mcp')}):
+            with mock.patch.object(suite, 'reads_albums', lambda commit: {'PYTHONPATH': Path('/mcp')}):
                 suite.attempt(self.run_, dict(name='editor.undo', interactions=['editor.undo'], checks=[], timeout=1), place, job)
             self.assertEqual(job.run.call_args.kwargs['env']['PYTHONPATH'], wanted, (mode, lent))
             # On a real desktop put.gd runs as it does for a person, not under nice.
@@ -838,14 +839,73 @@ class McpLibraries(unittest.TestCase):
         first_lines = re.findall(r"#!([^\\\n]+)", Path(suite.__file__).read_text())
         self.assertLessEqual(set(first_lines), {'/bin/sh', '/usr/bin/env python3', '/usr/bin/env bash'})
 
-    def test_the_lock_file_has_a_wheel_of_everything_for_each_desktops_python(self):
-        packages = tomllib.loads((ROOT / 'tools/mcp/uv.lock').read_text())['package']
-        names = {p['name']: p for p in packages}
-        for version in (312, 313, 314, 315):
-            for name, package in names.items():
-                if name not in ('putgd-mcp', 'pywin32'):
-                    self.assertIsNotNone(suite.wheel_for(package, version), (name, version))
-            self.assertIn('-cp%d-cp%d-manylinux' % (version, version), suite.wheel_for(names['pydantic-core'], version)['url'])
+    def test_a_wheel_fits_the_desktops_python_and_linux(self):
+        names = ['%s-%s.whl' % (python, platform) for python in ('cp312-cp312', 'cp313-cp313', 'cp313-cp313t')
+                 for platform in ('win_amd64', 'manylinux_2_17_aarch64', 'manylinux_2_17_x86_64')]
+        package = dict(wheels=[dict(url='https://files/core-2-' + name) for name in names])
+        for version in (312, 313):
+            self.assertEqual(suite.wheel_for(package, version)['url'],
+                             'https://files/core-2-cp%d-cp%d-manylinux_2_17_x86_64.whl' % (version, version))
+        self.assertIsNone(suite.wheel_for(package, 314))
+        for name in ('any-1-py3-none-any.whl', 'limited-1-cp39-abi3-manylinux_2_17_x86_64.whl'):
+            self.assertIsNotNone(suite.wheel_for(dict(wheels=[dict(url='https://files/' + name)]), 314), name)
+
+    def helper(self, files, base, commit=COMMIT):
+        """mcp_helper() with a GitHub that has only FILES, and what it was asked for."""
+        asked = []
+        def fetched(url):
+            asked.append(url)
+            if (data := files.get(url.split('/tools/mcp/')[1])) is None:
+                raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+            return data
+        with mock.patch.multiple(suite, BASE=base, fetched=fetched), contextlib.redirect_stdout(io.StringIO()):
+            return suite.mcp_helper(commit), asked
+
+    def test_the_helper_is_the_one_of_the_build_with_every_file_it_loads(self):
+        files = {'uv.lock': b'locked', 'share_mcp/__init__.py': b'', 'share_mcp/server.py': b'import json\nfrom . import strings\nfrom .more import x\n',
+                 'share_mcp/strings.py': b'', 'share_mcp/more.py': b'from . import strings\n'}
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root, asked = self.helper(files, base)
+        self.assertEqual({p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}, files)
+        self.assertEqual(sorted(asked), sorted('https://raw.githubusercontent.com/putgd/put.gd-desktop/%s/tools/mcp/%s' % (COMMIT, name)
+                                               for name in files))
+        self.assertEqual(self.helper({}, base), (root, []))         # fetched once
+        self.assertNotEqual(self.helper(files, base, 'c' * 40)[0], root)   # another build has its own
+
+    def test_a_helper_that_is_not_complete_is_not_used(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        files = {'uv.lock': b'', 'share_mcp/__init__.py': b'', 'share_mcp/server.py': b'from . import strings\n'}
+        for _ in range(2):
+            with self.assertRaisesRegex(CouldntRun, r'b1a45d2eb0b2 .*share_mcp/strings\.py'):
+                self.helper(files, base)
+
+    def test_without_this_builds_helper_no_other_one_is_used(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = base / 'builds/tag' / (suite.APPIMAGE + '.bin')
+        (folder / 'image/squashfs-root').mkdir(parents=True)
+        for name in ('putgd-mcp-python', 'putgd-mcp'):
+            (folder / name).write_text('an older one')
+        def programs(**helper):
+            with (mock.patch.multiple(suite, BASE=base, found=lambda _: True, keyring=dict, media_programs=dict, whole_ffmpeg=lambda: 'ffmpeg', **helper),
+                  contextlib.redirect_stderr(io.StringIO())):
+                return suite.programs('tag', suite.APPIMAGE, base / 'test.AppImage', helper=COMMIT)[0]
+        tools = programs(mcp_helper=mock.Mock(side_effect=CouldntRun("GitHub has no 'server.py' there")))
+        for name in ('putgd-mcp-python', 'putgd-mcp'):
+            said = subprocess.run([tools / name, '-'], input='', capture_output=True, text=True, timeout=5)
+            self.assertEqual((said.returncode, said.stderr), (69, "this build's MCP helper is missing: GitHub has no 'server.py' there\n"))
+        tools = programs(mcp_helper=lambda commit: base / commit, mcp_libraries=lambda helper: base / 'libraries')
+        said = subprocess.check_output([tools / 'putgd-mcp-python', '-c', 'import os; print(os.environ["PYTHONPATH"])'], text=True, timeout=5)
+        self.assertEqual(said, '%s:%s\n' % (base / 'libraries', base / COMMIT))
+
+    def test_a_short_network_failure_is_tried_again_but_a_missing_file_is_not(self):
+        missing = urllib.error.HTTPError('u', 404, 'Not Found', {}, None)
+        for answers, tries in (([http.client.IncompleteRead(b''), io.BytesIO(b'x')], 2), ([OSError(), io.BytesIO(b'x')], 2), ([OSError()] * 3, 3), ([missing], 1)):
+            with mock.patch.object(suite.urllib.request, 'urlopen', side_effect=answers) as opened, mock.patch.object(suite.time, 'sleep'):
+                if tries == 2:
+                    self.assertEqual(suite.fetched('u'), b'x')
+                else:
+                    self.assertRaises(OSError, suite.fetched, 'u')
+                self.assertEqual(opened.call_count, tries)
 
 
 class Sweep(unittest.TestCase):
@@ -1115,7 +1175,7 @@ class DesktopEntries(unittest.TestCase):
             with (mock.patch.dict(os.environ, PATH=path),
                   mock.patch.multiple(suite, BASE=home, HOME=home, found=lambda _: True, keyring=dict, media_programs=dict,
                                       whole_ffmpeg=lambda: 'ffmpeg', clear_clipboard=lambda: None, path_units=set)):
-                tools, _ = suite.programs('tag', suite.APPIMAGE, home / 'test.AppImage', helper=False)
+                tools, _ = suite.programs('tag', suite.APPIMAGE, home / 'test.AppImage')
                 env = dict(HOME=str(home), PATH=str(tools) + ':' + path, XDG_DATA_HOME=str(data))
                 command = ['kbuildsycoca6', '--noincremental']
                 self.assertEqual(subprocess.check_output(command, env=env, text=True, timeout=5), '--noincremental\n')

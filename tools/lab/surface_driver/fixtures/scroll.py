@@ -9,12 +9,9 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
-import os
 from pathlib import Path
 import re
 import shlex
-import shutil
-import subprocess
 import tempfile
 import time
 
@@ -805,18 +802,9 @@ print(json.dumps(used))
         self.ctx.click_drawn(x + w / 2, y + h / 2, 0, lambda _image: bool(row()))
 
     def helper(self):
-        """The MCP helper the suite gives this machine, or this source tree's in its own locked environment (docs/automation/mcp.md)."""
-        if self.ctx.profile.get("mcp_python") and self.ctx.profile.get("mcp_helper"):
-            return
-        root = Path(__file__).resolve().parents[4]
-        home = Path.home() / "work/map-suite/borrowed/mcp"
-        uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
-        try:
-            subprocess.run([uv, "sync", "--locked", "--no-editable", "--project", str(root / "tools/mcp")], check=True, timeout=180,
-                           env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(home)}, capture_output=True)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise RecipeBlocked("the MCP helper could not be installed: " + type(error).__name__) from error
-        self.ctx.profile.update(mcp_python=str(home / "bin/python"), mcp_helper=str(home / "bin/putgd-mcp"))
+        """The MCP helper that the suite gives this machine: the one of the build that is tested."""
+        if not (self.ctx.profile.get("mcp_python") and self.ctx.profile.get("mcp_helper")):
+            raise RecipeBlocked("the map suite brought no MCP helper for this build")
 
     def leftovers(self):
         """History rows and unfinished files this run's put.gd still has."""

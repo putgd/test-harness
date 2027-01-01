@@ -29,6 +29,7 @@ from contextlib import contextmanager
 import datetime as dt
 import fnmatch
 import hashlib
+import http.client
 import inspect
 import io
 import json
@@ -282,10 +283,54 @@ def wheel_for(package, version):
     return next((w for w in package.get('wheels', []) if fits(w['url'].rsplit('/', 1)[1])), None)
 
 
-def mcp_libraries(version=None):
+def fetched(url):
+    for wait in (2, 5, None):
+        try:
+            with urllib.request.urlopen(url, timeout=20) as reply:
+                return reply.read()
+        except (OSError, http.client.HTTPException) as error:   # the second: the connection ended in the middle
+            if wait is None or getattr(error, 'code', None) == 404:
+                raise OSError(str(error) or type(error).__name__) from error
+            time.sleep(wait)
+
+
+def relative_imports(name, data):
+    """The files of its own package that the Python file NAME loads."""
+    for node in ast.walk(ast.parse(data)):
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            for module in [node.module] if node.module else [n.name for n in node.names]:
+                yield (Path(name).parent / (module.replace('.', '/') + '.py')).as_posix()
+
+
+def mcp_helper(commit):
+    """put.gd's MCP helper as it was in COMMIT, the build that is tested. No package has it, and a copy kept here
+    would soon be older than what people use."""
+    root = BASE / 'borrowed' / ('helper-' + commit)
+    if not root.exists():
+        fresh = root.with_name(root.name + '.' + uuid.uuid4().hex[:8])
+        wanted, have = ['uv.lock', 'share_mcp/__init__.py', 'share_mcp/server.py'], set()
+        while wanted:
+            name = wanted.pop()
+            if name in have:
+                continue
+            have.add(name)
+            try:
+                data = fetched('https://raw.githubusercontent.com/%s/%s/tools/mcp/%s' % (REPOSITORY, commit, name))
+                wanted += relative_imports(name, data) if name.endswith('.py') else []
+            except (OSError, SyntaxError, ValueError) as error:
+                raise CouldntRun("put.gd's MCP helper of commit %s could not be fetched: GitHub has no %s there, or did not answer"
+                                 % (commit[:12], name)) from error
+            (fresh / name).parent.mkdir(parents=True, exist_ok=True)
+            (fresh / name).write_bytes(data)
+        fresh.rename(root)
+        print("fetched put.gd's MCP helper of commit " + commit[:12], flush=True)
+    return root
+
+
+def mcp_libraries(helper, version=None):
     """put.gd's MCP helper needs libraries no desktop has: exactly the ones its uv.lock names, hashes checked.
-    VERSION is the Python that will load them, this machine's when left out."""
-    lock = ROOT / 'tools/mcp/uv.lock'
+    HELPER is mcp_helper()'s folder. VERSION is the Python that will load them, this machine's when left out."""
+    lock = helper / 'uv.lock'
     version = version or int(subprocess.run([PYTHON, '-c', 'import sys; print("%d%d" % sys.version_info[:2])'],
                                  check=True, capture_output=True, text=True).stdout)
     root = BASE / 'borrowed' / ('mcp-%d-%s' % (version, nightly.digest(lock)[:12]))
@@ -298,8 +343,7 @@ def mcp_libraries(version=None):
             wheel = wheel_for(package, version)
             if not wheel:
                 raise CouldntRun('no %s for this Python' % package['name'])
-            with urllib.request.urlopen(wheel['url'], timeout=60) as reply:
-                data = reply.read()
+            data = fetched(wheel['url'])
             if 'sha256:' + hashlib.sha256(data).hexdigest() != wheel['hash']:
                 raise CouldntRun('%s is not the file uv.lock names' % package['name'])
             zipfile.ZipFile(io.BytesIO(data)).extractall(fresh)
@@ -455,8 +499,9 @@ def verify_appimage_build(image, mounted=Path('/putgd/build-info.json')):
     raise CouldntRun('the AppImage build identity differs from the private package')
 
 
-def programs(tag, asset, package, *, helper=True):
-    """(PATH folder, program hashes): this build's putgd-launcher and putgd-cli and what the driver needs beside them."""
+def programs(tag, asset, package, *, helper=None):
+    """(PATH folder, program hashes): this build's putgd-launcher and putgd-cli and what the driver needs beside them.
+    HELPER is the commit whose MCP helper goes with them, if the checks want one."""
     folder = BASE / 'builds' / tag / (asset + '.bin')
     folder.mkdir(exist_ok=True)
     shims = {}
@@ -493,12 +538,16 @@ def programs(tag, asset, package, *, helper=True):
         shims['kbuildsycoca6'] = KWIN_ENTRIES.replace('CACHE_TOOL', shlex.quote(cache)).replace('SESSIONS', shlex.quote(str(BASE / 's')))
     if helper:
         try:
-            path = shlex.quote('%s:%s' % (mcp_libraries(), ROOT / 'tools/mcp'))
+            source = mcp_helper(helper)
+            path = shlex.quote('%s:%s' % (mcp_libraries(source), source))
             python = '#!/usr/bin/env bash\nPYTHONPATH=%s exec -a python3 %s' % (path, PYTHON)
             shims['putgd-mcp-python'] = python + ' "$@"\n'
             shims['putgd-mcp'] = python + ' -c "from share_mcp.server import main; main()" "$@"\n'
         except (OSError, CouldntRun, subprocess.SubprocessError) as error:
+            # In its place, so that no other helper this computer may have is used. context.py's mcp() knows the 69.
             print('checks of the MCP helper will not run: %s' % error, file=sys.stderr)
+            shims['putgd-mcp-python'] = shims['putgd-mcp'] = '#!/bin/sh\necho %s >&2\nexit 69\n' % shlex.quote(
+                "this build's MCP helper is missing: %s" % error)
     for name, body in shims.items():
         (folder / name).write_text(body)
         (folder / name).chmod(0o755)
@@ -1158,7 +1207,7 @@ def this_desktop(run, package, wait):
     helper = plan['mode'] != 'container' or any(
         r['name'].startswith(('albums.', 'links.')) or any(i.startswith('mcp.') for i in r['interactions'])
         or r.get('helper') for r in plan['recipes'])
-    tools, binaries = programs(plan['tag'], plan['asset'], package, helper=helper)
+    tools, binaries = programs(plan['tag'], plan['asset'], package, helper=plan['commit'] if helper else None)
     if 'inventorySha256' in plan and not {'/usr/bin/putgd', '/usr/bin/putgd-ui', '/usr/bin/putgd-cli'} <= binaries.keys():
         raise CouldntRun('the private package lacks required installed programs')
     # Its own folder: the driver treats this path as private, and refuses evidence stored under it.
@@ -1187,12 +1236,12 @@ def this_desktop(run, package, wait):
             run.clear()
 
 
-def reads_albums():
+def reads_albums(commit):
     """The driver opens encrypted albums with a library that Fedora and NixOS leave out: then the one that put.gd's MCP helper has."""
     if found('import cryptography'):
         return {}
     try:
-        return {'PYTHONPATH': str(mcp_libraries())}
+        return {'PYTHONPATH': str(mcp_libraries(mcp_helper(commit)))}
     except (OSError, CouldntRun, subprocess.SubprocessError) as error:
         print('checks of encrypted albums will not run: %s' % error, file=sys.stderr)
         return {}
@@ -1211,7 +1260,7 @@ def attempt(run, recipe, place, job):
         code = {'code': recipe_version(name), 'source': source.now()}   # now, not when the result is written: the file may change meanwhile
         proof.forget(out)
         with place.session(run) as (where, environment):
-            albums = reads_albums() if plan['mode'] == 'guest' else {}
+            albums = reads_albums(plan['commit']) if plan['mode'] == 'guest' else {}
             paths = [lent['PYTHONPATH'] for lent in (environment, albums) if lent.get('PYTHONPATH')]
             command = ['python3', '-m', 'tools.lab.surface_driver.run', '--desktop', plan['desktop'],
                        '--host', plan['host'], *where, '--scroll-into-view', '--package', plan['package'],
