@@ -143,6 +143,12 @@ def classify(recipe, desktop):
         return 'gated', 'Only Hyprland lists the surfaces this check inspects.'
     if name == 'history.minimize' and '-hyprland-' in desktop:
         return 'gated', 'Hyprland does not minimize windows.'
+    if name == 'history.minimize' and desktop.startswith('fedora') and '-gnome-' in desktop:
+        return 'gated', "Fedora's GNOME shows no Minimize button, and the check changes no settings of a container."
+    if name == 'scroll.long_page' and desktop == 'debian-kde-wayland':
+        return 'gated', "This check scrolls a page in Google Chrome, which Debian's and HML's desktops don't have."
+    if name == 'tray.resident_close' and not profiles.load_profile(desktop).get('tray', {}).get('resident_notifications'):
+        return 'gated', 'This desktop closes a used notification by itself.'
     if name == 'selectors.bar_drag' and not profiles.load_profile(desktop).get('selectors', {}).get('bar_drag'):
         return 'gated', 'This profile does not support dragging the recording bar.'
     if set(recipe.needs) & {'release', 'settings-update-feed', 'events.update-feed', 'open-wallet'}:

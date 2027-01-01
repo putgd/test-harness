@@ -461,7 +461,8 @@ def _shorten(ctx, address):
 
 def _button_says(ctx):
     """The words on the category button, read off the screen: a screen reader hears another text."""
-    return _drawn_words(ctx, 'history', 'historyCategoryMenu', 7)
+    # Ubuntu 24.04's Qt tells no object names (Budgie X11, 2027-01-01).
+    return _drawn_words(ctx, 'history', {'name': 'Show history items', 'role': 'push button'}, 7)
 
 
 def _drawn_words(ctx, window, name, layout):

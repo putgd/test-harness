@@ -147,7 +147,9 @@ def native_viewport(ctx, control, geometry, attempt):
         ctx.note('Verified native Settings viewport: ' + json.dumps(
             {'control': control, 'rect': row['rect'], 'viewport': [left, top, right-left, bottom-top]}, sort_keys=True))
         return None
-    return 3 if y < top else -3
+    # A list above it can be several windows long: Save & share with all its capture routes (Kubuntu, 2027-01-01).
+    far = max(top - y, y + height - bottom) > bottom - top
+    return (3 if y < top else -3) * (3 if far else 1)
 
 
 # Controls in a part of the page that scrolls by itself: the wheel over the rest of the page never brings them into view.

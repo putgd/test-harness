@@ -99,6 +99,11 @@ def load_profile(desktop, directory=None):
             for key in ('mcp_python', 'mcp_helper'):    # where Kubuntu's guest has them
                 theirs.pop(key, None)
             value = merge(theirs, value)
+    if desktop in ('ubuntu-gnome-x11', 'ubuntu-budgie-x11'):
+        # The Qt of Ubuntu 24.04 and of Mint tells no object names, and the page has one button for each hotkey.
+        theirs = json.loads((directory / 'mint-cinnamon-x11.d/settings.json').read_text())['settings']['live_controls']
+        value = merge({'live_controls': {name: query for name, query in theirs.items()
+                                         if name.startswith(('record', 'clear')) and name.endswith('Shortcut')}}, value)
     if value.get('desktop') != desktop:
         raise ValueError('profile desktop does not match requested desktop')
     tolerance = value.get('catalog_tolerance')
