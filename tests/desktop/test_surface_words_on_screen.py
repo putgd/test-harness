@@ -42,6 +42,11 @@ class WordsOffTheScreen(unittest.TestCase):
             moved.assert_called_once_with(52, 338, head=0)      # the corner of the window: the pointer would lie on the words
             drawn.assert_called_once_with(ctx, 'album', {'name': 'Encrypted*', 'role': 'label'}, 6)
 
+    def test_the_category_button_is_found_where_qt_tells_no_object_names(self):
+        with mock.patch.object(history, '_drawn_words', return_value='Images') as drawn:
+            self.assertEqual(history._button_says('ctx'), 'Images')
+        drawn.assert_called_once_with('ctx', 'history', {'name': 'Show history items', 'role': 'push button'}, 7)
+
     def drawn(self, rect, **box):
         """What is read of a label at RECT, with the real look for it and a tesseract that always reads something."""
         def accessible(query):

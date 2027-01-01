@@ -124,6 +124,15 @@ class Places(unittest.TestCase):
         self.assertIsNone(settings_input.native_viewport(ctx, 'errorLogClear', {'x': 100, 'y': 100, 'width': 1000, 'height': 800, 'pid': 5}, 0))
 
 
+    def test_far_away_the_wheel_turns_more(self):
+        window = {'x': 100, 'y': 100, 'width': 1000, 'height': 800, 'pid': 5}
+        for y, notches in ((1000, -3), (890, -3), (2600, -9), (60, 3), (-1900, 9)):
+            ctx = mock.Mock(profile={}, catalog=mock.Mock(inventories={}))
+            ctx.catalog.candidates.return_value = []
+            ctx.accessible.return_value = [{'rect': [200, y, 50, 30], 'ancestors': [{'role': 'frame', 'rect': [100, 100, 1000, 800]}]}]
+            self.assertEqual(settings_input.native_viewport(ctx, 'categoryFoldersToggle', window, 1), notches, y)
+
+
 class LateActivation(unittest.TestCase):
     def test_a_late_answer_is_looked_for_again(self):
         # Mint: xdotool waited two seconds for an activation that came a moment later.

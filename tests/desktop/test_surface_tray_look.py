@@ -76,7 +76,34 @@ class BesideTheTaskbar(unittest.TestCase):
         self.assertEqual(self.find(self.bar(red=[340]), 'RED')['rect'], [341, 9, 18, 18])
 
 
-class HotkeysInTheMenu(unittest.TestCase):
+class BesideTheNextIcon(unittest.TestCase):
+    """The dot of a recording ends 3 px before the next icon on Budgie's panel (X11, 2027-01-01)."""
+    PANEL, GREY = BesideTheTaskbar.PANEL, BesideTheTaskbar.GREY
+    bar = BesideTheTaskbar.bar
+
+    def mark(self, colour):
+        icon = BesideTheTaskbar.mark(self, colour)
+        ImageDraw.Draw(icon).ellipse((11, 0, 19, 8), fill=(229, 72, 77, 255))
+        return icon
+
+    def find(self, bar):
+        return tray_pixels.locate(bar, (0, 0, *bar.size), [tray_pixels.glyph(self.mark(self.GREY))])['rect']
+
+    def test_the_icon_is_told_from_its_neighbour(self):
+        bar = self.bar(grey=[340])
+        alone = self.find(bar)
+        ImageDraw.Draw(bar).rectangle((alone[0] + alone[2] + 3, 10, 380, 26), fill=(150, 170, 220))
+        self.assertEqual(self.find(bar), alone)
+
+    def test_neighbours_alone_are_not_the_icon(self):
+        bar = self.bar()
+        ImageDraw.Draw(bar).rectangle((340, 10, 357, 26), fill=(150, 170, 220))
+        ImageDraw.Draw(bar).rectangle((360, 10, 380, 26), fill=(150, 170, 220))
+        with self.assertRaisesRegex(tray_pixels.NoMatch, 'no drawn panel glyph'):
+            self.find(bar)
+
+
+class WordsBesideTheMenu(unittest.TestCase):
     def read(self, *rows):
         menu = Mock()
         menu._lines.return_value = None, [{'text': text, 'rect': [x, y, 90, 12]} for text, x, y in rows]

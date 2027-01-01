@@ -193,16 +193,21 @@ def locate(image, box, glyphs, *, min_score=MIN_SCORE, margin=MARGIN):
     drawn = contrast(strip, colour)
     mask = drawn.point(lambda v: 255 if v >= CONTRAST else 0)
     thickness = min(strip.size)
-    candidates = []
-    for x0, y0, x1, y1 in blobs(mask, max(2, round(thickness * .08)), thickness * 3):
-        w, h = x1 - x0, y1 - y0
-        if min(w, h) < 6 or max(w, h) > thickness * 3:
-            continue
-        score = round(similarity(drawn.crop((x0, y0, x1, y1)), glyphs, colour), 4)
-        if score >= min_score - margin and _other_colours(strip.crop((x0, y0, x1, y1)), mask.crop((x0, y0, x1, y1)), glyphs):
-            continue
-        candidates.append(dict(rect=[box[0] + x0, box[1] + y0, w, h], score=score))
-    candidates.sort(key=lambda c: -c['score'])
+    gap = max(2, round(thickness * .08))
+    # The red dot of a recording lies 3 px beside the next icon on Budgie's panel (X11, 2027-01-01): joined with that, neither matches.
+    for near in (gap, gap - 1):
+        candidates = []
+        for x0, y0, x1, y1 in blobs(mask, near, thickness * 3):
+            w, h = x1 - x0, y1 - y0
+            if min(w, h) < 6 or max(w, h) > thickness * 3:
+                continue
+            score = round(similarity(drawn.crop((x0, y0, x1, y1)), glyphs, colour), 4)
+            if score >= min_score - margin and _other_colours(strip.crop((x0, y0, x1, y1)), mask.crop((x0, y0, x1, y1)), glyphs):
+                continue
+            candidates.append(dict(rect=[box[0] + x0, box[1] + y0, w, h], score=score))
+        candidates.sort(key=lambda c: -c['score'])
+        if candidates and candidates[0]['score'] >= min_score:
+            break
     if not candidates or candidates[0]['score'] < min_score:
         best = candidates[0]['score'] if candidates else None
         raise NoMatch('no drawn panel glyph matches put.gd\'s published icon (best score %s, needs %s; '
