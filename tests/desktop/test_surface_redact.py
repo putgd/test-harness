@@ -172,6 +172,30 @@ class Secrets(unittest.TestCase):
         self.assertEqual(receipt['interactions'][0]['package'], 'appimage')
         self.assertEqual(json.loads(coverage.read_text())['entries'], receipt['interactions'])
 
+    def test_an_update_feed_does_not_make_a_secret_of_the_desktops_own_name(self):
+        from tools.lab.surface_driver.fixtures.updates import offered
+        from tools.lab.surface_driver.run import finish_evidence
+
+        bare = {'schema': 1, 'channel': 'nightly', 'release': {'version': '99.1231.999-nightly', 'tag': 'v99.1231.999-nightly', 'assets': {}}}
+        named = offered(bare, 'fedora45')
+        self.assertEqual(offered(named, 'fedora44'), named)      # a feed that names a package stays as it is
+        self.assertEqual(offered(bare, None), bare)
+        self.assertEqual(bare['release']['assets'], {})
+        link = named['release']['assets']['fedora45']['url']
+        env = dict(self.env, desktop='fedora45-gnome-wayland', package='rpm')
+        # The second is put.gd's link when its feed has no package for this build. The audit stays as strict about it.
+        for name, url, passes in (('package', link, True), ('bare', 'https://app.put.gd/dl/nightly/fedora45', False)):
+            with self.subTest(name):
+                evidence, coverage = Evidence(self.out/name), Path(self.temp.name)/name/'20270101-fedora45-gnome-wayland-1c2a/coverage.json'
+                coverage.parent.mkdir(parents=True)
+                evidence.redactor.remember({'result': {'packageTarget': 'fedora45', 'downloadUrl': url}})
+                self.assertIn(url, evidence.redactor.audit_literals)
+                row = ReceiptRow('mcp.updates', env['desktop'], 'rpm', 'passed', recipe='events.mcp_updates')
+                self.assertEqual(finish_evidence(evidence, self.out/name, env, [row], 'safe', coverage)['passed'], passes)
+                receipt = json.loads((self.out/name/'receipt.json').read_text())
+                self.assertEqual(receipt['environment']['desktop'] == env['desktop'], passes)
+                self.assertEqual(coverage.exists(), passes)
+
     def test_escaped_errors_and_symlink_directories_fail_closed(self):
         redactor = Redactor()
         value = SESSION+'\nsecond line'

@@ -468,21 +468,7 @@ PYFEED'''.replace('PID', str(pid)).replace('__FEED_URL__', repr(f['url']))
     if not status['build']['supported']:
         ctx.blocked('Update flow needs tagged package bytes: ' + status['build'].get('reason', 'unsupported'), issue=682)
     ctx.expect(status['channel'] == f['channel'], 'fixture feed matches active channel')
-    # Keep serving separate from this lane: the core owns server startup/teardown.
-    feed = {'schema': 1, 'channel': f['channel'], 'release': {'version': f['version'], 'tag': 'v' + f['version'], 'assets': {}}}
-    script = '''python3 - <<'PYWRITE'
-import json, os, pathlib, tempfile
-root = pathlib.Path(ROOT)
-assert root.resolve().is_relative_to(pathlib.Path(os.environ['XDG_STATE_HOME']).resolve())
-fd, name = tempfile.mkstemp(prefix='.feed-', dir=root)
-try:
-    with os.fdopen(fd, 'w') as out: json.dump(FEED, out)
-    os.replace(name, root / CHANNEL)
-finally:
-    if os.path.exists(name): os.unlink(name)
-PYWRITE'''.replace('ROOT', repr(f['root'])).replace('FEED', repr(feed)).replace('CHANNEL', repr(f['channel'] + '.json'))
-    _shell(ctx, script, 'publish synthetic feed inside guest')
-    return f
+    return f    # its server has the newer version already
 
 
 def _available(ctx: Context, f):
