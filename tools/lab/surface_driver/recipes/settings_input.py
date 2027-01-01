@@ -128,7 +128,8 @@ def native_viewport(ctx, control, geometry, attempt):
     if len(rows) > 1:
         ctx.blocked('Native Settings viewport target is ambiguous: ' + control, issue=856)
     if not rows or not rows[0].get('rect'):
-        return 60 if attempt == 0 else SEARCH
+        # Save & share with all its capture routes is four windows long: the second half of the looks takes bigger steps.
+        return 60 if attempt == 0 else SEARCH if attempt < 10 else 2 * SEARCH
     row = rows[0]
     if row.get('enabled') is False:
         ctx.blocked('Native Settings control is disabled; input withheld: ' + control, issue=681)
@@ -147,9 +148,7 @@ def native_viewport(ctx, control, geometry, attempt):
         ctx.note('Verified native Settings viewport: ' + json.dumps(
             {'control': control, 'rect': row['rect'], 'viewport': [left, top, right-left, bottom-top]}, sort_keys=True))
         return None
-    # A list above it can be several windows long: Save & share with all its capture routes (Kubuntu, 2027-01-01).
-    far = max(top - y, y + height - bottom) > bottom - top
-    return (3 if y < top else -3) * (3 if far else 1)
+    return 3 if y < top else -3
 
 
 # Controls in a part of the page that scrolls by itself: the wheel over the rest of the page never brings them into view.
@@ -181,6 +180,7 @@ def click(ctx, control, *, after_window=None):
         section = None
         alias = settings_alias(ctx, control) if ctx.profile.get('settings_aliases') else None
         under = (alias or {}).get('under')
+        missed = ''
         for attempt in range(20):
             try:
                 if ctx.profile.get('session') == 'wayland' and not control.startswith('settingsSection'):
@@ -205,6 +205,7 @@ def click(ctx, control, *, after_window=None):
                     raise
                 if control.startswith('settingsSection'):
                     raise
+                missed = error.reason
                 if attempt == 0 and alias:
                     # The final wheel search hides the first rejection. Keep only counts or a fixed reason.
                     miss = re.search(r'Settings control \(0 matches\) among [0-9]{1,5} of the expected role, [0-9]{1,5} with IDs', error.reason)
@@ -219,7 +220,7 @@ def click(ctx, control, *, after_window=None):
                 # identify its section even on a short Settings page.
                 direction = -3 if under else SEARCH
                 native_wheel(ctx, geometry, 60 if attempt == 0 else direction, control)
-        ctx.blocked('Settings control remains clipped or absent after bounded wheel search: ' + control, issue=856)
+        ctx.blocked('Settings control remains clipped or absent after bounded wheel search: ' + control + (' (%s)' % missed if missed else ''), issue=856)
     query = options.get('live_controls', {}).get(control)
     if not query:
         ctx.blocked('Settings live control query missing: ' + control)
