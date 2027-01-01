@@ -644,6 +644,14 @@ class WaybarsRowsAreReadOffTheScreen(unittest.TestCase):
             self.assertIsNone(tray._row_read(ctx, 'Failed uploads (2)'))
             self.assertEqual(tray._row_names(ctx, ('Show recording*', 'Record screen'), recording.RECORDING_ROWS), ['Show recording (live)'])
 
+    def test_an_icon_read_as_a_letter_is_no_part_of_the_row(self):
+        ctx = SimpleNamespace(_tray_by_pixels=True)
+        names = lambda text: tray._row_names(ctx, ('Show recording*',), recording.RECORDING_ROWS)
+        for text, said in (('1 Show recording (live)', 'Show recording (live)'), ('Show recording (live)', 'Show recording (live)'),
+                           ('1 Show recording (ive)', '1 Show recording (ive)'), ('Not Show recording (live)', 'Not Show recording (live)')):
+            with patch.object(tray, '_profile', return_value={}), patch.object(tray, '_nodes', return_value=[{'name': text}]):
+                self.assertEqual(names(text), [said])
+
     def test_a_row_that_had_no_words_at_first_is_read_too(self):
         """NixOS, 2026-12-23: "Uploading 1 file…" stood in the menu, and screen readers knew that row by its first name, which was empty (#3646)."""
         ctx, reads = self.menu()
