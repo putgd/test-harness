@@ -3772,26 +3772,16 @@ def _earlier_banners_away(ctx):
 
 
 def _hotkeys_drawn(ctx, menu, actions):
-    """{action: what stands to the right of its row in the open MENU}, read off the screen. A row that wasn't read at all is looked for again,
-    with and without the lines around the rows: on HML the first one wasn't, though it was there with its hotkey (2027-01-01)."""
-    read = {}
-    for look in range(4):
-        missing = [action for action in actions if action not in read]
-        if not missing:
-            break
-        read.update(_hotkeys_read(menu._lines(outlines=look % 2 == 0)[1], missing))
-    return read
-
-
-def _hotkeys_read(lines, actions):
-    """{action: the same} of the LINES of one look."""
+    """{action: what stands to the right of its row in the open MENU}, read off the screen."""
+    _, lines = menu._lines()
     plain = lambda text: ''.join(text.lower().split())
     middle = lambda line: line['rect'][1] + line['rect'][3] / 2
     read = {}
     for action in actions:
         label = plain(LABELS[action])
         for row in lines:
-            text = plain(row['text'])
+            # The menu's edge was read as a stroke before its first row: "| Capture region" (HML, 2027-01-01).
+            text = re.sub('^[^a-z]+', '', plain(row['text']))
             # "Capture region" is a row of its own beside "Capture region & edit".
             if text != label and not re.match(re.escape(label) + 'ctrl', text):
                 continue

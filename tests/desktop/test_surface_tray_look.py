@@ -77,17 +77,19 @@ class BesideTheTaskbar(unittest.TestCase):
 
 
 class HotkeysInTheMenu(unittest.TestCase):
-    LINES = [{'text': 'Capture region', 'rect': [10, 10, 90, 12]}, {'text': 'Ctrl+Shift+1', 'rect': [150, 10, 60, 12]}]
-
-    def test_a_row_that_was_not_read_is_looked_for_again(self):
+    def read(self, *rows):
         menu = Mock()
-        menu._lines.side_effect = [(None, []), (None, self.LINES)]
-        self.assertEqual(tray._hotkeys_drawn(None, menu, ('region',)), {'region': 'ctrl+shift+1'})
+        menu._lines.return_value = None, [{'text': text, 'rect': [x, y, 90, 12]} for text, x, y in rows]
+        return tray._hotkeys_drawn(None, menu, ('region',))
 
-    def test_a_row_read_without_a_hotkey_stays_without(self):
-        menu = Mock()
-        menu._lines.side_effect = [(None, self.LINES[:1]), (None, self.LINES)]
-        self.assertEqual(tray._hotkeys_drawn(None, menu, ('region',)), {'region': ''})
+    def test_the_menus_edge_before_the_first_row(self):
+        for name in ('Capture region', '| Capture region', '"4 Capture region'):
+            with self.subTest(name):
+                self.assertEqual(self.read((name, 10, 10), ('Ctrl+Shift+1', 150, 10), ('Ctrl+Shift+4', 150, 40)), {'region': 'ctrl+shift+1'})
+
+    def test_a_row_without_a_hotkey_and_another_row(self):
+        self.assertEqual(self.read(('| Capture region', 10, 10), ('Ctrl+Shift+4', 150, 40)), {'region': ''})
+        self.assertEqual(self.read(('| Capture region & edit', 10, 10), ('Ctrl+Shift+4', 150, 10)), {})
 
 
 class FromOutside(unittest.TestCase):
