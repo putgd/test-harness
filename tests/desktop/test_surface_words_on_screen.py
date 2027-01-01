@@ -44,7 +44,7 @@ class WordsOffTheScreen(unittest.TestCase):
 
     def test_the_category_button_goes_by_its_words_only_where_qt_tells_no_object_names(self):
         system = lambda release: {'target': {'session_type': 'x11', 'os': {'ID': 'ubuntu', 'VERSION_ID': release}}}
-        words = {'name': 'Show history items', 'role': 'push button'}
+        words = {'name': 'Show history items'}
         for profile, release, sought in (({'desktop': 'ubuntu-budgie-x11'}, '24.04', words), ({'desktop': 'mint-cinnamon-x11', 'at_spi': {'object_names': False}}, '24.04', words),
                                          ({'desktop': 'ubuntu-gnome-wayland'}, '26.04', 'historyCategoryMenu')):
             ctx = mock.Mock(profile=profile, package='deb', environment=system(release))

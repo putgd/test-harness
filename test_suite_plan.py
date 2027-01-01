@@ -138,8 +138,10 @@ class SuitePlanTests(unittest.TestCase):
         self.assertEqual(every - {'omarchy-hyprland-wayland'}, told)
 
     def test_checks_stay_away_from_desktops_that_lack_what_they_need(self):
+        every = {path.stem for path in (Path(planner.__file__).parent / 'tools/lab/surface_driver/profiles').glob('*.json')} - {'control-names'}
+        self.assertLessEqual(set(planner.CHROME), every)
         recipes = {r.name: r for r in planner._recipes()}
-        for name, here, elsewhere in (('scroll.long_page', ['debian-kde-wayland'], ['kubuntu-kde-wayland', 'mint-cinnamon-x11']),
+        for name, here, elsewhere in (('scroll.long_page', sorted(every - set(planner.CHROME)), planner.CHROME),
                                       ('history.minimize', ['fedora-gnome-wayland', 'fedora45-gnome-wayland'], ['ubuntu-gnome-wayland', 'fedora45-kde-wayland']),
                                       ('tray.resident_close', ['neon-unstable-kde-wayland', 'ubuntu-gnome-x11', 'fedora-budgie-wayland'],
                                        ['mint-cinnamon-x11', 'omarchy-hyprland-wayland', 'nixos-hyprland-wayland'])):

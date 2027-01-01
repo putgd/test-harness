@@ -115,6 +115,10 @@ def desktops():
 # Parsing a function's source is relatively expensive and independent of desktop.
 _never_passes = cache(suite.never_passes)
 
+# The lab's desktops with Google Chrome or Chromium: the images the scrolling checks use (lab, images/README.md).
+CHROME = ('fedora-gnome-wayland', 'fedora45-gnome-wayland', 'fedora45-kde-wayland', 'ubuntu-gnome-wayland', 'kubuntu-kde-wayland',
+          'mint-cinnamon-x11', 'omarchy-hyprland-wayland', 'nixos-kde-wayland', 'nixos-hyprland-wayland')
+
 
 def classify(recipe, desktop):
     name = recipe.name
@@ -145,8 +149,8 @@ def classify(recipe, desktop):
         return 'gated', 'Hyprland does not minimize windows.'
     if name == 'history.minimize' and desktop.startswith('fedora') and '-gnome-' in desktop:
         return 'gated', "Fedora's GNOME shows no Minimize button, and the check changes no settings of a container."
-    if name == 'scroll.long_page' and desktop == 'debian-kde-wayland':
-        return 'gated', "This check scrolls a page in Google Chrome, which Debian's and HML's desktops don't have."
+    if name == 'scroll.long_page' and desktop not in CHROME:
+        return 'gated', 'This check scrolls a page in Google Chrome or Chromium, which this desktop does not have.'
     if name == 'tray.resident_close':
         profile = profiles.load_profile(desktop)
         if not {**profile.get('tray', {}), **profile.get('map_checks', {}).get('tray', {})}.get('resident_notifications'):
