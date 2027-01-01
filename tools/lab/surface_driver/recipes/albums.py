@@ -146,18 +146,19 @@ def apart(lines):
     return [shown for line in lines for shown in (line, '')][:-1]
 
 
-def judged(original, saved, lines=5, private=2):
-    """What is wrong with SAVED: every pixel of the private line must be covered and every other line untouched."""
+def judged(original, saved):
+    """What is wrong with SAVED, a picture of `private_lines`: every pixel of the private one, the third of the five, must be covered and
+    every other line untouched."""
     if saved.size != original.size:
         return ['the uploaded picture has another size']
     wrong = []
-    for index, band in enumerate(bands(original.size, lines)):
+    for index, band in enumerate(bands(original.size, 5)):
         ink = _ink(original, band)
         if ink is None:
             if index % 2 == 0:
                 wrong.append('line %d is not in the picture that was on the screen' % (index + 1))
             continue        # an empty line
-        if index == private:
+        if index == 2:
             if max(high for _, high in saved.crop(ink).getextrema()) > MARK:
                 wrong.append('the address is not fully covered')
         elif saved.crop(ink).tobytes() != original.crop(ink).tobytes():

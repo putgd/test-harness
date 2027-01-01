@@ -864,20 +864,22 @@ def key_timeline(ctx):
     _tell(ctx)
 
 
-def _beside_a_frame(place, us_per_pixel, hold, duration, fps):
-    """(moment of a frame, pixels): an edge that snapped to the frame is still held that far beside it, and without snapping it stands on
-    the next frame there.
+def _past_a_frame(place, edge, us_per_pixel, own, duration, fps):
+    """(moment of a frame, where to let go): EDGE, dragged over that frame and let go there, is still held by the frame, and without
+    snapping it stands on a later one.
 
-    PLACE tells where a moment is on the screen, not rounded, and HOLD how many pixels of the screen away put.gd lets go. An edge always
+    PLACE tells where a moment is on the screen, not rounded, and OWN how many pixels of the screen one of put.gd's has. An edge moves by
+    the pointer's travel, so what the press was beside it counts too. put.gd holds a snapped edge for 9 of its pixels. An edge always
     stands on a frame, so less than half a frame beside one it is that same moment: 5 px were, where the window fills Omarchy's screen
     (2027-01-01).
     """
+    least, most = .53 * 1_000_000 / fps / us_per_pixel, 8.8 * own
     for step in range(30):
         moment = _nominal_frame_time(duration // 2, fps, step)
-        for pixels in (5, 6, 7, 8):
-            off = round(place(moment)) + pixels - place(moment)
-            if off < hold - .2 and off * us_per_pixel > .53 * 1_000_000 / fps:
-                return moment, pixels
+        there = round(place(edge)) + place(moment) - place(edge)      # the pointer, when the edge is exactly on the frame
+        release = round(there + (least + most) / 2)
+        if least < release - there < most:
+            return moment, release
     raise RecipeBlocked('half a frame is wider than the reach of snapping in this window')
 
 
@@ -919,15 +921,15 @@ def _switches(ctx, about):
     wide = (place(duration) - place(0)) / duration      # pixels of the screen for each us
     strip, visible = state['timeline']['strip'], state['timeline']['visible']
     own = wide * (visible['end'] - visible['start']) / strip[2]     # pixels of the screen for each of put.gd's own
-    stands, beside = _beside_a_frame(place, 1 / wide, 9 * own, duration, fps)     # it snaps within 6 and is held for 3 more
 
     def released_near_playhead():
-        """Drag the end of a selection over the playhead to BESIDE px past it: how far from the playhead it stays."""
+        """Drag the end of a selection over the playhead and a little past it: how far from the playhead it stays."""
         ctx.drag(at(duration * .15), at(duration * .3))
         chosen = ctx.wait(lambda: _state(ctx, rid)['selection'], 'a drag selects time')
+        stands, release = _past_a_frame(place, chosen['end'], 1 / wide, own, duration, fps)
         playhead = _drive(ctx, rid, 'seek', time=stands)['playheadUs']
         (x, y), (to, _) = at(chosen['end']), at(playhead)
-        ctx.drag((x, y), (to + beside, y), through=((to, y),))
+        ctx.drag((x, y), (release, y), through=((to, y),))
         ended = ctx.wait(lambda: (s if (s := _state(ctx, rid)['selection']) and s['end'] != chosen['end'] else None), 'its end moves')
         _drive(ctx, rid, 'clearSelection')
         ctx.note('the end stays %d us from the playhead' % (ended['end'] - playhead))

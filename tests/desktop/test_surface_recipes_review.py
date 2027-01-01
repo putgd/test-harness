@@ -713,21 +713,31 @@ class StoppedEarly(unittest.TestCase):
                                         for name in ('_tell', '_selector_cancelled', '_steps', '_switches')), found.function.__name__)
 
 
-class BesideThePlayhead(unittest.TestCase):
-    """Where an edge that snapped to the playhead is still held (up to 9 px) and, without snapping, lands on another frame."""
-    def test_the_place_is_right_in_every_window(self):
-        for width, duration in ((1100, 6_233_000), (1888, 6_233_000), (1888, 5_300_000), (1904, 4_000_000), (700, 4_100_000)):
-            with self.subTest(width=width, duration=duration):
-                place = lambda time: 16.3 + time / duration * width
-                moment, pixels = review._beside_a_frame(place, duration / width, 9, duration, 30)
-                off = round(place(moment)) + pixels - place(moment)
-                self.assertLess(off, 9)
-                self.assertGreater(off * duration / width, 500_000 / 30)
-                self.assertLess(abs(moment - duration / 2), 2_000_000)
+class PastThePlayhead(unittest.TestCase):
+    """Where an edge that snapped to the playhead is still held (up to 9 of put.gd's pixels) and, without snapping, lands on another frame."""
+    @staticmethod
+    def frame(time, fps=30):
+        return round(round(time * fps / 1e6) * 1e6 / fps)
+
+    def test_the_edge_is_held_with_snapping_and_on_another_frame_without(self):
+        # A width of put.gd's own pixels, its scale and a length; 5_461_800 was the one where 6 px from the playhead were too few.
+        for width, scale, duration in ((1100, 1, 6_233_000), (1888, 1, 6_233_000), (1888, 1, 5_461_800), (1888, 1, 5_300_000), (1904, 1, 4_500_000),
+                                       (700, 1, 4_100_000), (1888, 1.5, 5_000_000), (1510, 1.25, 5_000_000), (1100, 2, 4_000_000)):
+            for start in (.27, .281, .3, .3071, .33):
+                with self.subTest(width=width, scale=scale, duration=duration, start=start):
+                    place = lambda time: 16.3 + time / duration * width * scale
+                    edge = self.frame(start * duration)
+                    moment, release = review._past_a_frame(place, edge, duration / width / scale, scale, duration, 30)
+                    # As FilmstripTimeline::updateDrag: the edge moves by the pointer's travel from the press.
+                    wanted = edge + round((release - round(place(edge))) / scale * duration / width)
+                    self.assertLessEqual(abs(wanted - moment), 9 * duration / width)
+                    self.assertNotEqual(self.frame(wanted), moment)
+                    self.assertEqual(self.frame(moment), moment)
+                    self.assertLess(abs(moment - duration / 2), 2_000_000)
 
     def test_a_window_too_wide_for_it_is_said(self):
         with self.assertRaisesRegex(RecipeBlocked, 'half a frame is wider'):
-            review._beside_a_frame(lambda time: time / 4_000_000 * 2500, 4_000_000 / 2500, 9, 4_000_000, 30)
+            review._past_a_frame(lambda time: time / 4_000_000 * 2500, 1_200_000, 4_000_000 / 2500, 1, 4_000_000, 30)
 
 
 class Proofs(unittest.TestCase):
