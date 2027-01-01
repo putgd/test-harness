@@ -3780,13 +3780,13 @@ def _hotkeys_drawn(ctx, menu, actions):
     for action in actions:
         label = plain(LABELS[action])
         for row in lines:
-            # The menu's edge was read as a stroke before its first row: "| Capture region" (HML, 2027-01-01).
-            text = re.sub('^[^a-z]+', '', plain(row['text']))
-            # "Capture region" is a row of its own beside "Capture region & edit".
-            if text != label and not re.match(re.escape(label) + 'ctrl', text):
+            # "Capture region" is a row of its own beside "Capture region & edit". What the wallpaper has beside the menu can be read as
+            # words before its first row (HML, 2027-01-01).
+            found = re.search(re.escape(label) + '((?:ctrl.*)?)$', plain(row['text']))
+            if not found:
                 continue
             beside = [line for line in lines if line is not row and line['rect'][0] > row['rect'][0] and abs(middle(line) - middle(row)) < row['rect'][3] / 2]
-            read[action] = text[len(label):] + ''.join(plain(line['text']) for line in sorted(beside, key=lambda line: line['rect'][0]))
+            read[action] = found[1] + ''.join(plain(line['text']) for line in sorted(beside, key=lambda line: line['rect'][0]))
     return read
 
 

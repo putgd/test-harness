@@ -82,8 +82,8 @@ class HotkeysInTheMenu(unittest.TestCase):
         menu._lines.return_value = None, [{'text': text, 'rect': [x, y, 90, 12]} for text, x, y in rows]
         return tray._hotkeys_drawn(None, menu, ('region',))
 
-    def test_the_menus_edge_before_the_first_row(self):
-        for name in ('Capture region', '| Capture region', '"4 Capture region'):
+    def test_the_wallpaper_beside_the_first_row(self):
+        for name in ('Capture region', '| Capture region', '"4 Capture region', 'nun Sel Capture region'):
             with self.subTest(name):
                 self.assertEqual(self.read((name, 10, 10), ('Ctrl+Shift+1', 150, 10), ('Ctrl+Shift+4', 150, 40)), {'region': 'ctrl+shift+1'})
 
