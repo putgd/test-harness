@@ -59,6 +59,11 @@ class Safety(unittest.TestCase):
             bad[index] = value
             with self.assertRaises(RuntimeError):
                 life.stage('deb', root, stable, bad)
+        candidate = [*nightly[:2], '26.102.2', nightly[3]]
+        self.assertEqual(life.stage('deb', root, stable, candidate, 'candidate')[1].version, '26.102.2')
+        for build, phase in ((candidate, 'nightly'), (nightly, 'candidate')):
+            with self.assertRaises(RuntimeError):
+                life.stage('deb', root, stable, build, phase)
 
 
 class Lifecycle(unittest.TestCase):
@@ -85,16 +90,19 @@ class Lifecycle(unittest.TestCase):
         self.enterContext(patch.object(life, 'manager', self.manager))
         self.enterContext(patch.object(subprocess, 'run', self.run_user))
         self.fault = None
+        self.dist = '.fc45'
 
     def manager(self, *args):
         self.commands.append(args)
+        if args == ('rpm', '-E', '%{?dist}'):
+            return self.dist + '\n'
         if list(args) == life.LIST[self.kind]:
             rows = 'base 1\n'
             if self.installed:
                 suffix = '-nightly' if self.installed == self.builds[1] else ''
                 version = self.installed.version.removesuffix(suffix)
                 native = version + ('~nightly' if suffix else '')
-                rows += 'putgd ' + dict(deb=native + ' amd64 installed', rpm=native + '-1.fc44 x86_64',
+                rows += 'putgd ' + dict(deb=native + ' amd64 installed', rpm=native + '-1.fc45 x86_64',
                                        pacman=version + suffix.lstrip('-') + '-1')[self.kind]
             return rows
         if list(args[:-1]) == life.FILES[self.kind]:
@@ -211,6 +219,11 @@ class Lifecycle(unittest.TestCase):
     def test_rpm(self):
         self.check_format('rpm')
         self.assertEqual([cmd[-2] for cmd in self.commands if '--cacheonly' in cmd], ['install', 'upgrade'])
+
+    def test_rpm_of_another_fedora(self):
+        self.dist = '.fc44'
+        with self.assertRaisesRegex(RuntimeError, 'unexpected installed package identity'):
+            self.check_format('rpm')
 
     def test_pacman(self):
         read = Path.read_text
