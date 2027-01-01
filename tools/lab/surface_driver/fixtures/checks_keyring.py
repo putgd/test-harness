@@ -177,7 +177,7 @@ def guard_job(run, target, recipe, *, history=False):
                 require(settings['gpu'] in ('intel', 'amd'), reason)
                 allowed.add('gpu')
             # Published checks include the controller's bounded transfer deadline.
-            if recipe != RECIPE and 'collectionSeconds' in settings:
+            if 'collectionSeconds' in settings:
                 seconds = settings['collectionSeconds']
                 require(type(seconds) is int and 0 < seconds <= 1320 and 'privateSource' not in settings, reason)
                 allowed.add('collectionSeconds')

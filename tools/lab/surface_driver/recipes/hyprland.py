@@ -275,7 +275,8 @@ def hotkeys(ctx):
         wall.move(*m.AWAY)
         def workspace(number):
             ctx.target.key(qcodes('Super+%d' % number))
-            ctx.wait(lambda: _ask(ctx, 'activeworkspace')['id'] == number, 'Omarchy\'s Super+%d shows workspace %d' % (number, number), timeout=5)
+            # Omarchy 4.6 numbers them per monitor: its workspace 2 on the first monitor is Hyprland's 12.
+            ctx.wait(lambda: _ask(ctx, 'activeworkspace')['id'] % 10 == number, 'Omarchy\'s Super+%d shows workspace %d' % (number, number), timeout=5)
         workspace(2)
         workspace(1)
         wall.settle()
@@ -296,6 +297,7 @@ def hotkeys(ctx):
         ctx.expect(_omarchy(ctx, 'omarchy-theme-set ' + shlex.quote(theme.lower().replace(' ', '-')))['returncode'] == 0, 'Omarchy applied a theme')
         ctx.wait(lambda: len(_mine(ctx)) == len(KEYS), 'put.gd\'s keys are bound again after a theme change', timeout=15, interval=.5)
         ctx.expect(_others(ctx) == before, 'and so are Omarchy\'s')
+        ctx.clear_screen()      # Omarchy's own notice about a part of the theme that this desktop hasn't got, such as its browser
         mark.change()
         wall.settle()
         m._marked(ctx, wall, mark, m._picture(ctx, m._press(ctx, wall, 'desktop'), 'saved-after-theme'), whole,
