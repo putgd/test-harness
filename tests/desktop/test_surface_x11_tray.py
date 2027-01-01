@@ -209,9 +209,12 @@ class PanelInput(unittest.TestCase):
     def test_the_page_is_known_by_what_it_shows_where_qt_does_not_say_which_tab_is_chosen(self):
         self.ctx.environment['target'] = dict(session_type='x11', os=dict(ID='ubuntu', VERSION_ID='24.04'))
         self.ctx.begin(SimpleNamespace(name='tray.tray_menu_settings', timeout=30))
-        self.ctx.wait = lambda test, words, **_: self.assertTrue(test(), words)
-        tab = node('Settings', 'page tab', [400, 20, 60, 30], states={})
-        tab['states'] = {'selected': False, 'checked': False}
+        def once(test, words, **_):
+            found = test()
+            self.assertTrue(found, words)
+            return found
+        self.ctx.wait = once
+        tab = node('Settings', 'page tab', [400, 20, 60, 30], states={'selected': False, 'checked': False})
         on_page = {'Settings': node('Settings categories', 'list', [300, 60, 90, 90]), 'History': node('Show history items', 'list', [300, 60, 90, 90])}
         for shown in ('Settings', 'History'):
             self.nodes[:] = [tab, on_page[shown]]
