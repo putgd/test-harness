@@ -217,6 +217,9 @@ def png(rgb):
             + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b''))
 
 
+START_LIMIT = 15  # seconds
+
+
 def until(read, description):
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
@@ -230,7 +233,7 @@ def until(read, description):
 
 
 def starting(output):
-    """Whether put.gd's answer OUTPUT only says that it is still starting."""
+    """Whether this answer only says that put.gd is still starting."""
     try:
         return json.loads(output)['error']['code'] == 'initializing'
     except (ValueError, KeyError, TypeError):
@@ -284,16 +287,19 @@ class Profile:
 
     def call(self, method, **params):
         # Right after its start put.gd refuses with "initializing" until it has read its history. Any other refusal counts at once.
+        # The limit covers the whole call, and until() doesn't try again after it.
         begun = time.monotonic()
         refused = False
         while True:
+            left = begun + START_LIMIT - time.monotonic()
             try:
-                output = subprocess.check_output([*self.cli, method, json.dumps(params)], timeout=15, **self.user)
+                output = subprocess.check_output([*self.cli, method, json.dumps(params)], timeout=left, **self.user)
                 break
             except subprocess.CalledProcessError as error:
-                if not starting(error.output) or time.monotonic() - begun > 15:
+                if not starting(error.output):
                     raise
             refused = True
+            require(time.monotonic() + 0.3 < begun + START_LIMIT, f'put.gd was still starting after {START_LIMIT} s: {method}')
             time.sleep(0.3)
         if refused:
             self.waited.append({'method': method, 'seconds': round(time.monotonic() - begun, 1)})

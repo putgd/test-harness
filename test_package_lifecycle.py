@@ -91,6 +91,7 @@ class Lifecycle(unittest.TestCase):
         self.enterContext(patch.object(subprocess, 'run', self.run_user))
         self.fault = None
         self.refusals = {}
+        self.clock = None
         self.dist = '.fc45'
 
     def manager(self, *args):
@@ -154,9 +155,14 @@ class Lifecycle(unittest.TestCase):
 
     def output(self, args, **kwargs):
         self.assertEqual(kwargs['user'], 1000)
+        if self.clock is not None:
+            self.timeouts.append(kwargs['timeout'])
+            self.clock += min(self.takes, max(0, kwargs['timeout']))
+            if self.takes > kwargs['timeout']:
+                raise subprocess.TimeoutExpired(args, kwargs['timeout'])
         if self.refusals.get(args[-2]):
             code = self.refusals[args[-2]].pop(0)
-            raise subprocess.CalledProcessError(1, args, json.dumps(dict(ok=False, error=dict(code=code))) if code else '')
+            raise subprocess.CalledProcessError(1, args, json.dumps(dict(ok=False, error=dict(code=code))).encode() if code else b'')
         if args[-1] == '--version-json':
             return json.dumps(dict(version=self.installed.version, gitCommit=self.installed.commit, dirty=False))
         return json.dumps(dict(ok=True, result=self.reply(args[-2], json.loads(args[-1]))))
@@ -235,23 +241,41 @@ class Lifecycle(unittest.TestCase):
             self.check_format('pacman')
         self.assertIn('XferCommand = /usr/bin/false', (self.root / 'pacman.conf').read_text())
 
-    def test_waits_while_putgd_starts(self):
-        self.enterContext(patch.object(life.time, 'sleep'))
-        self.refusals = {'editor.open': ['initializing'] * 2, 'history.list': ['initializing'] * 2}
-        self.check_format('deb')
-        self.assertEqual(self.refusals, {'editor.open': [], 'history.list': []})
-        self.assertEqual([w['method'] for w in self.profile.waited], ['editor.open', 'history.list'])
+    def stop_clock(self, takes):
+        """A clock that only moves when the check sleeps or asks put.gd something, which takes this many seconds."""
+        self.clock, self.takes, self.timeouts = 0.0, takes, []
+        self.enterContext(patch.object(life.time, 'monotonic', lambda: self.clock))
+        self.enterContext(patch.object(life.time, 'sleep', lambda seconds: setattr(self, 'clock', self.clock + seconds)))
 
-    def test_stops_waiting(self):
-        now = iter(range(0, 1000, 5))
-        self.enterContext(patch.object(life.time, 'sleep'))
-        self.enterContext(patch.object(life.time, 'monotonic', lambda: next(now)))
-        self.refusals = {'history.list': ['initializing'] * 50}
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.check_format('deb')
+    def test_waits_while_putgd_starts(self):
+        self.stop_clock(0.1)
+        self.kind = 'deb'
+        self.refusals = {'editor.open': ['initializing'] * 2, 'history.list': ['initializing'] * 3}
+        result = life.lifecycle('deb', self.builds, self.profile)
+        self.assertEqual(result['waitedWhileStarting'], [{'method': 'editor.open', 'seconds': 0.9}, {'method': 'history.list', 'seconds': 1.3}])
+
+    def test_waits_nearly_to_the_limit(self):
+        self.stop_clock(0)
+        self.refusals = {'history.list': ['initializing'] * 49}
+        self.records = []
+        self.installed = self.builds[0]
+        self.profile.call('history.list')
+        self.assertEqual(self.profile.waited, [{'method': 'history.list', 'seconds': 14.7}])
+
+    def test_one_limit_for_the_whole_call(self):
+        ends = 'still starting after 15 s: history.list'
+        for takes, error, reason in ((0, RuntimeError, ends), (14.9, RuntimeError, ends), (1, subprocess.TimeoutExpired, 'timed out')):
+            self.stop_clock(takes)
+            self.refusals = {'history.list': ['initializing'] * 1000}
+            with self.subTest(takes=takes), self.assertRaisesRegex(error, reason):
+                life.until(lambda: self.profile.call('history.list'), 'history')
+            self.assertLessEqual(round(self.clock, 6), 15)
+            self.assertLessEqual(self.timeouts[0], 15)
+            self.assertEqual(self.timeouts, sorted(self.timeouts, reverse=True))
+            self.assertEqual(self.profile.waited, [])
 
     def test_any_other_refusal_counts_at_once(self):
-        self.enterContext(patch.object(life.time, 'sleep'))
+        self.stop_clock(0)
         for code in ('database_error', ''):
             self.refusals = {'history.list': [code, 'initializing']}
             with self.subTest(code=code), self.assertRaises(subprocess.CalledProcessError):
