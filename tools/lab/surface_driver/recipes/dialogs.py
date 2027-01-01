@@ -417,6 +417,15 @@ def _input(ctx, backend, path, mode, inspect, *, paste=True):
                     _same_path(last.get('path'), path, mode)):
                 raise
             ctx.note('Return completed the exact choice before the optional accept key')
+    if mode == 'folder' and settings.get('chooser') == 'kde':
+        # The dialog of Plasma's development version goes to the folder on Return and takes no Alt+O there (Neon unstable, 2027-01-01).
+        try:
+            ctx.wait(lambda: not inspect()['open'], 'the accept key closes the dialog', timeout=3)
+        except Stopped:
+            raise
+        except RecipeFailed:
+            _portal_content(ctx, path, mode)        # still the folder that was asked for
+            _click_portal(ctx, '*Open*')
 
 
 def _review_filename(ctx, title):

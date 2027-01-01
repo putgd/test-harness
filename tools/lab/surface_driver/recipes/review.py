@@ -863,6 +863,26 @@ def key_timeline(ctx):
     _tell(ctx)
 
 
+def _beside_a_frame(timeline, at, duration, fps):
+    """(moment of a frame, pixels): a pointer that far beside the frame snaps to it, and without snapping lands on the next frame.
+
+    put.gd snaps within 6 px. An edge always stands on a frame, so less than half a frame beside one it is that same moment: 5 px were,
+    where the window fills Omarchy's screen (2027-01-01).
+    """
+    shown = timeline['visible']['end'] - timeline['visible']['start']
+    width = at(timeline['visible']['end']) - at(timeline['visible']['start'])
+    first, second = at(timeline['visible']['start']), shown / width        # us per pixel of the screen
+    scale = width / timeline['strip'][2]
+    for step in range(60):
+        moment = _nominal_frame_time(duration // 2, fps, step)
+        exact = first + (moment - timeline['visible']['start']) / second
+        for pixels in (5, 6, 4):
+            off = at(moment) + pixels - exact
+            if off / scale < 5.8 and off * second > .53 * 1_000_000 / fps:
+                return moment, pixels
+    raise RecipeBlocked('half a frame is wider than the reach of snapping in this window')
+
+
 def _switches(ctx, about):
     rid = _open(ctx)
     info = _inspect(ctx, rid)
@@ -897,13 +917,15 @@ def _switches(ctx, about):
         switch('skimming', 'S', 'skimToggle', skims)
         return _frame(ctx, 'after', None)
 
+    stands, beside = _beside_a_frame(_state(ctx, rid)['timeline'], lambda time: at(time)[0], duration, fps)
+
     def released_near_playhead():
-        """Drag the end of a selection to 5 px beside the playhead: how far from the playhead it stays."""
+        """Drag the end of a selection to BESIDE px beside the playhead: how far from the playhead it stays."""
         ctx.drag(at(duration * .15), at(duration * .3))
         chosen = ctx.wait(lambda: _state(ctx, rid)['selection'], 'a drag selects time')
-        playhead = _drive(ctx, rid, 'seek', time=_nominal_frame_time(duration // 2, fps))['playheadUs']
+        playhead = _drive(ctx, rid, 'seek', time=stands)['playheadUs']
         (x, y), (to, _) = at(chosen['end']), at(playhead)
-        ctx.drag((x, y), (to + 5, y))
+        ctx.drag((x, y), (to + beside, y))
         ended = ctx.wait(lambda: (s if (s := _state(ctx, rid)['selection']) and s['end'] != chosen['end'] else None), 'its end moves')
         _drive(ctx, rid, 'clearSelection')
         ctx.note('the end stays %d us from the playhead' % (ended['end'] - playhead))

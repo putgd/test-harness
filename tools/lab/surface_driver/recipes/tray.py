@@ -3134,6 +3134,8 @@ def _diagnostics(ctx, *, reveal=False, denied=False, read=False, cards=None):
         folder = ctx._tray_folder = root + '/diagnostics'
         _shell(ctx, 'mkdir -m ' + ('500' if denied else '700') + ' -- ' + shlex.quote(folder))
         _patch(ctx, {'preferences': {'diagnostics': {'debugLogging': False, 'packageFolder': folder}}})
+        if _plasma(ctx):
+            _earlier_banners_away(ctx)      # the next one stands above them and comes down when they end, away from the click (Aurora, 2027-01-01)
         previous = _local_input(ctx, notification_only=True, before_keys=cards.arm if cards else None)
         notice = cards.notice('Local save failed') if cards else _notice(ctx, 'Local save failed')
         if denied:
@@ -3770,8 +3772,19 @@ def _earlier_banners_away(ctx):
 
 
 def _hotkeys_drawn(ctx, menu, actions):
-    """{action: what stands to the right of its row in the open MENU}, read off the screen."""
-    _, lines = menu._lines()
+    """{action: what stands to the right of its row in the open MENU}, read off the screen. A row that wasn't read at all is looked for again,
+    with and without the lines around the rows: on HML the first one wasn't, though it was there with its hotkey (2027-01-01)."""
+    read = {}
+    for look in range(4):
+        missing = [action for action in actions if action not in read]
+        if not missing:
+            break
+        read.update(_hotkeys_read(menu._lines(outlines=look % 2 == 0)[1], missing))
+    return read
+
+
+def _hotkeys_read(lines, actions):
+    """{action: the same} of the LINES of one look."""
     plain = lambda text: ''.join(text.lower().split())
     middle = lambda line: line['rect'][1] + line['rect'][3] / 2
     read = {}

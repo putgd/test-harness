@@ -435,30 +435,32 @@ class Kept(unittest.TestCase):
             redactor.remember(line, opaque=True)
             self.assertFalse(redactor.audit_literals, line)
 
-    def test_no_letter_of_the_line_above_reaches_into_the_covered_line(self):
-        for _ in range(200):
-            self.assertNotIn('Q', albums.private_lines()[0])
+    def test_the_lines_beside_the_private_one_are_empty(self):
+        """A cover reaches a little into the line next to it."""
+        lines = albums.private_lines()
+        self.assertEqual([bool(line) for line in lines], [True, False, True, False, True])
+        self.assertIn('@', lines[2])
 
 
 class Panel(unittest.TestCase):
-    """Three lines on screen; the middle one is private."""
+    """Three lines on screen with an empty one between each two; the middle one is private."""
 
     def setUp(self):
-        self.shown = Image.new('RGB', (300, 3 * 40 + 2 * text.EDGE), 'white')
+        self.shown = Image.new('RGB', (300, 5 * 40 + 2 * text.EDGE), 'white')
         draw = ImageDraw.Draw(self.shown)
-        for number in range(3):
+        for number in (0, 2, 4):
             draw.rectangle((30, text.EDGE + 40 * number + 12, 200, text.EDGE + 40 * number + 26), fill='black')
             draw.rectangle((40, text.EDGE + 40 * number + 14, 60, text.EDGE + 40 * number + 20), fill='white')
         self.saved = self.shown.copy()
-        ImageDraw.Draw(self.saved).rectangle((28, text.EDGE + 40, 204, text.EDGE + 79), fill='black')
+        ImageDraw.Draw(self.saved).rectangle((28, text.EDGE + 75, 204, text.EDGE + 124), fill='black')
 
     def test_a_covered_line_passes(self):
         self.assertEqual(albums.judged(self.shown, self.saved), [])
 
     def test_one_pixel_left_and_a_changed_line_are_noticed(self):
-        self.saved.putpixel((50, text.EDGE + 56), (255, 255, 255))
+        self.saved.putpixel((50, text.EDGE + 96), (255, 255, 255))
         self.assertEqual(albums.judged(self.shown, self.saved), ['the address is not fully covered'])
-        self.saved.putpixel((50, text.EDGE + 100), (0, 0, 0))
+        self.saved.putpixel((50, text.EDGE + 177), (0, 0, 0))
         self.assertEqual(len(albums.judged(self.shown, self.saved)), 2)
         self.assertIn('the address is not fully covered', albums.judged(self.shown, self.shown))
 

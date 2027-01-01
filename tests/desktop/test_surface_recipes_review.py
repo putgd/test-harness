@@ -713,6 +713,25 @@ class StoppedEarly(unittest.TestCase):
                                         for name in ('_tell', '_selector_cancelled', '_steps', '_switches')), found.function.__name__)
 
 
+class BesideThePlayhead(unittest.TestCase):
+    """Where a dragged edge snaps to the playhead (within 6 px) and, without snapping, lands on another frame."""
+    def test_the_place_is_right_in_every_window(self):
+        for width, duration in ((1100, 6_233_000), (1888, 6_233_000), (1888, 7_000_000), (700, 4_100_000)):
+            with self.subTest(width=width, duration=duration):
+                timeline = {'visible': {'start': 0, 'end': duration}, 'strip': [16, 0, width, 60]}
+                at = lambda time: round(16 + time / duration * width)
+                moment, pixels = review._beside_a_frame(timeline, at, duration, 30)
+                off = (at(moment) + pixels - 16) * duration / width - moment
+                self.assertLess(off * width / duration, 6)
+                self.assertGreater(off, 500_000 / 30)
+                self.assertLess(abs(moment - duration / 2), 2_000_000)
+
+    def test_a_window_too_wide_for_it_is_said(self):
+        timeline = {'visible': {'start': 0, 'end': 4_000_000}, 'strip': [0, 0, 1900, 60]}
+        with self.assertRaisesRegex(RecipeBlocked, 'half a frame is wider'):
+            review._beside_a_frame(timeline, lambda time: round(time / 4_000_000 * 1900), 4_000_000, 30)
+
+
 class Proofs(unittest.TestCase):
     """What a pass shows, its red run misses with the same words, and each has the screen as it was at that answer."""
 

@@ -21,6 +21,8 @@ import re
 MIN_SCORE = 0.8
 MARGIN = 0.12          # Any other candidate this close to the best, or reaching MIN_SCORE, makes it ambiguous.
 CONTRAST = 40          # A pixel this far (largest channel difference) from the panel colour is drawn.
+COLOUR = 120           # A pixel whose channels differ this much has a strong colour of its own.
+TINTED = .35           # put.gd's taskbar button is gold in 58 to 69 of 100 drawn pixels, the plain tray icon in none (five panels, 2027-01-01).
 ALPHA = 64             # A template pixel this opaque is part of the glyph's outline box.
 
 
@@ -159,6 +161,25 @@ def similarity(drawn, glyphs, colour):
     return best
 
 
+def _colourful(pixels):
+    """The share of PIXELS (RGB) with a strong colour."""
+    pixels = list(pixels)
+    return sum(max(p) - min(p) >= COLOUR for p in pixels) / len(pixels) if pixels else 0.0
+
+
+def _rgb(image):
+    data = image.convert('RGB').tobytes()
+    return list(zip(data[::3], data[1::3], data[2::3]))
+
+
+def _other_colours(part, mask, glyphs):
+    """PART, drawn where MASK is set, has strong colours that none of GLYPHS has: put.gd's gold button in the taskbar, which has the
+    shape of the plain tray icon. A host may take an icon's colours away, but gives it none."""
+    drawn = _colourful(p for p, on in zip(_rgb(part), mask.tobytes()) if on)
+    own = max(_colourful(p for p, a in zip(_rgb(g), g.getchannel('A').tobytes()) if a >= ALPHA) for g in glyphs)
+    return drawn - own > TINTED
+
+
 def locate(image, box, glyphs, *, min_score=MIN_SCORE, margin=MARGIN):
     """The one drawn copy of GLYPHS inside BOX of IMAGE, as dict(rect=[x, y, w, h], score, runner_up).
 
@@ -177,8 +198,10 @@ def locate(image, box, glyphs, *, min_score=MIN_SCORE, margin=MARGIN):
         w, h = x1 - x0, y1 - y0
         if min(w, h) < 6 or max(w, h) > thickness * 3:
             continue
-        candidates.append(dict(rect=[box[0] + x0, box[1] + y0, w, h],
-                               score=round(similarity(drawn.crop((x0, y0, x1, y1)), glyphs, colour), 4)))
+        score = round(similarity(drawn.crop((x0, y0, x1, y1)), glyphs, colour), 4)
+        if score >= min_score - margin and _other_colours(strip.crop((x0, y0, x1, y1)), mask.crop((x0, y0, x1, y1)), glyphs):
+            continue
+        candidates.append(dict(rect=[box[0] + x0, box[1] + y0, w, h], score=score))
     candidates.sort(key=lambda c: -c['score'])
     if not candidates or candidates[0]['score'] < min_score:
         best = candidates[0]['score'] if candidates else None

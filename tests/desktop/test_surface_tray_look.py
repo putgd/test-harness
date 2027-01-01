@@ -38,6 +38,58 @@ def icon(*rows):
     return Look(image, (0, 0, *image.size))
 
 
+class BesideTheTaskbar(unittest.TestCase):
+    """With its window open put.gd has a gold button in the taskbar, of the same shape as the plain icon in the tray (2027-01-01)."""
+    PANEL, GREY, GOLD, RED = (22, 22, 22), (215, 215, 212), (255, 180, 60), (200, 60, 60)
+
+    def mark(self, colour):
+        icon = Image.new('RGBA', (20, 20))
+        draw = ImageDraw.Draw(icon)
+        draw.rectangle((1, 1, 5, 18), fill=(*colour, 255))
+        draw.rectangle((1, 1, 18, 5), fill=(*colour, 255))
+        draw.rectangle((14, 1, 18, 12), fill=(*colour, 255))
+        return icon
+
+    def bar(self, **at):
+        bar = Image.new('RGB', (400, 36), self.PANEL)
+        for colour, places in at.items():
+            for x in places:
+                icon = self.mark(getattr(self, colour.upper()))
+                bar.paste(icon, (x, 8), icon)
+        return bar
+
+    def find(self, bar, colour='GREY'):
+        return tray_pixels.locate(bar, (0, 0, *bar.size), [tray_pixels.glyph(self.mark(getattr(self, colour)))])
+
+    def test_the_gold_button_is_not_the_tray_icon(self):
+        self.assertEqual(self.find(self.bar(gold=[40], grey=[340]))['rect'], [341, 9, 18, 18])
+
+    def test_the_button_alone_does_not_stand_for_a_missing_icon(self):
+        with self.assertRaisesRegex(tray_pixels.NoMatch, 'no drawn panel glyph'):
+            self.find(self.bar(gold=[40]))
+
+    def test_two_plain_icons_are_still_nobodys(self):
+        with self.assertRaisesRegex(tray_pixels.NoMatch, 'ambiguous'):
+            self.find(self.bar(grey=[40, 340]))
+
+    def test_an_icon_that_is_coloured_itself_is_found(self):
+        self.assertEqual(self.find(self.bar(red=[340]), 'RED')['rect'], [341, 9, 18, 18])
+
+
+class HotkeysInTheMenu(unittest.TestCase):
+    LINES = [{'text': 'Capture region', 'rect': [10, 10, 90, 12]}, {'text': 'Ctrl+Shift+1', 'rect': [150, 10, 60, 12]}]
+
+    def test_a_row_that_was_not_read_is_looked_for_again(self):
+        menu = Mock()
+        menu._lines.side_effect = [(None, []), (None, self.LINES)]
+        self.assertEqual(tray._hotkeys_drawn(None, menu, ('region',)), {'region': 'ctrl+shift+1'})
+
+    def test_a_row_read_without_a_hotkey_stays_without(self):
+        menu = Mock()
+        menu._lines.side_effect = [(None, self.LINES[:1]), (None, self.LINES)]
+        self.assertEqual(tray._hotkeys_drawn(None, menu, ('region',)), {'region': ''})
+
+
 class FromOutside(unittest.TestCase):
     """The icon in pictures of the whole screen, beside what put.gd says at that moment."""
 
