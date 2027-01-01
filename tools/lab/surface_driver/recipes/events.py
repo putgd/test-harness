@@ -505,6 +505,7 @@ def update_found(ctx: Context):
 
 @recipe('shell.app-menu-check-updates', needs=('events.update-feed',))
 def app_menu_check_updates(ctx: Context):
+    from . import history
     f = _feed(ctx)
     _show_window(ctx, 'history')
     status = _result(ctx, 'update.status')
@@ -512,8 +513,9 @@ def app_menu_check_updates(ctx: Context):
     available = status['supported'] and (status['result'] or {}).get('updateAvailable')
     ctx.frame('before', window='history')
     ctx.click('applicationMenu', window='history')
-    ctx.click_accessible({'owned': True, 'pid': ctx.geometry('history')['pid'],
-                          'role': 'menu item', 'name': 'Update available' if available else 'Check for updates'})
+    entry = 'Update available' if available else 'Check for updates'
+    history._wait_menu(ctx, entry)
+    ctx.click('text:' + entry, window='applicationMenuPopup')
     ctx.wait(lambda: _result(ctx, 'update.status').get('attemptedAt') != before, 'menu triggers a new check')
     ctx.wait(lambda: not _result(ctx, 'update.status')['checking'], 'menu check finishes', timeout=60)
     _available(ctx, f)
@@ -523,14 +525,15 @@ def app_menu_check_updates(ctx: Context):
 
 @recipe('shell.update-available-link', needs=('events.update-feed',))
 def update_available_link(ctx: Context):
+    from . import history
     f = _feed(ctx)
     _result(ctx, 'update.check')
     _available(ctx, f)
     _show_window(ctx, 'history')
     ctx.frame('before', window='history')
     ctx.click('applicationMenu', window='history')
-    ctx.click_accessible({'owned': True, 'pid': ctx.geometry('history')['pid'],
-                          'role': 'menu item', 'name': 'Update available'})
+    history._wait_menu(ctx, 'Update available')
+    ctx.click('text:Update available', window='applicationMenuPopup')
     _result(ctx, 'ui.viewState')
     ctx.frame('after', window='settings')
     ctx.review('Saved frame must show Updates scrolled into view; ui.viewState has no scroll-position assertion.')
