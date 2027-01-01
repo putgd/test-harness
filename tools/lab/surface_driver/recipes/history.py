@@ -461,8 +461,8 @@ def _shorten(ctx, address):
 
 def _button_says(ctx):
     """The words on the category button, read off the screen: a screen reader hears another text."""
-    # Ubuntu 24.04's Qt tells no object names (Budgie X11, 2027-01-01).
-    return _drawn_words(ctx, 'history', {'name': 'Show history items', 'role': 'push button'}, 7)
+    nameless = ctx.profile.get('at_spi', {}).get('object_names') is False or allow_missing_object_names(ctx)     # Ubuntu 24.04's Qt (Budgie X11, 2027-01-01)
+    return _drawn_words(ctx, 'history', {'name': 'Show history items', 'role': 'push button'} if nameless else 'historyCategoryMenu', 7)
 
 
 def _drawn_words(ctx, window, name, layout):
