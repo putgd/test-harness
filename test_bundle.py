@@ -19,7 +19,7 @@ class Bundle(unittest.TestCase):
                 archive.extractall(root, filter='data')
             state = source.now(root)
             self.assertEqual((state['commit'], state['changed']), (commit, []))
-            for name in ('tools/mcp/uv.lock', 'tests/performance/text/score.py', 'src/strings/en/tray.toml'):
+            for name in ('tools/lab/mcp_client.py', 'tests/performance/text/score.py', 'src/strings/en/tray.toml'):
                 path = root / name
                 original = path.read_bytes()
                 path.write_bytes(original + b'\n')

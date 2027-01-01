@@ -224,7 +224,8 @@ class Machine:
         self.guest.root('modprobe uinput; chmod 666 /dev/uinput', check=False)
         folder = lab.ssh(run, 'mkdir -p "$HOME/putgd-lab/mcp"; cd "$HOME/putgd-lab/mcp"; pwd').strip()
         version = int(lab.ssh(run, 'python3 -c "import sys; print(\'%d%d\' % sys.version_info[:2])"'))
-        for source in (suite.mcp_libraries(version), ROOT / 'tools/mcp'):
+        helper = suite.mcp_helper(self.plan['commit'])
+        for source in (suite.mcp_libraries(helper, version), helper):
             with subprocess.Popen(['tar', '-C', str(source), '--exclude=.venv', '-cf', '-', '.'], stdout=subprocess.PIPE) as archive:
                 subprocess.run([*map(str, lab.ssh_args(run)), 'tar -xf - -C ' + shlex.quote(folder)], stdin=archive.stdout,
                                check=True, timeout=120)

@@ -6,7 +6,7 @@ production putgd-cli on the target (a small SSH wrapper) -> resident -> visible 
     [SOCKET=/run/user/1000/putgd/session.sock] \
       tools/mcp/.venv/bin/python tools/lab/mcp_editor_e2e.py EVIDENCE_DIR
 
-The wrapper must run the target's putgd-cli with identical arguments."""
+Run it in a put.gd checkout, whose own helper it starts. The wrapper must run the target's putgd-cli with identical arguments."""
 import asyncio, base64, json, os, subprocess, sys, time, uuid
 from pathlib import Path
 from mcp_client import helper_session
