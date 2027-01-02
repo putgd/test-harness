@@ -4,6 +4,9 @@
 Copy tools/lab into the job, then run this from beside monitor_layouts.py with
 --seed, --commit, and a new short --output directory. Use the installed package
 in a fresh account-free profile. Keep the JSON lines and failure pictures private.
+Use --only random-INDEX to replay a single generated layout. On KWin use the
+virtual session and, if already registered, pass its ScreenShot2 observer.
+On Omarchy hide the desktop bar before starting if its indicators animate.
 """
 import argparse
 from contextlib import contextmanager
@@ -26,7 +29,14 @@ from monitor_layouts import DEFAULT_SEED, FIXED, Monitor, random_layout, region_
 import multi_output_fixture as pattern
 
 
+MAX_REFERENCE_PIXELS = 100_000_000
+
+
 class Blocked(Exception):
+    pass
+
+
+class DesktopUnavailable(Blocked):
     pass
 
 
@@ -35,14 +45,20 @@ class Invalid(Exception):
 
 
 class CaptureError(Exception):
-    pass
+    def __init__(self, code, message=""):
+        super().__init__(code)
+        self.message = message
 
 
 def run(*args):
-    result = subprocess.run(args, capture_output=True, timeout=15)
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=15)
+    except subprocess.TimeoutExpired as error:
+        raise Blocked(f"{Path(args[0]).name} did not answer within 15 seconds") from error
     if result.returncode:
-        raise Blocked(f"{Path(args[0]).name} exited {result.returncode}: "
-                      f"{result.stderr.decode(errors='replace').strip().splitlines()[-1][:300] if result.stderr else ''}")
+        lines = result.stderr.decode(errors="replace").strip().splitlines()
+        detail = (lines[-1] if lines[0].startswith("Traceback") else lines[0]) if lines else ""
+        raise Blocked(f"{Path(args[0]).name} exited {result.returncode}: {detail[:300]}")
     return result.stdout
 
 
@@ -190,7 +206,6 @@ class Hyprland:
         hypr("reload")
 
 
-
 class Labwc:
     version = staticmethod(lambda: run("labwc", "--version").decode().strip())
     picture = staticmethod(screenshot)
@@ -205,12 +220,18 @@ class Labwc:
 
     @staticmethod
     def outputs():
-        return {o["name"]: o for o in json.loads(run("wlr-randr", "--json"))}
+        try:
+            return {o["name"]: o for o in json.loads(run("wlr-randr", "--json"))}
+        except Blocked as error:
+            if "failed to connect to display" in str(error):
+                raise DesktopUnavailable(str(error)) from error
+            raise
 
     def name(self, i):
         return self.names[i]
 
     def configure(self, layout):
+        self.outputs()
         if len(layout) > len(self.names) or any(m.mirror is not None for m in layout):
             raise Blocked("this labwc session has two independent heads and no mirror control")
         args = []
@@ -251,7 +272,10 @@ class Labwc:
         try:
             self.mouse.close()
         finally:
-            self.configure((Monitor(),))
+            try:
+                self.configure((Monitor(),))
+            except DesktopUnavailable:
+                pass
 
 
 class Xorg:
@@ -312,10 +336,14 @@ class Xorg:
         return image
 
     def move(self, x, y):
-        run("xdotool", "mousemove", "--sync", str(x), str(y))
-        coordinates = dict(line.split("=") for line in run("xdotool", "getmouselocation", "--shell").decode().splitlines())
-        if (int(coordinates["X"]), int(coordinates["Y"])) != (x, y):
-            raise Blocked("Xorg did not confirm the pointer location")
+        run("xdotool", "mousemove", str(x), str(y))
+
+        def location():
+            position = run("xdotool", "getmouselocation", "--shell").decode()
+            coordinate = dict(line.split("=", 1) for line in position.splitlines())
+            return (int(coordinate["X"]), int(coordinate["Y"])) == (x, y)
+
+        wait(location, f"Xorg did not confirm the pointer at {(x, y)}", 2)
 
     key = Hyprland.key
 
@@ -406,17 +434,21 @@ class Plasma:
     cursor_in_frame = False
     rotations = {0: "normal", 90: "left", 180: "inverted", 270: "right"}
 
-    def __init__(self, directory):
-        self.original = kscreen()
-        if sorted(self.original) != ["Virtual-0", "Virtual-1"]:
-            raise Blocked("use the lab image with two KWin virtual outputs")
+    def __init__(self, directory, observer=None):
+        self.names = sorted(kscreen())
+        if not 1 <= len(self.names) <= 5 or self.names != [f"Virtual-{i}" for i in range(len(self.names))]:
+            raise Blocked("use the lab session with one to five contiguous KWin virtual outputs")
         self.mouse = input_driver().Plasma(absolute=True)
-        self.observer = directory / "kwin-observer"
+        self.entry = None
+        if observer is not None:
+            self.observer = observer.resolve(strict=True)
+            return
+        self.observer = directory / "observe"
         shutil.copyfile(sys.executable, self.observer)
         self.observer.chmod(0o700)
         apps = Path.home() / ".local/share/applications"
         apps.mkdir(parents=True, exist_ok=True)
-        self.entry = apps / f"monitor-fleet-{os.getpid()}.desktop"
+        self.entry = apps / f"putgd-monitor-fleet-{os.getpid()}.desktop"
         with self.entry.open("x") as entry:
             entry.write("[Desktop Entry]\nType=Application\nName=Monitor Fleet Observer\nNoDisplay=true\n"
                         f'Exec={self.observer} {Path(__file__).resolve()}\n'
@@ -428,12 +460,12 @@ class Plasma:
         subprocess.run(["kbuildsycoca6", "--noincremental"], env=dict(os.environ, XDG_MENU_PREFIX="plasma-"),
                        capture_output=True, timeout=8, check=True)
 
-    @staticmethod
-    def name(i):
-        return f"Virtual-{i}"
+    def name(self, i):
+        return self.names[i]
 
     def configure(self, layout):
-        if len(layout) > 2 or any(m.mirror is not None or (m.width, m.height) != (1920, 1080) for m in layout):
+        compatible = all(m.mirror is None and (m.width, m.height) == (1920, 1080) for m in layout)
+        if len(layout) > len(self.names) or not compatible:
             raise Blocked("these KWin virtual outputs advertise one 1920×1080 mode apiece")
         dx = min(m.x for m in layout)
         dy = min(m.y for m in layout)
@@ -443,8 +475,7 @@ class Plasma:
             head = f"output.{self.name(i)}."
             args += [head + "enable", head + f"position.{m.x},{m.y}",
                      head + f"rotation.{self.rotations[m.rotation]}", head + f"scale.{m.scale}"]
-        if len(layout) == 1:
-            args.append("output.Virtual-1.disable")
+        args.extend(f"output.{name}.disable" for name in self.names[len(layout):])
         run("kscreen-doctor", *args)
 
         def confirmed():
@@ -488,8 +519,9 @@ class Plasma:
             self.mouse.close()
             self.configure((Monitor(),))
         finally:
-            self.entry.unlink()
-            self.refresh()
+            if self.entry is not None:
+                self.entry.unlink()
+                self.refresh()
 
 
 @contextmanager
@@ -586,17 +618,22 @@ class Fleet:
         settings = self.call("settings.get")
         if settings["document"].get("destinations") or settings["destinationStatus"].get("activeProfileId"):
             raise Blocked("use a fresh profile with no upload destinations")
-        self.call("settings.patch", expectedRevision=settings["metadata"]["observedRevision"], patch={
+        patch = {
             "archive": {"root": str(self.archive), "keepUploads": True,
                         "folders": dict.fromkeys(("images", "videos", "text", "other"))},
+            "actions": {kind: {"destination": "local", "profileId": None}
+                        for kind in ("monitor", "desktop", "region", "window")},
             "preferences": {"notifications": False, "regionSelectionMode": "live"},
-        })
+        }
+        if mib := getattr(args, "queued_image_mib", None):
+            patch["limits"] = {"pendingImageBytes": mib * 1024 * 1024}
+        self.call("settings.patch", expectedRevision=settings["metadata"]["observedRevision"], patch=patch)
         source = self.call("capabilities")["source"]
         desktop = os.environ["XDG_CURRENT_DESKTOP"]
         if os.environ.get("XDG_SESSION_TYPE") == "x11":
             self.desktop = Xorg()
         elif desktop == "KDE":
-            self.desktop = Plasma(self.directory)
+            self.desktop = Plasma(self.directory, getattr(args, "kwin_observer", None))
         elif "Budgie" in desktop:
             self.desktop = Labwc()
         else:
@@ -604,10 +641,12 @@ class Fleet:
         capture = source["capture"]["desktop"]
         self.receipt("run", version=version, seed=args.seed, compositor=self.desktop.version(),
                      backend=source["adapter"], protocol=capture.get("protocol") or capture.get("interface"),
+                     queuedImageMiB=self.call("settings.get")["document"]["limits"].get("pendingImageBytes", 64 * 1024 * 1024) // (1024 * 1024),
                      unrotated=args.unrotated, quick=args.quick, started=datetime.now(timezone.utc).isoformat())
         self.failures = 0
         self.blocked = 0
         self.invalid = 0
+        self.refused = 0
 
     def receipt(self, kind, **result):
         line = json.dumps({"kind": kind, **result})
@@ -619,7 +658,7 @@ class Fleet:
         reply = subprocess.run([*self.cli, method, json.dumps(params)], capture_output=True, timeout=15)
         data = json.loads(reply.stdout)
         if not data["ok"]:
-            raise CaptureError(data["error"]["code"])
+            raise CaptureError(data["error"]["code"], data["error"].get("message", ""))
         return data["result"]
 
     def invoke(self, action, **params):
@@ -642,7 +681,8 @@ class Fleet:
             self.call("operation.cancel", id=operation)
             raise
         if reply["state"] != "completed" or len(reply["items"]) != 1:
-            raise CaptureError(reply.get("error", {}).get("code") or reply["state"])
+            error = reply.get("error", {})
+            raise CaptureError(error.get("code") or reply["state"], error.get("message", ""))
         path = Path(reply["items"][0]["local"]["path"]).resolve()
         if not path.is_relative_to(self.archive):
             raise Blocked("the capture did not save in the isolated archive")
@@ -658,7 +698,7 @@ class Fleet:
             x, y, w, h = monitor.rect
             if x >= bounds[2] or y >= bounds[3] or x + w <= bounds[0] or y + h <= bounds[1]:
                 continue
-            name = self.desktop.name(i)
+            name = self.screen_names[i]
             path = None if not isinstance(self.desktop, Plasma) else self.case / f"live-{i + 1}.png"
             frame = self.desktop.picture(name, path)
             if frame.size != monitor.native:
@@ -696,9 +736,10 @@ class Fleet:
             expected, resampled = self.fresh(self.screens, box)
             if mask := self.cursor_mask(box, scale):
                 cursor.append(mask)
-            if any(mask.getchannel("R").getbbox() for _, mask in self.noise):
+            if any(frame.getchannel("R").getbbox() for _, frame in self.noise):
                 noise_frame, _ = compose(self.noise, box)
                 noise = noise_frame.getchannel("R")
+        capture_error = None
         try:
             operation = self.invoke(action, **params)
             if gesture:
@@ -709,14 +750,7 @@ class Fleet:
                     raise
             actual = self.saved(operation)
         except CaptureError as error:
-            if str(error) in ("image_limit", "image_memory_limit"):
-                self.blocked += 1
-                self.receipt("check", layout=self.case.name, check=label, result="limited", reason=str(error))
-                return False
-            expected.save(self.case / f"{label}-expected.png")
-            self.failures += 1
-            self.receipt("check", layout=self.case.name, check=label, result="failed", reason=str(error))
-            return False
+            capture_error = error
         except Blocked as error:
             self.blocked += 1
             self.receipt("check", layout=self.case.name, check=label, result="blocked", reason=str(error))
@@ -730,6 +764,16 @@ class Fleet:
                 expected.save(self.case / f"{label}-reference-before.png")
                 current.save(self.case / f"{label}-reference-after.png")
                 raise Invalid(f"the compositor reference changed around {label}")
+        if capture_error is not None:
+            refused = str(capture_error) in ("image_limit", "image_memory_limit")
+            self.refused += refused
+            self.failures += not refused
+            if expected is not None and not refused:
+                expected.save(self.case / f"{label}-expected.png")
+            self.receipt("check", layout=self.case.name, check=label, result="refused" if refused else "failed",
+                         reason=str(capture_error), message=capture_error.message,
+                         referenceSize=expected.size if expected else None)
+            return False
         detail = difference(actual, expected, resampled, cursor, noise)
         if detail:
             self.failures += 1
@@ -840,16 +884,21 @@ class Fleet:
                           "Hyprland did not confirm the window geometry")
             center = ((a + c) // 2 - 12, (b + d) // 2 - 12)
             self.desktop.move(*center)
-            path = self.case / "window-reference.png"
-            run("grim", "-T", str(window["stableId"]), str(path))
-            with Image.open(path) as image:
-                expected = image.convert("RGBA")
-
             self.desktop.mouse.button("left", True)
             self.desktop.mouse.button("left", False)
             wait(lambda: json.loads(hypr("-j", "activewindow")).get("address") == window["address"],
                  "the crossing window did not take focus through a real click")
+            stable_id = str(window["stableId"])
+            path = self.case / "window-reference.png"
+            run("grim", "-T", stable_id, str(path))
+            with Image.open(path) as image:
+                expected = image.convert("RGBA")
             self.check("crossing-window", "window", expected)
+            path = self.case / "window-reference-after.png"
+            run("grim", "-T", stable_id, str(path))
+            with Image.open(path) as image:
+                if difference(image.convert("RGBA"), expected):
+                    raise Invalid("the crossing window's compositor picture changed during capture")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -958,26 +1007,33 @@ class Fleet:
                 if selecting:
                     operation = self.invoke("region")
                     wait(lambda: layers("putgd-region-selector"), "could not see the active selector", 4)
-                self.desktop.configure(end)
+                changed = self.desktop.configure(end)
                 if operation:
                     ended = wait(lambda: (r := self.inspect(operation)) and
                                  r["state"] in ("completed", "failed", "cancelled") and r,
                                  "selector did not end after the confirmed layout change", 5)
                     self.verdict("selector-after-change", ended.get("error", {}).get("code") == "display_changed"
-                                 and not ended["items"], state=ended["state"], error=ended.get("error", {}).get("code"))
+                                 and not ended["items"], state=ended["state"], error=ended.get("error", {}).get("code"),
+                                 message=ended.get("error", {}).get("message"))
+                message = ""
                 try:
                     stale = self.invoke("repeat")
                 except CaptureError as error:
-                    code = str(error)
+                    code, message = str(error), error.message
                 else:
                     try:
                         unexpected = self.saved(stale)
                     except CaptureError as error:
-                        code = str(error)
+                        code, message = str(error), error.message
                     else:
                         unexpected.save(self.case / "unexpected-repeat.png")
                         code = "saved"
-                self.verdict("repeat-after-change", code == "repeat_layout_changed", code=code)
+                self.verdict("repeat-after-change", code == "repeat_layout_changed", code=code, message=message)
+            with fixture(self.case / "after-fixture") as drawn:
+                screens = self.prepare_fixture(changed, drawn)
+                head, _ = screens[-1]
+                self.desktop.move(head.x + 40, head.y + 160)
+                self.check("next-monitor-after-change", "monitor", bounds=head.rect, scale=head.scale)
         finally:
             if operation and self.inspect(operation)["state"] not in ("completed", "failed", "cancelled"):
                 self.call("operation.cancel", id=operation)
@@ -1030,6 +1086,7 @@ class Fleet:
 
     def prepare_fixture(self, layout, drawn):
         self.fixture_pid = drawn["pid"]
+        self.screen_names = [self.desktop.name(i) for i, m in enumerate(layout) if m.mirror is None]
         self.screens = self.references(layout, drawn["monitors"])
         self.baseline_geometry = self.fixture_geometry()
         self.receipt("reference-ready", layout=self.case.name, screens=len(self.screens))
@@ -1039,7 +1096,7 @@ class Fleet:
         self.case = self.directory / name
         self.case.mkdir()
         self.receipt("layout", layout=name, monitors=[asdict(m) for m in layout])
-        before, blocked = self.failures, self.blocked
+        before, blocked, refused = self.failures, self.blocked, self.refused
         try:
             layout = self.desktop.configure(layout)
             self.receipt("confirmed-layout", layout=name, monitors=[asdict(m) for m in layout])
@@ -1050,17 +1107,17 @@ class Fleet:
             with fixture(self.case / "fixture") as drawn:
                 screens = self.prepare_fixture(layout, drawn)
                 rects = [m.rect for m, _ in screens]
-                for i, (monitor, expected) in enumerate(screens):
+                for i, (monitor, _) in enumerate(screens):
                     self.desktop.move(monitor.x + 32, monitor.y + 72)
                     self.check(f"monitor-{i + 1}", "monitor", bounds=monitor.rect, scale=monitor.scale)
                 desktop_box = layout_box(rects)
                 scale = max(m.scale for m, _ in screens)
                 width = math.ceil(desktop_box[2] * scale) - math.floor(desktop_box[0] * scale)
                 height = math.ceil(desktop_box[3] * scale) - math.floor(desktop_box[1] * scale)
-                if width * height > 36_000_000:
+                if width * height > MAX_REFERENCE_PIXELS:
                     self.blocked += 1
                     self.receipt("check", layout=name, check="desktop", result="blocked",
-                                 reason="reference canvas exceeds 36 megapixels")
+                                 reason="reference canvas exceeds 100 megapixels")
                 else:
                     self.check("desktop", "desktop", bounds=desktop_box, scale=scale)
                 repeated = False
@@ -1069,10 +1126,10 @@ class Fleet:
                         continue
                     if self.args.quick and not (label.endswith("inside") or label.startswith("heads-")):
                         continue
-                    if (box[2] - box[0]) * (box[3] - box[1]) * scale ** 2 > 36_000_000:
+                    if (box[2] - box[0]) * (box[3] - box[1]) * scale ** 2 > MAX_REFERENCE_PIXELS:
                         self.blocked += 1
                         self.receipt("check", layout=name, check=label, result="blocked",
-                                     reason="reference canvas exceeds 36 megapixels")
+                                     reason="reference canvas exceeds 100 megapixels")
                         continue
                     try:
                         self.desktop.move(*box[:2])
@@ -1100,11 +1157,21 @@ class Fleet:
             self.invalid += 1
             self.receipt("layout-result", layout=name, result="invalid", reason=str(error))
             return
+        except DesktopUnavailable as error:
+            self.blocked += 1
+            self.receipt("layout-result", layout=name, result="blocked", reason=str(error))
+            raise
         except (Blocked, CaptureError) as error:
             self.blocked += 1
             self.receipt("layout-result", layout=name, result="blocked", reason=str(error))
             return
-        result = "failed" if self.failures > before else "blocked" if self.blocked > blocked else "passed"
+        result = "passed"
+        if self.failures > before:
+            result = "failed"
+        elif self.refused > refused:
+            result = "refused"
+        elif self.blocked > blocked:
+            result = "blocked"
         self.receipt("layout-result", layout=name, result=result)
 
 
@@ -1166,20 +1233,25 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summarize", type=Path, nargs="+", help="make a contact sheet from completed lab runs")
     parser.add_argument("--random", type=int, default=20)
+    parser.add_argument("--kwin-observer", type=Path, help="an executable registered for KWin ScreenShot2 in the lab session")
+    parser.add_argument("--queued-image-mib", type=int, choices=(128, 256, 512),
+                        help="raise the disposable profile's queue budget for a separate large-image control")
     parser.add_argument("--unrotated", action="store_true", help="leave random outputs unrotated")
     parser.add_argument("--plan", type=Path, help="JSON object mapping layout names to lists of monitor descriptions")
     parser.add_argument("--only", action="append", help="fixed layout name or random-INDEX")
     parser.add_argument("--record", action="append", default=[], help="also record a monitor and an area on this layout")
     parser.add_argument("--extras", action="store_true", help="check Hyprland layer placement and crossing windows")
     parser.add_argument("--transitions", action="store_true", help="check the five Hyprland layout changes")
-    parser.add_argument("--only-region", help="run just the named drag within each layout")
+    parser.add_argument("--only-region", help="limit region drags to this named case in each layout")
     parser.add_argument("--quick", action="store_true", help="skip the four corner drags per monitor")
     args = parser.parse_args()
-    if not Path("/lab-test/settings.json").is_file() or not Path("/run/user/1000/lab-ready").is_file():
+    if not Path("/lab-test/settings.json").is_file():
         parser.error("run inside a disposable lab desktop")
     if args.summarize:
         contact_sheet(args.summarize, args.output)
         return 0
+    if not Path("/run/user/1000/lab-ready").is_file():
+        parser.error("wait for the lab desktop to be ready")
     if not args.commit:
         parser.error("pass the exact installed commit")
     desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
@@ -1212,8 +1284,9 @@ def main():
                     except Invalid as error:
                         fleet.invalid += 1
                         fleet.receipt("transition-result", layout=label, result="invalid", reason=str(error))
-        for name in names:
-            limits = ({"max_monitors": 2, "modes": ((1920, 1080),), "allow_gaps": False, "allow_mirror": False}
+        for i, name in enumerate(names):
+            limits = ({"max_monitors": len(fleet.desktop.names), "modes": ((1920, 1080),),
+                       "allow_gaps": False, "allow_mirror": False}
                       if isinstance(fleet.desktop, Plasma) else {})
             if isinstance(fleet.desktop, Labwc):
                 limits.update(max_monitors=2, allow_mirror=False)
@@ -1223,11 +1296,15 @@ def main():
             if args.unrotated:
                 limits["rotations"] = (0,)
             layout = planned[name] if name in planned else random_layout(args.seed, int(name.split("-")[1]), **limits)
-            fleet.layout(name, layout)
+            try:
+                fleet.layout(name, layout)
+            except DesktopUnavailable as error:
+                fleet.receipt("desktop-unavailable", reason=str(error), unattempted=names[i + 1:])
+                break
     finally:
         fleet.desktop.close()
     contact_sheet([fleet.directory], fleet.directory / "overviews")
-    return int(bool(fleet.failures or fleet.blocked or fleet.invalid))
+    return int(bool(fleet.failures or fleet.blocked or fleet.refused or fleet.invalid))
 
 
 if __name__ == "__main__":
