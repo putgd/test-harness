@@ -1385,8 +1385,8 @@ def contact_sheet(runs, output):
                 if heads and all(frame.is_file() for _, frame in heads):
                     left, top, right, bottom = layout_box([m.rect for m, _ in heads])
                     scale = min(1, 800 / max(right - left, bottom - top))
-                    overview = Image.new("RGB", (math.ceil((right - left) * scale),
-                                                 math.ceil((bottom - top) * scale)), "#20242b")
+                    overview = Image.new("RGB", (min(800, math.ceil((right - left) * scale)),
+                                                 min(800, math.ceil((bottom - top) * scale))), "#20242b")
                     for m, frame in heads:
                         x, y, w, h = m.rect
                         offset = round((x - left) * scale), round((y - top) * scale)
