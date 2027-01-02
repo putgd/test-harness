@@ -43507,6 +43507,18 @@
  },
  {
   "recipe": "tray.click_opens_putgd",
+  "desktop": "ubuntu2610-gnome-wayland",
+  "notHere": "Only Omarchy needs put.gd to offer a click that opens its window on notifications with no other action (put.gd-desktop#4461).",
+  "by": "the agent adding Ubuntu and Kubuntu 26.10, following the Omarchy rule, 2027-01-02"
+ },
+ {
+  "recipe": "tray.click_opens_putgd",
+  "desktop": "kubuntu2610-kde-wayland",
+  "notHere": "Only Omarchy needs put.gd to offer a click that opens its window on notifications with no other action (put.gd-desktop#4461).",
+  "by": "the agent adding Ubuntu and Kubuntu 26.10, following the Omarchy rule, 2027-01-02"
+ },
+ {
+  "recipe": "tray.click_opens_putgd",
   "desktop": "mint-cinnamon-x11",
   "notHere": "Only Omarchy does something with a click on a notification that a program offers nothing for: it opens the website named like the program. So put.gd offers a click that opens its window there and nowhere else (put.gd-desktop#4461).",
   "by": "the agent that repaired put.gd-desktop#4457, with the Sr Manager's yes, 2026-12-31"
