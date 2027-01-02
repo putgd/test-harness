@@ -1,0 +1,37 @@
+{
+  "desktop": "ubuntu2610-gnome-wayland",
+  "session": "wayland",
+  "browser": {
+    "command": [
+      "firefox"
+    ]
+  },
+  "focus": {
+    "raise_before_input": true
+  },
+  "notifications": {
+    "reason": "Notification actions have not been verified on Ubuntu 26.10 GNOME."
+  },
+  "file_manager": {
+    "process": "nautilus",
+    "command": [
+      "nautilus",
+      "--new-window"
+    ],
+    "quit": [
+      "nautilus",
+      "-q"
+    ],
+    "show_banners": true,
+    "opens_under_a_drag": true,
+    "menu": "drawn",
+    "window": {
+      "accessible": {
+        "coordinates": "window"
+      }
+    },
+    "accessible": {
+      "coordinates": "window"
+    }
+  }
+}

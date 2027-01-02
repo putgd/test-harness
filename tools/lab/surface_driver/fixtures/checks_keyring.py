@@ -11,7 +11,7 @@ from tools.lab import desktop_lock
 from ..api import RecipeBlocked
 
 RECIPE = 'keyring.locked_keyring'
-HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland',
+HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland', 'kubuntu2610-kde-wayland',
                     'neon-kde-wayland', 'neon-unstable-kde-wayland', 'nixos-hyprland-wayland', 'omarchy-hyprland-wayland', 'ubuntu-budgie-x11')
 NIX_KEYRING = re.compile(r'^/nix/store/[0-9a-z]{32}-gnome-keyring-[^/]+/bin/\.?gnome-keyring-daemon(?:-wrapped)?$')
 HOME = Path('/home/lab')

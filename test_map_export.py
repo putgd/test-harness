@@ -498,6 +498,8 @@ class MapExportTests(unittest.TestCase):
 
     def test_container_variants_keep_separate_results(self):
         desktops = ('fedora-gnome-wayland', 'fedora45-gnome-wayland', 'fedora45-kde-wayland',
+                    'ubuntu-gnome-wayland', 'ubuntu2610-gnome-wayland',
+                    'kubuntu-kde-wayland', 'kubuntu2610-kde-wayland',
                     'neon-kde-wayland', 'neon-unstable-kde-wayland', 'fedora-budgie-wayland',
                     'fedora44-budgie-wayland', 'ubuntu-budgie-wayland', 'ubuntu-budgie-x11',
                     'nixos-hyprland-wayland', 'nixos-kde-wayland')

@@ -16,6 +16,8 @@ from tools.lab.surface_map import automated, surface_map
 
 # Lab key, checks ID, matrix package, compositor witness, file manager.
 IMAGES = (
+    ('kubuntu2610', 'kubuntu2610-kde-wayland', 'ubuntu26.04', 'kwin-script', 'dolphin'),
+    ('ubuntu2610', 'ubuntu2610-gnome-wayland', 'ubuntu26.04', 'gnome-lab-witness', 'nautilus'),
     ('gnome', 'fedora45-gnome-wayland', 'fedora45', 'gnome-lab-witness', 'nautilus'),
     ('kde', 'fedora45-kde-wayland', 'fedora45', 'kwin-script', 'dolphin'),
     ('neon-unstable', 'neon-unstable-kde-wayland', 'appimage', 'kwin-script', 'dolphin'),
