@@ -183,9 +183,9 @@ def text_copied(ctx):
             with selectors._portal_scope(ctx):
                 text.open_by(ctx, scope, 'hotkey')
                 text.select(ctx, ctx.text.rect, page)
-                if direct:
-                    page.beside_panel()
                 now.update(notice=tray._notice(ctx, 'Copy text', exclude=known, timeout=40), number=None)
+                if direct:  # The notification confirms the live capture finished before the page moves.
+                    page.beside_panel()
             ctx.wait(lambda: text.clipboard(scope) != before, 'put.gd copied something')
 
         def on_the_screen():
