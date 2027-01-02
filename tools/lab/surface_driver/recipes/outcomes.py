@@ -1269,7 +1269,8 @@ ELF_NEEDED
 # The exact QtCore files mapped, each read from its own path.
 qtcore=sorted({n for path in paths if path.rsplit('/',1)[-1].startswith('libQt6Core.so')
                for n in elf_needed(Path(path).read_bytes())})
-print(json.dumps(dict(rollup=(p/'smaps_rollup').read_text(),names=names,qtcoreNeeded=qtcore,
+anon=next(int(line.split()[1]) for line in (p/'status').read_text().splitlines() if line.startswith('RssAnon:'))
+print(json.dumps(dict(rollup=(p/'smaps_rollup').read_text(),rssAnonKb=anon,names=names,qtcoreNeeded=qtcore,
                       load=os.getloadavg()[0],cpus=os.cpu_count())))
 """.replace('ELF_NEEDED', __import__('inspect').getsource(elf_needed))
 
@@ -1280,7 +1281,8 @@ def idle_summary(reading, host_load, host_cpus):
                                                reading['rollup'], re.M)}
     needed = set(reading.get('qtcoreNeeded') or ())
     excused = [n for n in reading['names'] if n.startswith('libssl.so') and n in needed]
-    summary = dict(rssKb=kb['Rss'], pssKb=kb['Pss'], ussKb=kb['Private_Clean']+kb['Private_Dirty'], swapKb=kb['Swap'],
+    summary = dict(rssKb=kb['Rss'], rssAnonKb=reading['rssAnonKb'], pssKb=kb['Pss'],
+                   ussKb=kb['Private_Clean']+kb['Private_Dirty'], swapKb=kb['Swap'],
                    forbidden=[n for n in reading['names'] if IDLE_FORBIDDEN.match(n) and n not in excused],
                    libcrypto=[n for n in reading['names'] if n.startswith('libcrypto.so')],
                    guestLoad=round(reading['load'], 2), guestCpus=reading['cpus'],
