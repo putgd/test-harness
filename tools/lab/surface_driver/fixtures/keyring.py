@@ -45,7 +45,8 @@ def isolated_service(scope):
         return value
     prior = desktop_service()
     # Let the image own the public name before the History fixture starts its private daemon.
-    if not prior['owner'] and getattr(ctx, 'host', None) == 'container' and getattr(getattr(ctx, 'recipe', None), 'name', None) == 'history.categories':
+    if (not prior['owner'] and getattr(ctx, 'host', None) == 'container'
+            and getattr(getattr(ctx, 'recipe', None), 'name', None) == 'history.categories'):
         from .checks_keyring import HISTORY_DESKTOPS, _Service, guard
         if ctx.desktop in HISTORY_DESKTOPS:
             guard(ctx, ctx.target, history=True)

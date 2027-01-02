@@ -78,7 +78,12 @@ def guard(run, target, *, history=False):
     """Before driver startup and again before the fixture, independent of a caller's host label."""
     guard_job(run, target, RECIPE, history=history)
     try:
-        check_seed(HOME / '.local/share/keyrings')
+        home = HOME
+        if history and run.desktop == 'aurora-kde-wayland':
+            # The bootc image links /home to /var/home. No links below that directory are allowed.
+            require(HOME.parent.resolve(strict=True) == Path('/var/home'), 'unexpected Aurora home directory')
+            home = Path('/var/home') / HOME.name
+        check_seed(home / '.local/share/keyrings')
     except (OSError, ValueError, IndexError):
         raise RecipeBlocked('cannot verify the unused GNOME login keyring') from None
 

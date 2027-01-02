@@ -588,7 +588,7 @@ class ChecksJob(unittest.TestCase):
                     checks.guard(self.run, self.target)
             seed.assert_not_called()
 
-            for desktop in ('aurora-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland', 'neon-kde-wayland', 'nixos-hyprland-wayland'):
+            for desktop in ('fedora-gnome-wayland', 'kubuntu-kde-wayland', 'neon-kde-wayland', 'nixos-hyprland-wayland'):
                 seed.reset_mock()
                 self.run.desktop = self.target.info['profile'] = desktop
                 batch = dict(profile=self.run.desktop, recipes='settings.about_details,history.categories',
@@ -604,6 +604,15 @@ class ChecksJob(unittest.TestCase):
                               'history.categories,' + checks.RECIPE):
                     files[path] = json.dumps(dict(batch, recipes=names))
                     self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
+
+    def test_aurora_history_pins_the_image_home_before_checking_the_seed(self):
+        self.run.desktop = 'aurora-kde-wayland'
+        with (mock.patch.object(checks, 'guard_job'), mock.patch.object(checks, 'check_seed') as seed,
+              mock.patch.object(Path, 'resolve', return_value=Path('/var/home')) as resolve):
+            checks.guard(self.run, self.target, history=True)
+            seed.assert_called_once_with(Path('/var/home/lab/.local/share/keyrings'))
+            resolve.return_value = Path('/elsewhere')
+            self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
 
     def test_gnome_keyring_exe_accepts_system_and_nix_store_only(self):
         for good in ('/usr/bin/gnome-keyring-daemon',
