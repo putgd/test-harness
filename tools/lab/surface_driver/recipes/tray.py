@@ -1436,8 +1436,8 @@ def _shows_window(ctx, saved, action, role='settings', *, shortcut_box=None):
     if action == 'window' and ctx.profile.get('notification_server') in ('mako', 'quickshell', 'budgie-daemon'):
         ctx._try_clear_screen()      # Here the window reaches put.gd's own banner, which lay over its corner (Budgie: #3417)
         time.sleep(1)
-    if action == 'desktop' and _gnome_shell(ctx):
-        # GNOME draws its "Saved locally" banner at top-center, over the top of Settings. Clear it before taking the comparison screen.
+    if action in ('desktop', 'window') and _gnome_shell(ctx):
+        # GNOME can draw the save banner over Settings or the test window.
         no_banner(ctx)
     box = ctx.geometry(role)
     if shortcut_box is not None and any(not box.get(k) or box[k] != shortcut_box.get(k) for k in ('pid', 'window_id')):
@@ -2099,7 +2099,19 @@ def _action_recipe(interaction, action, shortcut=False):
             if action == 'desktop':
                 _other_colours(ctx)
             previous = {o['id'] for o in _recent(ctx)}
-            shown = seen.screen(ctx)
+            if action in ('region', 'edit') and (shortcut or not _profile(ctx).get('menu_prepare_background')):
+                from .editor import _mapped_window
+                _mapped_window(ctx, role, 'Settings is on the screen')
+                shown = None
+
+                def settled_screen():
+                    nonlocal shown
+                    before, shown = shown, seen.screen(ctx)
+                    return before is not None and seen.alike(before, shown) >= seen.SHARE
+
+                ctx.wait(settled_screen, 'Settings has finished drawing')
+            else:
+                shown = seen.screen(ctx)
             if not shortcut:
                 _menu(ctx, front=role if action == 'window' else None)
             _menu_frame(ctx, 'before')
