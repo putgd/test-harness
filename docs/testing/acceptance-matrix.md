@@ -20,6 +20,8 @@ Never change bucket policy or versioning or touch objects from another run.
 | Linux Mint 22.3 | Cinnamon on X11 |
 | Ubuntu 26.04 | GNOME on Wayland, plus GNOME on native X11 on a release that ships it |
 | Kubuntu 26.04 | Plasma on Wayland and native X11 |
+| Ubuntu 26.10 | GNOME 51 on Wayland |
+| Kubuntu 26.10 | Plasma 6.7 on Wayland |
 | Fedora 44 | GNOME 50 on Wayland |
 | Debian 13 | Plasma on Wayland |
 | NixOS 26.11 x86_64 | Hyprland with Waybar and Plasma 6 on Wayland |

@@ -21,6 +21,10 @@ The planner uses profile IDs. The lab command uses the shorter keys in the lab's
 [desktop list](https://github.com/putgd/lab/blob/main/lab.json). A numeric seed advances the
 rotation by one batch. Reuse the same tier, profile, seed and harness commit to inspect a plan.
 
+For Wayland checks on Ubuntu and Kubuntu 26.10, use lab keys `ubuntu2610` and
+`kubuntu2610`. Their map rows are `ubuntu2610-gnome-wayland` and
+`kubuntu2610-kde-wayland`. The keys `ubuntu` and `kubuntu` still select 26.04.
+
 | Tier | Recipes per profile | Use |
 | --- | ---: | --- |
 | pr | 2 | Small private trial |
