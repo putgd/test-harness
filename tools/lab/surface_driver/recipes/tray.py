@@ -2498,12 +2498,16 @@ def _on_card(image, rect):
 
 def _words_on_card(ctx, image, words):
     """The rectangle of the topmost line or button that says exactly WORDS on one of Budgie's banners, or None."""
+    from PIL import ImageOps
     image, left, top = image.convert('RGB'), image.width - 392, 30
     # Two buttons beside each other are two lines: their words are further apart than those of one.
-    for line in _ocr(ctx, image.crop((left, top, image.width - 8, image.height // 2)), gap=20):
-        rect = [line['rect'][0] + left, line['rect'][1] + top, *line['rect'][2:]]
-        if ' '.join(line['text'].split()).casefold() == words.casefold() and _on_card(image, rect):
-            return rect
+    strip = image.crop((left, top, image.width - 8, image.height // 2))
+    # A light label on a grey action button can disappear against the dark card. Try dark text on light too.
+    for reading in (strip, ImageOps.invert(strip.convert('L'))):
+        for line in _ocr(ctx, reading, gap=20):
+            rect = [line['rect'][0] + left, line['rect'][1] + top, *line['rect'][2:]]
+            if ' '.join(line['text'].split()).casefold() == words.casefold() and _on_card(image, rect):
+                return rect
     return None
 
 

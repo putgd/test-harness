@@ -174,13 +174,18 @@ def text_copied(ctx):
         def copies():
             tray._earlier_banners_away(ctx)
             page.up()
-            ctx.text.lines, ctx.text.rect = [now['line']], _leaving_room(ctx, page, page.show(lines=[now['line']], font='Sans 24'))
+            # The labwc witness requires a full-screen page through the hotkey. Leave room for the banner after the drag.
+            direct = tray._budgie(ctx) and getattr(page, 'witness', None)
+            rect = page.show(lines=[now['line']], font='Sans 24')
+            ctx.text.lines, ctx.text.rect = [now['line']], rect if direct else _leaving_room(ctx, page, rect)
             text.click_page(ctx, page, ctx.text.rect)
             before, known = text.sentinel(scope), [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
             with selectors._portal_scope(ctx):
                 text.open_by(ctx, scope, 'hotkey')
                 text.select(ctx, ctx.text.rect, page)
                 now.update(notice=tray._notice(ctx, 'Copy text', exclude=known, timeout=40), number=None)
+                if direct:  # The notification confirms the live capture finished before the page moves.
+                    page.beside_panel()
             ctx.wait(lambda: text.clipboard(scope) != before, 'put.gd copied something')
 
         def on_the_screen():
