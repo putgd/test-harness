@@ -44,6 +44,13 @@ def isolated_service(scope):
             value['collections'] = scope.json(COLLECTIONS.replace('OWNER', repr(value['owner'])))
         return value
     prior = desktop_service()
+    # Let the image own the public name before the History fixture starts its private daemon.
+    if not prior['owner'] and getattr(ctx, 'host', None) == 'container' and getattr(getattr(ctx, 'recipe', None), 'name', None) == 'history.categories':
+        from .checks_keyring import HISTORY_DESKTOPS, _Service, guard
+        if ctx.desktop in HISTORY_DESKTOPS:
+            guard(ctx, ctx.target, history=True)
+            _Service(scope, activate=True)
+            prior = desktop_service()
     if physical and not prior['owner']:
         raise RecipeBlocked('this desktop has no running Secret Service; the private one would take its name',issue=919)
     if prior['owner'] and not on_physical_desktop(ctx) and prior.get('provider') not in ('ksecretd', 'kwalletd6', 'gnome-keyring-d'):      # the last one is Debian 13's

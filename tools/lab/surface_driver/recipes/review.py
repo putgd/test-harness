@@ -2164,7 +2164,7 @@ def upload_instead(ctx):
     def choose():
         if _by_words(ctx, 'uploadDestinationChoice', '') == 'uploadDestinationChoice':
             ctx.click('uploadDestinationChoice', window='review')
-        elif ctx.profile.get('desktop') == 'ubuntu-budgie-x11':
+        elif ctx.profile.get('desktop') in ('ubuntu-budgie-x11', 'mint-cinnamon-x11'):
             _budgie_destination(ctx, rid)
         else:
             from tools.lab.surface_driver.recipes import history

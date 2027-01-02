@@ -588,7 +588,7 @@ class ChecksJob(unittest.TestCase):
                     checks.guard(self.run, self.target)
             seed.assert_not_called()
 
-            for desktop in ('fedora-gnome-wayland', 'kubuntu-kde-wayland', 'neon-kde-wayland', 'nixos-hyprland-wayland'):
+            for desktop in ('aurora-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland', 'neon-kde-wayland', 'nixos-hyprland-wayland'):
                 seed.reset_mock()
                 self.run.desktop = self.target.info['profile'] = desktop
                 batch = dict(profile=self.run.desktop, recipes='settings.about_details,history.categories',
