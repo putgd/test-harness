@@ -1462,7 +1462,9 @@ def _shows_window(ctx, saved, action, role='settings', *, shortcut_box=None):
         return
     ctx.expect(saved.size == shown.size, 'the picture has the screen\'s size')
     # Banners come and go at the right edge and the bar has a clock: compare the window's left two thirds.
-    part = [rect[0] + 20, rect[1] + 20, rect[2] * 2 // 3, rect[3] - 40]
+    # GNOME centers its save banner over the top of Settings. Compare below it without clicking a fading banner.
+    top = 60 if _gnome_shell(ctx) else 20
+    part = [rect[0] + 20, rect[1] + top, rect[2] * 2 // 3, rect[3] - top - 20]
     seen.shows(ctx, saved, shown, (0, 0), 'the picture shows the screen', part)
 
 
