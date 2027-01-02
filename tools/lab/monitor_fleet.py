@@ -273,13 +273,7 @@ class Labwc:
     key = Hyprland.key
 
     def close(self):
-        try:
-            self.mouse.close()
-        finally:
-            try:
-                self.configure((Monitor(),))
-            except DesktopUnavailable:
-                pass
+        self.mouse.close()
 
 
 class Xorg:
@@ -807,7 +801,8 @@ class Fleet:
         self.receipt("run", version=version, seed=args.seed, compositor=self.desktop.version(),
                      backend=source["adapter"], protocol=capture.get("protocol") or capture.get("interface"),
                      queuedImageMiB=self.call("settings.get")["document"]["limits"].get("pendingImageBytes", 64 * 1024 * 1024) // (1024 * 1024),
-                     unrotated=args.unrotated, quick=args.quick, started=datetime.now(timezone.utc).isoformat())
+                     unrotated=args.unrotated, quick=args.quick, desktopCapture=not args.skip_desktop,
+                     started=datetime.now(timezone.utc).isoformat())
         self.failures = 0
         self.blocked = 0
         self.invalid = 0
@@ -943,6 +938,12 @@ class Fleet:
             return False
         detail = difference(actual, expected, resampled, cursor, noise)
         if detail:
+            excess = (actual.width - expected.width, actual.height - expected.height)
+            if (action in ("region", "repeat") and scale > 1 and resampled is None
+                    and excess in ((1, 0), (0, 1), (1, 1))
+                    and not difference(actual.crop((0, 0, expected.width, expected.height)),
+                                       expected, cursor=cursor, noise=noise)):
+                detail["extraEdgePixels"] = {"right": excess[0], "bottom": excess[1]}
             self.failures += 1
             actual.save(self.case / f"{label}-actual.png")
             expected.save(self.case / f"{label}-expected.png")
@@ -1281,7 +1282,9 @@ class Fleet:
                 scale = max(m.scale for m, _ in screens)
                 width = math.ceil(desktop_box[2] * scale) - math.floor(desktop_box[0] * scale)
                 height = math.ceil(desktop_box[3] * scale) - math.floor(desktop_box[1] * scale)
-                if width * height > MAX_REFERENCE_PIXELS:
+                if self.args.skip_desktop:
+                    self.receipt("check", layout=name, check="desktop", result="deferred", referenceSize=[width, height])
+                elif width * height > MAX_REFERENCE_PIXELS:
                     self.blocked += 1
                     self.receipt("check", layout=name, check="desktop", result="blocked",
                                  reason="reference canvas exceeds 100 megapixels")
@@ -1412,6 +1415,7 @@ def main():
     parser.add_argument("--transitions", action="store_true", help="check the five Hyprland layout changes")
     parser.add_argument("--only-region", help="limit region drags to this named case in each layout")
     parser.add_argument("--quick", action="store_true", help="skip the four corner drags per monitor")
+    parser.add_argument("--skip-desktop", action="store_true", help="defer full-desktop captures for this run")
     args = parser.parse_args()
     if not Path("/lab-test/settings.json").is_file():
         parser.error("run inside a disposable lab desktop")
@@ -1444,6 +1448,8 @@ def main():
                    for i, m in enumerate(layout)):
                 parser.error("a mirror must refer to an earlier independent output")
     names = args.only or (list(planned) if args.plan else [*planned, *(f"random-{i}" for i in range(args.random))])
+    if "Budgie" in desktop and len(names) != 1:
+        parser.error("use one layout per labwc session because changing screens can stop the compositor")
     for name in names:
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
             parser.error("layout names must be short lowercase identifiers")
