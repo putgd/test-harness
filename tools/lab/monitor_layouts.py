@@ -57,19 +57,19 @@ MODES = ((1024, 768), (1280, 720), (1680, 1050), (1920, 1080), (2560, 1440),
 
 
 def random_layout(seed, index, max_monitors=5, scales=SCALES, rotations=(0, 90, 180, 270),
-                  allow_gaps=True, allow_mirror=True, modes=MODES):
+                  allow_gaps=True, allow_mirror=True, modes=MODES, head_modes=None, allow_corners=True):
     # Each index is independently replayable, even if other layouts were skipped.
     rng = Random(f"{seed}/{index}")
     count = rng.randint(1, max_monitors)
     shape = rng.choice(("row", "stack", "staircase", "corners", "gaps"))
-    if shape == "gaps" and not allow_gaps:
+    if (shape == "gaps" and not allow_gaps) or (shape == "corners" and not allow_corners):
         shape = "row"
     available = [(w, h, scale) for w, h in modes for scale in scales
                  if (w / scale).is_integer() and (h / scale).is_integer()]
     placed = []
     x = y = 0
     for number in range(count):
-        w, h, scale = rng.choice(available)
+        w, h, scale = rng.choice(head_modes[number] if head_modes is not None else available)
         rotation = rng.choice(rotations)
         if number == count - 1 and number and allow_mirror and rng.randrange(8) == 0:
             placed.append(Monitor(placed[0].width, placed[0].height, mirror=0))

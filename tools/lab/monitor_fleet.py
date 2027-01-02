@@ -7,8 +7,12 @@ in a fresh account-free profile. Keep the JSON lines and failure pictures privat
 Use --only random-INDEX to replay a single generated layout. On KWin use the
 virtual session and, if already registered, pass its ScreenShot2 observer.
 On Omarchy hide the desktop bar before starting if its indicators animate.
+For GNOME 50, start the lab Shell with its virtual monitors and stage the
+observer using --stage-gnome-observer before restarting that disposable session.
+Enable monitor-fleet@lab.test in that session along with putgd@put.gd.
 """
 import argparse
+import base64
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -25,7 +29,7 @@ import time
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
-from monitor_layouts import DEFAULT_SEED, FIXED, Monitor, random_layout, region_cases
+from monitor_layouts import DEFAULT_SEED, FIXED, SCALES, Monitor, random_layout, region_cases
 import multi_output_fixture as pattern
 
 
@@ -524,6 +528,165 @@ class Plasma:
                 self.refresh()
 
 
+GNOME_OBSERVER = "monitor-fleet@lab.test"
+GNOME_OBSERVER_JS = """\
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot_area');
+const xml = `<node><interface name="org.putgd.MonitorFleet">
+<method name="Frame"><arg type="i" direction="in"/><arg type="i" direction="in"/>
+<arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="s" direction="out"/></method>
+<method name="Pointer"><arg type="i" direction="out"/><arg type="i" direction="out"/></method>
+<method name="Windows"><arg type="i" direction="in"/><arg type="a(iiii)" direction="out"/></method>
+<method name="HideOverview"/>
+</interface></node>`;
+
+export default class MonitorFleet extends Extension {
+    enable() {
+        this.bus = Gio.DBusExportedObject.wrapJSObject(xml, this);
+        this.bus.export(Gio.DBus.session, '/org/putgd/MonitorFleet');
+    }
+    disable() {
+        this.bus.unexport();
+    }
+    Pointer() {
+        return global.get_pointer().slice(0, 2).map(Math.round);
+    }
+    Windows(pid) {
+        return global.get_window_actors().map(a => a.meta_window)
+            .filter(w => w.get_pid() === pid).map(w => {
+                const rect = w.get_frame_rect();
+                return [rect.x, rect.y, rect.width, rect.height];
+            });
+    }
+    HideOverview() {
+        Main.overview.hide();
+    }
+    async FrameAsync([x, y, w, h], invocation) {
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        try {
+            if (Main.sessionMode.isLocked || w <= 0 || h <= 0 || w * h > 40000000)
+                throw new Error('Invalid lab frame');
+            await new Shell.Screenshot().screenshot_area(x, y, w, h, stream);
+            stream.close(null);
+            invocation.return_value(new GLib.Variant('(s)', [GLib.base64_encode(stream.steal_as_bytes().get_data())]));
+        } catch (error) {
+            invocation.return_dbus_error('org.putgd.MonitorFleet.Frame', String(error.message));
+        }
+    }
+}
+"""
+
+
+def stage_gnome_observer():
+    root = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    directory = root / "gnome-shell/extensions" / GNOME_OBSERVER
+    directory.mkdir(mode=0o700, parents=True)
+    metadata = {"uuid": GNOME_OBSERVER, "name": "Monitor Fleet Witness", "shell-version": ["50"],
+                "description": "Reference pictures in a disposable lab desktop"}
+    (directory / "metadata.json").write_text(json.dumps(metadata) + "\n")
+    (directory / "extension.js").write_text(GNOME_OBSERVER_JS)
+
+
+class Gnome:
+    version = staticmethod(lambda: run("gnome-shell", "--version").decode().strip())
+    cursor_in_frame = False
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.variant, self.dbus_error = GLib.Variant, GLib.Error
+        self.mouse = None
+        _, monitors, _, _ = self.display("GetCurrentState")
+        self.modes = {spec[0]: modes for spec, modes, _ in monitors}
+        self.names = sorted(self.modes)
+        if not 1 <= len(self.names) <= 5 or any(not name.startswith("Meta-") for name in self.names):
+            raise Blocked("use the lab GNOME session with one to five Meta virtual displays")
+        self.head_modes = [tuple((w, h, scale) for _, w, h, _, _, scales, _ in self.modes[name]
+                                 for scale in SCALES if scale in scales
+                                 and (w / scale).is_integer() and (h / scale).is_integer())
+                           for name in self.names]
+        if any(not modes for modes in self.head_modes):
+            raise Blocked("Mutter did not advertise a compatible mode for every virtual display")
+        self.observe("HideOverview")
+
+    def request(self, service, path, interface, method, arguments):
+        try:
+            return self.bus.call_sync(service, path, interface, method, arguments, None, 0, 7000, None).unpack()
+        except self.dbus_error as error:
+            raise Blocked(f"{method}: {error.message[-200:]}") from error
+
+    def display(self, method, arguments=None):
+        interface = "org.gnome.Mutter.DisplayConfig"
+        return self.request(interface, "/org/gnome/Mutter/DisplayConfig", interface, method, arguments)
+
+    def observe(self, method, arguments=None):
+        return self.request("org.gnome.Shell", "/org/putgd/MonitorFleet", "org.putgd.MonitorFleet", method, arguments)
+
+    def name(self, i):
+        return self.names[i]
+
+    def configure(self, layout):
+        if len(layout) > len(self.names) or any(m.mirror is not None for m in layout):
+            raise Blocked("the lab GNOME session has fewer independent outputs than this layout requires")
+        if self.mouse:
+            self.mouse.close()
+            self.mouse = None
+        serial, _, _, properties = self.display("GetCurrentState")
+        dx, dy = min(m.x for m in layout), min(m.y for m in layout)
+        layout = tuple(replace(m, x=m.x - dx, y=m.y - dy) for m in layout)
+        self.rects = {self.name(i): m.rect for i, m in enumerate(layout)}
+        arranged = []
+        for i, m in enumerate(layout):
+            name = self.name(i)
+            choice = next((mode[0] for mode in self.modes[name] if tuple(mode[1:3]) == (m.width, m.height)
+                           and m.scale in mode[5]), None)
+            if choice is None:
+                raise Blocked(f"Mutter did not advertise {m.width}×{m.height} at {m.scale} on {name}")
+            arranged.append((m.x, m.y, float(m.scale), m.rotation // 90, i == 0, [(name, choice, {})]))
+        flags = {"layout-mode": self.variant("u", properties["layout-mode"])}
+        self.display("ApplyMonitorsConfig", self.variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, arranged, flags)))
+        _, _, logical, _ = self.display("GetCurrentState")
+        observed = {(spec[0], x, y, scale, turn) for x, y, scale, turn, _, heads, _ in logical for spec in heads}
+        expected = {(self.name(i), m.x, m.y, m.scale, m.rotation // 90) for i, m in enumerate(layout)}
+        if observed != expected:
+            raise Blocked("Mutter did not confirm positions, rotations and scales")
+        # The remote input stream belongs to the current set of logical outputs.
+        self.mouse = input_driver().Gnome()
+        return layout
+
+    def picture(self, name, path=None):
+        encoded, = self.observe("Frame", self.variant("(iiii)", self.rects[name]))
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+            frame = image.convert("RGBA")
+        if path is not None:
+            frame.save(path)
+        return frame
+
+    def move(self, x, y):
+        for _ in range(8):
+            a, b = self.observe("Pointer")
+            if (a, b) == (x, y):
+                return
+            self.mouse.rel(x - a, y - b)
+            time.sleep(.04)
+        raise Blocked(f"Mutter did not confirm pointer at {(x, y)}, last saw {(a, b)}")
+
+    def geometry(self, pid):
+        windows, = self.observe("Windows", self.variant("(i)", (pid,)))
+        return sorted(windows)
+
+    key = Hyprland.key
+
+    def close(self):
+        if self.mouse:
+            self.mouse.close()
+
+
 @contextmanager
 def fixture(directory):
     proc = subprocess.Popen([sys.executable, __file__, "--pattern", "--output", str(directory), "--named"])
@@ -636,6 +799,8 @@ class Fleet:
             self.desktop = Plasma(self.directory, getattr(args, "kwin_observer", None))
         elif "Budgie" in desktop:
             self.desktop = Labwc()
+        elif "GNOME" in desktop:
+            self.desktop = Gnome()
         else:
             self.desktop = Hyprland()
         capture = source["capture"]["desktop"]
@@ -713,6 +878,8 @@ class Fleet:
         if isinstance(self.desktop, Plasma):
             from surface_driver.probe import kwin_windows
             return sorted(tuple(w["content"]) for w in kwin_windows()["windows"] if w["pid"] == self.fixture_pid)
+        if isinstance(self.desktop, Gnome):
+            return self.desktop.geometry(self.fixture_pid)
         return None
 
     def confirm_geometry(self, geometry):
@@ -1230,8 +1397,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--commit")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--summarize", type=Path, nargs="+", help="make a contact sheet from completed lab runs")
+    parser.add_argument("--stage-gnome-observer", action="store_true", help="stage the witness in a disposable GNOME session")
     parser.add_argument("--random", type=int, default=20)
     parser.add_argument("--kwin-observer", type=Path, help="an executable registered for KWin ScreenShot2 in the lab session")
     parser.add_argument("--queued-image-mib", type=int, choices=(128, 256, 512),
@@ -1247,6 +1415,13 @@ def main():
     args = parser.parse_args()
     if not Path("/lab-test/settings.json").is_file():
         parser.error("run inside a disposable lab desktop")
+    if args.stage_gnome_observer:
+        if "GNOME" not in os.environ.get("XDG_CURRENT_DESKTOP", ""):
+            parser.error("stage the observer only as the GNOME lab session user")
+        stage_gnome_observer()
+        return 0
+    if not args.output:
+        parser.error("pass a new --output directory")
     if args.summarize:
         contact_sheet(args.summarize, args.output)
         return 0
@@ -1255,12 +1430,19 @@ def main():
     if not args.commit:
         parser.error("pass the exact installed commit")
     desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
-    if desktop not in ("Hyprland", "KDE") and "Budgie" not in desktop and os.environ.get("XDG_SESSION_TYPE") != "x11":
-        parser.error("use a lab Hyprland, KWin, Budgie/labwc or Xorg dummy desktop")
+    if (desktop not in ("Hyprland", "KDE") and "GNOME" not in desktop and "Budgie" not in desktop
+            and os.environ.get("XDG_SESSION_TYPE") != "x11"):
+        parser.error("use a lab Hyprland, KWin, GNOME, Budgie/labwc or Xorg dummy desktop")
     planned = dict(FIXED)
     if args.plan:
         planned = {name: tuple(Monitor(**monitor) for monitor in layout)
                    for name, layout in json.loads(args.plan.read_text()).items()}
+        for layout in planned.values():
+            if not 1 <= len(layout) <= 5:
+                parser.error("each planned layout must have one to five outputs")
+            if any(m.mirror is not None and (m.mirror >= i or layout[m.mirror].mirror is not None)
+                   for i, m in enumerate(layout)):
+                parser.error("a mirror must refer to an earlier independent output")
     names = args.only or (list(planned) if args.plan else [*planned, *(f"random-{i}" for i in range(args.random))])
     for name in names:
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
@@ -1290,6 +1472,9 @@ def main():
                       if isinstance(fleet.desktop, Plasma) else {})
             if isinstance(fleet.desktop, Labwc):
                 limits.update(max_monitors=2, allow_mirror=False)
+            if isinstance(fleet.desktop, Gnome):
+                limits.update(max_monitors=len(fleet.desktop.names), head_modes=fleet.desktop.head_modes,
+                              allow_gaps=False, allow_corners=False, allow_mirror=False)
             if isinstance(fleet.desktop, Xorg):
                 limits.update(max_monitors=min(5, len(fleet.desktop.names)), modes=((1920, 1080),),
                               scales=(1,), rotations=(0,), allow_mirror=False)
