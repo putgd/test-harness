@@ -650,7 +650,11 @@ class Gnome:
         if observed != expected:
             raise Blocked("Mutter did not confirm positions, rotations and scales")
         # The remote input stream belongs to the current set of logical outputs.
-        self.mouse = input_driver().Gnome()
+        time.sleep(.5)
+        try:
+            self.mouse = input_driver().Gnome()
+        except self.dbus_error as error:
+            raise DesktopUnavailable("Mutter did not open a remote input stream after the output change") from error
         return layout
 
     def picture(self, name, path=None):
@@ -721,7 +725,8 @@ def compose(screens, box):
         size = (math.ceil(c * scale) - ox - px, math.ceil(d * scale) - oy - py)
         src = ((a - m.x) * m.scale, (b - m.y) * m.scale, (c - m.x) * m.scale, (d - m.y) * m.scale)
         canvas.paste(image.resize(size, Image.Resampling.NEAREST, box=src), (px, py))
-        if m.scale != scale or any(v != round(v) for v in src):
+        source_size = src[2] - src[0], src[3] - src[1]
+        if size != source_size or any(v != round(v) for v in src):
             resampled.paste(255, (px, py, px + size[0], py + size[1]))
     return canvas, resampled if resampled.getbbox() else None
 
@@ -755,7 +760,7 @@ def difference(actual, expected, resampled=None, cursor=None, noise=None):
     for rectangle in cursor or ():
         ImageDraw.Draw(bad).rectangle(rectangle, fill=0)
     if box := bad.getbbox():
-        return {"mismatchBox": box, "pixels": sum(bad.histogram()[1:])}
+        return {"mismatchBox": box, "pixels": sum(bad.histogram()[1:]), "maxPixelDelta": bad.getextrema()[1]}
     return {}
 
 
