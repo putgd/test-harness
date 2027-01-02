@@ -573,7 +573,7 @@ class IdleLibssl(unittest.TestCase):
     ROLLUP = 'Rss: 12348 kB\nPss: 7713 kB\nPrivate_Clean: 100 kB\nPrivate_Dirty: 6580 kB\nSwap: 0 kB\n'
 
     def reading(self, names, qtcore_needed=None):
-        value = dict(rollup=self.ROLLUP, names=names, load=0.1, cpus=2)
+        value = dict(rollup=self.ROLLUP, rssAnonKb=6144, names=names, load=0.1, cpus=2)
         if qtcore_needed is not None:
             value['qtcoreNeeded'] = qtcore_needed
         return value
@@ -589,6 +589,7 @@ class IdleLibssl(unittest.TestCase):
         summary = outcomes.idle_summary(self.reading(names, outcomes.elf_needed(elf(['libssl.so.3', 'libcrypto.so.3']))), 0.1, 20)
         self.assertEqual(summary['forbidden'], [])
         self.assertEqual(summary['libssl'], 'qtcore-dt-needed')
+        self.assertEqual(summary['rssAnonKb'], 6144)
         self.assertEqual(summary['libcrypto'], ['libcrypto.so.3'])
         outcomes.judge_idle(summary)
 
