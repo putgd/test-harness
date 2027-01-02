@@ -605,6 +605,15 @@ class ChecksJob(unittest.TestCase):
                     files[path] = json.dumps(dict(batch, recipes=names))
                     self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
 
+    def test_aurora_history_pins_the_image_home_before_checking_the_seed(self):
+        self.run.desktop = 'aurora-kde-wayland'
+        with (mock.patch.object(checks, 'guard_job'), mock.patch.object(checks, 'check_seed') as seed,
+              mock.patch.object(Path, 'resolve', return_value=Path('/var/home')) as resolve):
+            checks.guard(self.run, self.target, history=True)
+            seed.assert_called_once_with(Path('/var/home/lab/.local/share/keyrings'))
+            resolve.return_value = Path('/elsewhere')
+            self.assertRaises(RecipeBlocked, checks.guard, self.run, self.target, history=True)
+
     def test_gnome_keyring_exe_accepts_system_and_nix_store_only(self):
         for good in ('/usr/bin/gnome-keyring-daemon',
                      '/nix/store/zv5xc1qja367iz7f09vs08xbqin3h6w3-gnome-keyring-50.0/bin/.gnome-keyring-daemon-wrapped',
@@ -619,7 +628,7 @@ class ChecksJob(unittest.TestCase):
                 self.assertFalse(checks._is_gnome_keyring(Path(bad)))
 
     def test_provider_mounts_refused_before_reading_a_keyring(self):
-        for path in ('/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',
+        for path in ('/var/home', '/var/home/lab/.local/share/keyrings', '/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',
                      '/home/lab/.local/share/keyrings', '/stores', '/sessions', '/access'):
             with self.subTest(path=path), self.assertRaises(RecipeBlocked):
                 checks.check_mounts([*self.mounts, f'5 1 0:5 /data {path} rw - xfs disk rw'])

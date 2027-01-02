@@ -2168,7 +2168,10 @@ def upload_instead(ctx):
             _budgie_destination(ctx, rid)
         else:
             from tools.lab.surface_driver.recipes import history
-            history._click_window_node(ctx, 'review', {'role': 'combo box'})
+            query = {'role': 'combo box'}
+            if ctx.desktop == 'mint-cinnamon-x11':  # The format is also a combo box.
+                query.update(window=ctx.geometry('review')['name'], name='Images only · Shared link')
+            history._click_window_node(ctx, 'review', query)
         pick_from_list(ctx, ctx.geometry('review')['pid'], service.profile['label'])
     each(choose,
          lambda: (u := upload())['uploadEnabled'] and not u['blocked'] and u['destination'] == service.profile['label'], 'Upload is on for the chosen server')

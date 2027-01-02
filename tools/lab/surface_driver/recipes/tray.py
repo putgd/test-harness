@@ -3289,7 +3289,9 @@ def diagnostics_not_saved(ctx):
     # GNOME shows one banner at a time: the next one waits behind this warning.
     _banners_off(ctx, 'the desktop still shows the first warning, and the next banner waits behind it',
                  cards.notifications if cards else None)
-    ctx.call('ui.show', {'view': 'settings'})
+    # Keep the second GNOME banner over the desktop like the first. X11 sees the window beneath it.
+    if ctx.desktop != 'ubuntu-gnome-x11':
+        ctx.call('ui.show', {'view': 'settings'})
     folder = ctx._tray_folder
     _shell(ctx, 'chmod 700 -- ' + shlex.quote(folder))
     if cards:

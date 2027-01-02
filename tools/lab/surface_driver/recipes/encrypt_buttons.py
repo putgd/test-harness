@@ -8,6 +8,7 @@ import base64
 from hashlib import sha256
 
 from tools.lab.surface_driver.api import recipe
+from tools.lab.surface_driver.profiles import allow_missing_object_names
 from tools.lab.surface_driver.fixtures import album_truth
 from tools.lab.surface_driver.fixtures.recordings import recording
 from . import albums, editor, history, in_turn, notices, text
@@ -54,8 +55,9 @@ def _uploads(ctx, action, upload):
 
 
 def _press_encrypt(ctx, control, window):
-    """Mint's Qt keeps the names of the controls to itself, so there the button is found by what it says."""
-    ctx.click('text:Encrypt' if ctx.profile.get('at_spi', {}).get('object_names') is False else control, window=window)
+    """Some distribution Qt builds expose the spoken label but omit object names."""
+    by_label = ctx.profile.get('at_spi', {}).get('object_names') is False or (window == 'review' and allow_missing_object_names(ctx))
+    ctx.click('text:Encrypt' if by_label else control, window=window)
 
 
 @recipe('review.encrypt', needs=RECORDS + ('loopback-s3',), timeout=600, red=in_turn.red)

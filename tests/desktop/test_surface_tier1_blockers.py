@@ -339,6 +339,26 @@ class PlasmaProperties(unittest.TestCase):
         with self.assertRaises(RecipeBlocked):keyring.isolated_service(scope)
         scope.launch.assert_not_called()
 
+    def test_history_requires_the_activated_image_owner_before_launch(self):
+        from tools.lab.surface_driver.fixtures import checks_keyring as checks
+        for owner in (None, ':1.8', ':1.7'):
+            scope = self.keyring_scope(None)
+            ctx = scope.ctx
+            ctx.host, ctx.placement, ctx.destination = 'container', 'native', 'local'
+            ctx.desktop, ctx.recipe.name = 'nixos-hyprland-wayland', 'history.categories'
+            service = dict(owner=owner, pid=99, provider='.gnome-keyring-')
+            scope.json.side_effect = [dict(owner=None), service.copy(), ['login'], service.copy(), ['login'], [':1.100']]
+            with self.subTest(owner=owner), patch.object(checks, 'guard') as guard, patch.object(checks, '_Service') as start:
+                start.return_value.owner = ':1.7'
+                if owner == ':1.7':
+                    self.assertEqual(keyring.isolated_service(scope)['bus_name'], ':1.100')
+                else:
+                    with self.assertRaisesRegex(RecipeBlocked, 'owner changed'):
+                        keyring.isolated_service(scope)
+                    scope.launch.assert_not_called()
+                guard.assert_called_once_with(ctx, ctx.target, history=True)
+                start.assert_called_once_with(scope, activate=True)
+
     def test_unowned_service_keeps_existing_non_aurora_fixture_behaviour(self):
         scope=self.keyring_scope(dict(owner=None,pid=None,provider=None),
                                  dict(owner=':1.100',pid=100,provider='gnome-keyring-d'))

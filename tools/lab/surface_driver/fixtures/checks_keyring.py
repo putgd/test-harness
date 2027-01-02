@@ -11,7 +11,7 @@ from tools.lab import desktop_lock
 from ..api import RecipeBlocked
 
 RECIPE = 'keyring.locked_keyring'
-HISTORY_DESKTOPS = ('debian-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland', 'kubuntu2610-kde-wayland',
+HISTORY_DESKTOPS = ('aurora-kde-wayland', 'debian-kde-wayland', 'fedora-gnome-wayland', 'kubuntu-kde-wayland', 'kubuntu2610-kde-wayland',
                     'neon-kde-wayland', 'neon-unstable-kde-wayland', 'nixos-hyprland-wayland', 'omarchy-hyprland-wayland', 'ubuntu-budgie-x11')
 NIX_KEYRING = re.compile(r'^/nix/store/[0-9a-z]{32}-gnome-keyring-[^/]+/bin/\.?gnome-keyring-daemon(?:-wrapped)?$')
 HOME = Path('/home/lab')
@@ -40,7 +40,7 @@ def check_mounts(lines):
         fields = line.split()
         source, path, options = fields[3:6]
         kind = fields[fields.index('-') + 1]
-        require(not (path == '/home' or path.startswith('/home/')
+        require(not (path in ('/home', '/var/home') or path.startswith(('/home/', '/var/home/'))
                      or path in ('/stores', '/sessions', '/access', '/runner', '/verdict')
                      or '/kubernetes.io~secret/' in source or '/kubernetes.io~projected/' in source),
                 'unexpected home or provider volume')
@@ -78,7 +78,12 @@ def guard(run, target, *, history=False):
     """Before driver startup and again before the fixture, independent of a caller's host label."""
     guard_job(run, target, RECIPE, history=history)
     try:
-        check_seed(HOME / '.local/share/keyrings')
+        home = HOME
+        if history and run.desktop == 'aurora-kde-wayland':
+            # The bootc image links /home to /var/home. No links below that directory are allowed.
+            require(HOME.parent.resolve(strict=True) == Path('/var/home'), 'unexpected Aurora home directory')
+            home = Path('/var/home') / HOME.name
+        check_seed(home / '.local/share/keyrings')
     except (OSError, ValueError, IndexError):
         raise RecipeBlocked('cannot verify the unused GNOME login keyring') from None
 
