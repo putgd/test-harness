@@ -1441,7 +1441,7 @@ def _shows_window(ctx, saved, action, role='settings', *, shortcut_box=None):
         no_banner(ctx)
     box = ctx.geometry(role)
     if shortcut_box is not None and any(not box.get(k) or box[k] != shortcut_box.get(k) for k in ('pid', 'window_id')):
-        ctx.blocked('the window under the banner is not the one that had the shortcut')
+        ctx.blocked('the window under the banner is not the one selected for capture')
     rect = [box[k] for k in ('x', 'y', 'width', 'height')]
     if action == 'window' and ctx.profile.get('compositor', {}).get('kind') == 'kwin-script':
         # Plasma draws the title bar itself. It belongs to the window and to its picture, but not to what the program calls its window.
@@ -2099,7 +2099,19 @@ def _action_recipe(interaction, action, shortcut=False):
             if action == 'desktop':
                 _other_colours(ctx)
             previous = {o['id'] for o in _recent(ctx)}
-            shown = seen.screen(ctx)
+            if action in ('region', 'edit') and (shortcut or not _profile(ctx).get('menu_prepare_background')):
+                from .editor import _mapped_window
+                _mapped_window(ctx, role, 'Settings is on the screen')
+                shown = None
+
+                def settled_screen():
+                    nonlocal shown
+                    before, shown = shown, seen.screen(ctx)
+                    return before is not None and seen.alike(before, shown) >= seen.SHARE
+
+                ctx.wait(settled_screen, 'Settings has finished drawing')
+            else:
+                shown = seen.screen(ctx)
             if not shortcut:
                 _menu(ctx, front=role if action == 'window' else None)
             _menu_frame(ctx, 'before')
@@ -2163,7 +2175,7 @@ def _action_recipe(interaction, action, shortcut=False):
                 paths = _saved_paths(ctx, settled)
                 ctx._tray = operation['id'], paths, False
                 shortcut_box = None
-                if shortcut and action == 'window' and ctx.profile.get('session') == 'x11' and _gnome_shell(ctx):
+                if action == 'window' and ctx.profile.get('session') == 'x11' and _gnome_shell(ctx):
                     # On GNOME X11 the save banner covers the frozen window's corner. Clear it before the
                     # red run advances the pattern, so the disappearance alone cannot count as movement.
                     no_banner(ctx)
