@@ -378,7 +378,8 @@ def controls_shown_again(ctx):
 
 # The recording engine of each package: the package, the system it is made for and the lab desktops that run that system.
 ENGINES = {'ubuntu24': ('deb', 'noble', ('mint-cinnamon-x11', 'ubuntu-gnome-x11')),
-           'ubuntu26': ('deb', 'ubuntu 26.04', ('kubuntu-kde-wayland', 'kubuntu-kde-x11', 'ubuntu-gnome-wayland')),
+           'ubuntu26': ('deb', 'ubuntu 26.04', ('kubuntu-kde-wayland', 'kubuntu-kde-x11', 'ubuntu-gnome-wayland',
+                                        'kubuntu2610-kde-wayland', 'ubuntu2610-gnome-wayland')),
            'debian13': ('deb', 'debian 13', ('debian-kde-wayland',)), 'fedora44': ('rpm', 'fedora 44', ('fedora-gnome-wayland',)),
            'appimage': ('appimage', None, None)}
 # How put.gd should read each desktop's screen.
@@ -416,6 +417,8 @@ print(json.dumps(None if not needs or any('not found' in f for f in needs) else 
 def _engine(ctx, name):
     """Record and export with this package's own recorder, on a system it is made for."""
     package, system, _ = ENGINES[name]
+    if name == 'ubuntu26' and ctx.desktop in ('ubuntu2610-gnome-wayland', 'kubuntu2610-kde-wayland'):
+        system = 'ubuntu 26.10'
     here = ctx.shell(SYSTEM)['stdout'].split('\n')
     if ctx.package != package or system and system not in here:
         ctx.blocked('this is not the package or the system of this engine: %s on %s' % (ctx.package, ' '.join(here).strip()))

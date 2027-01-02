@@ -14,6 +14,8 @@
   "Release-specific": ["Checks for this release only", null]
  },
  "desktops": {
+  "Kubuntu26.10-Plasma": ["Kubuntu 26.10 Plasma", "kubuntu2610-kde-wayland", null],
+  "Ubuntu26.10-GNOME": ["Ubuntu 26.10 GNOME", "ubuntu2610-gnome-wayland", null],
   "Fedora44-GNOME-VM": ["Fedora 44 GNOME", "fedora-gnome-wayland", null],
   "Debian13-Plasma": ["Debian 13 Plasma", "debian-kde-wayland", null],
   "Kubuntu26.04-Plasma": ["Kubuntu 26.04 Plasma", "kubuntu-kde-wayland", null],

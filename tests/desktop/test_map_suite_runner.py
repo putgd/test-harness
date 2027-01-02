@@ -778,6 +778,8 @@ class Package(unittest.TestCase):
             self.assertEqual(found, ['ubuntu24.04-x86_64.deb', 'debian13-x86_64.deb', 'ubuntu26.04-x86_64.deb',
                                      'fedora45-x86_64.rpm', 'archlinux-x86_64.pkg.tar.zst', 'debian13-x86_64.deb'])
             self.assertLessEqual(set(found), released)
+            for distro in ('ubuntu', 'kubuntu'):
+                self.assertEqual(pick('deb', 'ID=' + distro, 'VERSION_ID="26.10"'), 'ubuntu26.04-x86_64.deb')
             with self.assertRaisesRegex(CouldntRun, 'no rpm package'):
                 pick('rpm', *mint)
             aurora = ('ID=aurora', 'ID_LIKE="fedora"', 'VERSION_ID=45')

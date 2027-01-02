@@ -116,7 +116,8 @@ def desktops():
 _never_passes = cache(suite.never_passes)
 
 # The lab's desktops with Google Chrome or Chromium: the images the scrolling checks use (lab, images/README.md).
-CHROME = ('fedora-gnome-wayland', 'fedora45-gnome-wayland', 'fedora45-kde-wayland', 'ubuntu-gnome-wayland', 'kubuntu-kde-wayland',
+CHROME = ('ubuntu2610-gnome-wayland', 'kubuntu2610-kde-wayland',
+          'fedora-gnome-wayland', 'fedora45-gnome-wayland', 'fedora45-kde-wayland', 'ubuntu-gnome-wayland', 'kubuntu-kde-wayland',
           'mint-cinnamon-x11', 'omarchy-hyprland-wayland', 'nixos-kde-wayland', 'nixos-hyprland-wayland')
 
 

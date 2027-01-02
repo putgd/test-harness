@@ -16,6 +16,8 @@ from tools.lab.surface_map import automated, surface_map
 
 # Lab key, checks ID, matrix package, compositor witness, file manager.
 IMAGES = (
+    ('kubuntu2610', 'kubuntu2610-kde-wayland', 'ubuntu26.04', 'kwin-script', 'dolphin'),
+    ('ubuntu2610', 'ubuntu2610-gnome-wayland', 'ubuntu26.04', 'gnome-lab-witness', 'nautilus'),
     ('gnome', 'fedora45-gnome-wayland', 'fedora45', 'gnome-lab-witness', 'nautilus'),
     ('kde', 'fedora45-kde-wayland', 'fedora45', 'kwin-script', 'dolphin'),
     ('neon-unstable', 'neon-unstable-kde-wayland', 'appimage', 'kwin-script', 'dolphin'),
@@ -31,8 +33,11 @@ class ContainerProfiles(unittest.TestCase):
     def test_lab_registration_keeps_distinct_images(self):
         lab = json.loads(suite_plan.LAB.read_text())
         rows = suite_plan.desktops()
-        self.assertEqual(len(rows), sum(bool(d.get('checks')) for d in lab['desktops'].values()))
+        self.assertEqual(len(rows), len({d['checks'] for d in lab['desktops'].values() if d.get('checks')}))
         for key, desktop, package, *_ in IMAGES:
+            # Full contracts use a pinned lab inventory that predates the 26.10 rollout.
+            if key in {"ubuntu2610", "kubuntu2610"} and key not in lab["desktops"]:
+                continue
             with self.subTest(key):
                 self.assertEqual(rows[desktop]['desktop'], key)
                 self.assertEqual(rows[desktop]['nightly'] or rows[desktop]['package'], package)

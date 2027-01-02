@@ -19,6 +19,8 @@ EDITOR_AS = {'neon-kde-wayland': 'kubuntu-kde-wayland'}     # the same for the e
 # These container images share shell and widget selectors. Each profile supplies
 # its own identity, session, browser and file manager. Never copy a guest's paths.
 CONTAINER_SHELL = {
+    'kubuntu2610-kde-wayland': 'kubuntu-kde-wayland',
+    'ubuntu2610-gnome-wayland': 'ubuntu-gnome-wayland',
     'fedora45-gnome-wayland': 'ubuntu-gnome-wayland',
     'fedora45-kde-wayland': 'kubuntu-kde-wayland',
     'neon-unstable-kde-wayland': 'kubuntu-kde-wayland',

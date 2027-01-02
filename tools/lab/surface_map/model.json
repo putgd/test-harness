@@ -7,6 +7,8 @@
  },
  "desktops": [
   {"id": "mint-cinnamon-x11", "label": "Mint Cinnamon/X11", "required": true, "rows": [{"host": "m74", "placement": "native"}]},
+  {"id": "kubuntu2610-kde-wayland", "label": "Kubuntu 26.10 Plasma/Wayland", "required": true, "rows": []},
+  {"id": "ubuntu2610-gnome-wayland", "label": "Ubuntu 26.10 GNOME/Wayland", "required": true, "rows": []},
   {"id": "ubuntu-gnome-wayland", "label": "Ubuntu GNOME/Wayland", "required": true, "rows": [{"host": "d69", "placement": "guest"}]},
   {"id": "kubuntu-kde-wayland", "label": "Kubuntu KDE/Wayland", "required": true, "rows": [{"host": "k72", "placement": "native"}]},
   {"id": "fedora-gnome-wayland", "label": "Fedora GNOME/Wayland", "required": true, "rows": [{"host": "f44", "placement": "native"}]},
