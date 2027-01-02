@@ -1436,7 +1436,7 @@ def _shows_window(ctx, saved, action, role='settings', *, shortcut_box=None):
     if action == 'window' and ctx.profile.get('notification_server') in ('mako', 'quickshell', 'budgie-daemon'):
         ctx._try_clear_screen()      # Here the window reaches put.gd's own banner, which lay over its corner (Budgie: #3417)
         time.sleep(1)
-    if action == 'desktop' and _gnome_shell(ctx):
+    if action in ('desktop', 'monitor') and _gnome_shell(ctx):
         # GNOME draws its "Saved locally" banner at top-center, over the top of Settings. Clear it before taking the comparison screen.
         no_banner(ctx)
     box = ctx.geometry(role)
