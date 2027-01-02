@@ -36,7 +36,8 @@ ALWAYS_PRIVATE = re.compile(r'''\b\d{1,3}(?:\.\d{1,3}){3}\b     # an IPv4 addres
     |\b(?:m74|f44|d69|k72|nixos66|aurora-amd)\b          # a lab machine
     |s3://|\bkey\ set\b''', re.X | re.I)
 PRIVATE = re.compile(ALWAYS_PRIVATE.pattern + '\n|credential', re.X | re.I)   # a word that only our own names may hold
-NATIVE = {'fedora-gnome-wayland': 'rpm', 'fedora-budgie-wayland': 'rpm', 'debian-kde-wayland': 'deb',
+NATIVE = {'kubuntu2610-kde-wayland': 'deb', 'ubuntu2610-gnome-wayland': 'deb',
+          'fedora-gnome-wayland': 'rpm', 'fedora-budgie-wayland': 'rpm', 'debian-kde-wayland': 'deb',
           'kubuntu-kde-wayland': 'deb', 'ubuntu-gnome-wayland': 'deb', 'mint-cinnamon-x11': 'deb'}
 
 
