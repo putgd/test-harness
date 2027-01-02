@@ -513,6 +513,9 @@ def _banners_stay(ctx, scope):
 def _leaving_room(ctx, page, rect):
     """The full-screen PAGE as a window beside the panel, and where its text RECT is then. GNOME, Plasma and mako hold a banner back, or draw the
     window over it, while a page has the whole screen."""
+    if tray._budgie(ctx) and getattr(page, 'witness', None):
+        # The labwc marker uses full-screen coordinates and verifies the native full-screen state.
+        return rect
     if text._hyprland(ctx):
         # Under a full-screen page Omarchy never shows a card: it closes the notification at once (Omarchy, 2026-12-24).
         text._leaves_full_screen(ctx, page.role)
