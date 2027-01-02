@@ -218,12 +218,12 @@ can pass with the cut still in the clip.
 | --- | --- | --- |
 | Ubuntu 24.04 DEB | Mint 22.3 Cinnamon/X11 | `ximagesrc` capture with the distro encoders |
 | Ubuntu 26.04 DEB | Kubuntu 26.04 Plasma/X11 | `ximagesrc` capture; VA-API live encoding |
-| Ubuntu 26.04 DEB | Ubuntu 26.04 GNOME/Wayland, Kubuntu 26.04 Plasma/Wayland | Mutter and KWin native streams from the installed helper; the portal path |
+| Ubuntu 26.04 DEB | Ubuntu 26.04 and 26.10 GNOME/Wayland, Kubuntu 26.04 and 26.10 Plasma/Wayland | Mutter and KWin native streams from the installed helper; the portal path |
 | Debian 13 DEB (`putgd-VERSION-debian13-x86_64.deb`) | Debian 13 Plasma/Wayland | `kde-screencast` from the installed `putgd-record.desktop`; the portal path |
 | Fedora 44 RPM | Fedora 44 GNOME/Wayland | `mutter-screencast` and the portal; explicit Cisco OpenH264 installation (the one-line installer performs it when the repo is enabled); the actionable `h264_encoder_unusable` message with the `noopenh264` placeholder. Recommends alone do not replace that conflicting placeholder |
 | AppImage | Kubuntu, Debian and Fedora 44 as above | every plugin loaded from the image; identify GPU encoding or bundled x264 software fallback; AppRun's KWin entry giving `kde-screencast` on Plasma/Wayland and removed on exit |
 
-Each DEB installs only on the release it was built for. The Ubuntu 24.04 and
+Ubuntu and Kubuntu 26.10 use the 26.04 DEB. The Ubuntu 24.04 and
 26.04 DEBs require FFmpeg 6.1 and 8.0 sonames (`libavcodec60`, `libavcodec62`),
 and Debian 13 ships 7.1, so Debian rows install the release `debian13` DEB, built
 in a Debian 13 container against `libavcodec61` (issue #85).
@@ -542,6 +542,8 @@ substitute a nightly for a stable asset or claim an unpublished feed worked.
 | --- | --- |
 | Linux Mint 22.3 Cinnamon X11 | `ubuntu24.04` DEB |
 | Kubuntu 26.04 Plasma 6.6 Wayland | `ubuntu26.04` DEB |
+| Kubuntu 26.10 Plasma 6.7 Wayland | `ubuntu26.04` DEB |
+| Ubuntu 26.10 GNOME 51 Wayland | `ubuntu26.04` DEB, with the package's `putgd@put.gd` extension |
 | Ubuntu 26.04 GNOME 50 Wayland | `ubuntu26.04` DEB, with the package's `putgd@put.gd` extension |
 | Debian 13 Plasma 6.3 Wayland | `debian13` DEB |
 | Fedora 44 GNOME 50 Wayland | `fedora44` RPM, with the package's `putgd@put.gd` extension |
