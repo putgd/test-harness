@@ -204,7 +204,8 @@ def unknown(row, model, rules):
     if 'key' in row and row['key'] not in {r['key'] for r in rules}:
         found.append('unknown check %r' % row['key'])
     found += ['unknown interaction %r' % i for i in row.get('interactions', []) if i not in known]
-    if ('desktop' in row and row['desktop'] not in {d['id'] for d in model['desktops']}
+    if ('desktop' in row and row['desktop'] not in {d['id'] for d in model['desktops']
+                                                      if d.get('rows') != [] or row.get('placement') == 'container'}
             and not (row.get('placement') == 'container' and row['desktop'] in container_desktops(model))):
         found.append('unknown desktop %r' % row['desktop'])
     return found

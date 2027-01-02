@@ -33,7 +33,7 @@ class ContainerProfiles(unittest.TestCase):
     def test_lab_registration_keeps_distinct_images(self):
         lab = json.loads(suite_plan.LAB.read_text())
         rows = suite_plan.desktops()
-        self.assertEqual(len(rows), sum(bool(d.get('checks')) for d in lab['desktops'].values()))
+        self.assertEqual(len(rows), len({d['checks'] for d in lab['desktops'].values() if d.get('checks')}))
         for key, desktop, package, *_ in IMAGES:
             with self.subTest(key):
                 self.assertEqual(rows[desktop]['desktop'], key)

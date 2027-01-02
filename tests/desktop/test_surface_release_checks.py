@@ -751,8 +751,8 @@ def test_the_page_says_every_reason_why_a_check_does_not_apply(site):
 
 def test_an_action_that_only_a_check_in_a_guest_shows_can_also_not_apply():
     places = next(i for i in surface_map.build_page_data(MODEL, None, '.')['interactions'] if i['id'] == 'shortcuts-page.unsupported-desktop')['notHere']
-    # The check starts Sway on the other two.
-    assert set(places) == {d['id'] for d in MODEL['desktops']} - {'kubuntu-kde-wayland', 'ubuntu-gnome-wayland'}
+    # Only legacy placements have a Sway agreement.
+    assert set(places) == {d['id'] for d in MODEL['desktops'] if d['rows']} - {'kubuntu-kde-wayland', 'ubuntu-gnome-wayland'}
     assert all('Sway' in note['why'] for notes in places.values() for note in notes)
 
 
