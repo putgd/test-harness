@@ -40,7 +40,7 @@ def check_mounts(lines):
         fields = line.split()
         source, path, options = fields[3:6]
         kind = fields[fields.index('-') + 1]
-        require(not (path == '/home' or path.startswith('/home/')
+        require(not (path in ('/home', '/var/home') or path.startswith(('/home/', '/var/home/'))
                      or path in ('/stores', '/sessions', '/access', '/runner', '/verdict')
                      or '/kubernetes.io~secret/' in source or '/kubernetes.io~projected/' in source),
                 'unexpected home or provider volume')

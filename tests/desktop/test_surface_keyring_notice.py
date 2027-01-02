@@ -628,7 +628,7 @@ class ChecksJob(unittest.TestCase):
                 self.assertFalse(checks._is_gnome_keyring(Path(bad)))
 
     def test_provider_mounts_refused_before_reading_a_keyring(self):
-        for path in ('/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',
+        for path in ('/var/home', '/var/home/lab/.local/share/keyrings', '/home', '/home/lab', '/home/lab/.config/putgd', '/home/lab/.recovery',
                      '/home/lab/.local/share/keyrings', '/stores', '/sessions', '/access'):
             with self.subTest(path=path), self.assertRaises(RecipeBlocked):
                 checks.check_mounts([*self.mounts, f'5 1 0:5 /data {path} rw - xfs disk rw'])
