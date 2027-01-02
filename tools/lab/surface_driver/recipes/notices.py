@@ -174,12 +174,17 @@ def text_copied(ctx):
         def copies():
             tray._earlier_banners_away(ctx)
             page.up()
-            ctx.text.lines, ctx.text.rect = [now['line']], _leaving_room(ctx, page, page.show(lines=[now['line']], font='Sans 24'))
+            # The labwc witness requires a full-screen page through the hotkey. Leave room for the banner after the drag.
+            direct = tray._budgie(ctx) and getattr(page, 'witness', None)
+            rect = page.show(lines=[now['line']], font='Sans 24')
+            ctx.text.lines, ctx.text.rect = [now['line']], rect if direct else _leaving_room(ctx, page, rect)
             text.click_page(ctx, page, ctx.text.rect)
             before, known = text.sentinel(scope), [n['id'] for n in ctx.notifications() if isinstance(n.get('id'), int)]
             with selectors._portal_scope(ctx):
                 text.open_by(ctx, scope, 'hotkey')
                 text.select(ctx, ctx.text.rect, page)
+                if direct:
+                    page.beside_panel()
                 now.update(notice=tray._notice(ctx, 'Copy text', exclude=known, timeout=40), number=None)
             ctx.wait(lambda: text.clipboard(scope) != before, 'put.gd copied something')
 
@@ -513,9 +518,6 @@ def _banners_stay(ctx, scope):
 def _leaving_room(ctx, page, rect):
     """The full-screen PAGE as a window beside the panel, and where its text RECT is then. GNOME, Plasma and mako hold a banner back, or draw the
     window over it, while a page has the whole screen."""
-    if tray._budgie(ctx) and getattr(page, 'witness', None):
-        # The labwc marker uses full-screen coordinates and verifies the native full-screen state.
-        return rect
     if text._hyprland(ctx):
         # Under a full-screen page Omarchy never shows a card: it closes the notification at once (Omarchy, 2026-12-24).
         text._leaves_full_screen(ctx, page.role)
