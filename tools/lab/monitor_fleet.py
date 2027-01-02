@@ -10,6 +10,7 @@ On Omarchy hide the desktop bar before starting if its indicators animate.
 For GNOME 50, start the lab Shell with its virtual monitors and stage the
 observer using --stage-gnome-observer before restarting that disposable session.
 Enable monitor-fleet@lab.test in that session along with putgd@put.gd.
+On Plasma X11, use the lab's dodge-windows panel mode for fullscreen fixtures.
 """
 import argparse
 import base64
@@ -235,7 +236,6 @@ class Labwc:
         return self.names[i]
 
     def configure(self, layout):
-        self.outputs()
         if len(layout) > len(self.names) or any(m.mirror is not None for m in layout):
             raise Blocked("this labwc session has two independent heads and no mirror control")
         args = []
@@ -245,7 +245,6 @@ class Labwc:
                      "--transform", str(m.rotation) if m.rotation else "normal"]
         if len(layout) == 1:
             args += ["--output", self.name(1), "--off"]
-        run("wlr-randr", *args)
 
         def confirmed():
             actual = self.outputs()
@@ -259,7 +258,9 @@ class Labwc:
                     return False
             return len(layout) == sum(o["enabled"] for o in actual.values())
 
-        wait(confirmed, "labwc did not confirm the requested output configuration", 3)
+        if not confirmed():
+            run("wlr-randr", *args)
+            wait(confirmed, "labwc did not confirm the requested output configuration", 3)
         self.box = layout_box([m.rect for m in layout])
         return layout
 
@@ -1271,6 +1272,9 @@ class Fleet:
     def prepare_fixture(self, layout, drawn):
         self.fixture_pid = drawn["pid"]
         self.screen_names = [self.desktop.name(i) for i, m in enumerate(layout) if m.mirror is None]
+        if isinstance(self.desktop, Xorg) and os.environ.get("XDG_CURRENT_DESKTOP") == "KDE":
+            osd = "org.kde.kscreen.osdService"
+            run("busctl", "--user", "call", osd, "/org/kde/kscreen/osdService", osd, "hideOsd")
         self.screens = self.references(layout, drawn["monitors"])
         self.baseline_geometry = self.fixture_geometry()
         self.receipt("reference-ready", layout=self.case.name, screens=len(self.screens))
