@@ -658,12 +658,17 @@ class Gnome:
         return layout
 
     def picture(self, name, path=None):
-        encoded, = self.observe("Frame", self.variant("(iiii)", self.rects[name]))
-        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
-            frame = image.convert("RGBA")
+        x, y, width, height = self.rects[name]
+        frame = self.area((x, y, x + width, y + height))
         if path is not None:
             frame.save(path)
         return frame
+
+    def area(self, bounds):
+        x, y, right, bottom = bounds
+        encoded, = self.observe("Frame", self.variant("(iiii)", (x, y, right - x, bottom - y)))
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+            return image.convert("RGBA")
 
     def move(self, x, y):
         for _ in range(8):
@@ -900,10 +905,16 @@ class Fleet:
         if bounds:
             box = (bounds[0], bounds[1], bounds[0] + bounds[2], bounds[1] + bounds[3]) if action == "monitor" else bounds
             geometry = self.fixture_geometry()
-            expected, resampled = self.fresh(self.screens, box)
+            rect = (box[0], box[1], box[2] - box[0], box[3] - box[1])
+            native_area = (isinstance(self.desktop, Gnome) and action in ("region", "repeat")
+                           and any(occupies(rect, monitor.rect) for monitor, _ in self.screens))
+            # Mutter can round colors differently when sampling a whole output
+            # and when painting the same pixels straight into an area frame.
+            expected, resampled = ((self.desktop.area(box), None) if native_area
+                                   else self.fresh(self.screens, box))
             if mask := self.cursor_mask(box, scale):
                 cursor.append(mask)
-            if any(frame.getchannel("R").getbbox() for _, frame in self.noise):
+            if not native_area and any(frame.getchannel("R").getbbox() for _, frame in self.noise):
                 noise_frame, _ = compose(self.noise, box)
                 noise = noise_frame.getchannel("R")
         capture_error = None
@@ -924,7 +935,7 @@ class Fleet:
             return False
         if bounds:
             self.confirm_geometry(geometry)
-            current, _ = self.fresh(self.screens, box)
+            current = self.desktop.area(box) if native_area else self.fresh(self.screens, box)[0]
             if mask := self.cursor_mask(box, scale):
                 cursor.append(mask)
             if difference(current, expected, cursor=cursor, noise=noise):
